@@ -62,6 +62,19 @@ pub const KILL_DEADLINE: Span = Span::mins(5);
 /// `USAGE_FRESH_MIN`: 2 × `USAGE_PROBE_MIN`.
 pub const USAGE_FRESH: Span = Span::mins(20);
 pub const USAGE_STOP: Bp = Bp::pct(90);
+/// Where the pacing line ends (flow 4 §5): the 10 % from here to the stop are
+/// for P0 work alone.
+pub const PACE_CEILING: Bp = Bp::pct(80);
+/// Where the line starts, which is how much of a fresh window the factory may
+/// spend at once. The user has not chosen these two (open question 1).
+pub const PACE_BURST_5H: Bp = Bp::pct(40);
+pub const PACE_BURST_7D: Bp = Bp::pct(20);
+/// Slow mode starts at this share of the line, in percent.
+pub const PACE_SLOW_PCT: u32 = 85;
+/// How many attempts that are not P0 a pool starts in slow mode in any
+/// `PACE_SLOW_SPAN`.
+pub const PACE_SLOW_STARTS: usize = 2;
+pub const PACE_SLOW_SPAN: Span = Span::mins(30);
 /// How long a pool stops after a limit signal that named no reset time,
 /// counted from the death of the run the core killed for it (J132).
 pub const LIMIT_RESET_DEFAULT: Span = Span::hours(1);

@@ -864,6 +864,14 @@ pub struct UsageWindow {
     pub resets_at: Option<Timestamp>,
 }
 
+impl UsageWindow {
+    /// Its reset has passed, so the use on record is that of an older window.
+    #[must_use]
+    pub fn has_reset(&self, now: Timestamp) -> bool {
+        self.resets_at.is_some_and(|at| at <= now)
+    }
+}
+
 /// Where a usage sample came from (J102).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "source", rename_all = "kebab-case")]

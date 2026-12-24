@@ -18,6 +18,7 @@ use crate::model::{
     StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals,
     Until, UsageWindow,
 };
+use crate::pace::PacedStart;
 use crate::payload::{
     InputRefused, Judged, JudgmentRecorded, LanderDisarm, PrObserved, ReviewStatus,
 };
@@ -29,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The version of the folded state's shape. A stored projection of another
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does.
-pub const STATE_VERSION: u32 = 42;
+pub const STATE_VERSION: u32 = 43;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -274,6 +275,10 @@ pub struct Pool {
     /// A limit in force: the pool is in `stop` until `reset_at`.
     pub limit: Option<LimitHit>,
     pub probe: ProbeHealth,
+    /// The starts of work that is not P0, oldest first, which slow mode counts
+    /// (F4-J10). One that the daemon rejected is out (F4-J31), and the next
+    /// start drops those that are older than `PACE_SLOW_SPAN`.
+    pub paced_starts: Vec<PacedStart>,
 }
 
 /// The newest sample of a pool, by `sampled_at`.
@@ -318,7 +323,11 @@ impl Pool {
         }
         match &self.last_sample {
             Some(sample) if now - sample.sampled_at >= knobs::USAGE_FRESH => PoolState::Stale,
-            Some(sample) if sample.five_h.used >= knobs::USAGE_JUDGE => PoolState::Judge,
+            Some(sample)
+                if sample.five_h.used >= knobs::USAGE_JUDGE && !sample.five_h.has_reset(now) =>
+            {
+                PoolState::Judge
+            }
             Some(_) => PoolState::Ok,
             None => PoolState::Stale,
         }
@@ -403,6 +412,10 @@ pub struct Task {
 }
 
 impl Task {
+    pub(crate) fn is_p0(&self) -> bool {
+        self.priority == Priority::P0
+    }
+
     /// F5-J16: one branch per task, whichever job writes it.
     #[must_use]
     pub fn branch(&self) -> String {

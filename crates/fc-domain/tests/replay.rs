@@ -9,8 +9,9 @@
 
 mod common;
 use common::*;
-use fc_domain::binding::Waiter;
+use fc_domain::binding::{Binding, Waiter};
 use fc_domain::model::*;
+use fc_domain::pace::{PaceMode, PaceWindow};
 use fc_domain::payload::*;
 use fc_domain::replay::{Outcome, ReplayError, fold, replay};
 use fc_domain::*;
@@ -598,12 +599,12 @@ fn standstills() -> Vec<Sim> {
     runs
 }
 
-/// A row runs at 89 % of its pool, the next one waits at 90 %, and a limit
+/// A P0 row runs at 89 % of its pool, the next one waits at 90 %, and a limit
 /// signal that names no reset time holds the pool for the default time.
 fn usage_limits() -> Sim {
     let mut sim = Sim::ready_on_subscription();
     sim.input(sample(89, 10, T0));
-    let first = sim.start_task(1);
+    let first = sim.start_row(task(1, Priority::P0));
     sim.input(sample(90, 10, T0));
     sim.input(add_task(2, Priority::P0));
     assert_eq!(sim.task_state(2), queued(None));
@@ -1767,6 +1768,104 @@ fn removals_between_polls() -> Sim {
     sim
 }
 
+/// The pace of both windows. At the line T-1 waits and the P0 row T-2 runs. In
+/// slow mode the runs of T-1 and T-3 are the two starts, T-4 waits, and so does
+/// the `unstick` of T-1. The start that a daemon rejects makes room for T-4.
+/// Then the week holds T-5 over a restart of the core until its line is over
+/// the use, and a window with no known reset holds T-6.
+fn paced() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(Some(POOL)));
+    let show = |sim: &mut Sim, five: u32, seven: u32, week_left: Option<Span>| {
+        let mut body = sample(five, seven, sim.clock);
+        if let EventBody::UsageSampled(sampled) = &mut body {
+            sampled.five_h.resets_at = Some(T0 + Span::hours(3));
+            sampled.seven_d.resets_at = week_left.map(|left| T0 + left);
+        }
+        sim.input(body);
+    };
+    let row = |n, priority| {
+        let mut row = without_area(n);
+        row.priority = priority;
+        EventBody::TaskCreated(row)
+    };
+    let binding = |sim: &Sim, n| {
+        let held = sim.state.tasks[&TaskId(n)].held.as_ref()?;
+        let Binding::Pace { hold, .. } = held.binding else {
+            return None;
+        };
+        Some((hold.window, hold.mode))
+    };
+    let week = Some(Span::hours(84));
+    show(&mut sim, 60, 10, week);
+    sim.input(row(1, Priority::P2));
+    sim.input(row(2, Priority::P0));
+    assert_eq!(binding(&sim, 1), Some((PaceWindow::FiveH, PaceMode::Hold)));
+    assert_eq!(sim.task_state(2), TaskState::Running);
+    let fixer = sim.current(2);
+    sim.start(fixer);
+    sim.input(finish_with_branch(fixer, HEAD2));
+    show(&mut sim, 50, 10, week);
+    let first = sim.current(1);
+    sim.start(first);
+    sim.input(finish_with_branch(first, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(row(3, Priority::P2));
+    sim.input(row(4, Priority::P2));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "a check failed".into(),
+    }));
+    let two_starts = Some((PaceWindow::FiveH, PaceMode::Slow));
+    assert_eq!([1, 4].map(|n| binding(&sim, n)), [two_starts; 2]);
+    sim.input(EventBody::AttemptRejected(AttemptRejected {
+        host_id: "h1".into(),
+        at: sim.current(3),
+        reason: RejectReason::Capacity,
+        detail: "no".into(),
+    }));
+    show(&mut sim, 50, 50, week);
+    sim.input(row(5, Priority::P2));
+    let of_the_week = Some((PaceWindow::SevenD, PaceMode::Hold));
+    assert_eq!(binding(&sim, 5), of_the_week);
+    sim.boot(config_with_complex(Some(POOL)));
+    sim.input(register("h1", 32, &[]));
+    assert_eq!(binding(&sim, 5), of_the_week);
+    up_to(&mut sim, Span::mins(3));
+    assert_ne!(binding(&sim, 5), of_the_week);
+    show(&mut sim, 10, 50, None);
+    sim.input(row(6, Priority::P2));
+    assert_eq!(binding(&sim, 6), of_the_week);
+    sim
+}
+
+/// A P0 row waits for a row that has begun and that the pace holds.
+fn passes_the_pace() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(Some(POOL)));
+    sim.input(sample(10, 10, T0));
+    let first = sim.start_row(without_area(1));
+    sim.input(finish_with_branch(first, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(sample(70, 10, T0));
+    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "a check failed".into(),
+    }));
+    assert!(sim.state.tasks[&TaskId(1)].held.is_some());
+    let mut urgent = without_area(2);
+    urgent.priority = Priority::P0;
+    urgent.deps = vec![Edge::done(TaskId(1))];
+    sim.input(EventBody::TaskCreated(urgent));
+    let (_, attempt) = sim
+        .state
+        .current_attempt(&sim.state.tasks[&TaskId(1)])
+        .unwrap();
+    assert_eq!(attempt.reason, AttemptReason::Unstick);
+    assert_eq!(sim.state.pools[&POOL.into()].paced_starts.len(), 1);
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -1804,6 +1903,8 @@ fn every_run() -> Vec<Sim> {
     runs.push(removals_between_polls());
     runs.push(shared_files());
     runs.push(scoped_stops());
+    runs.push(paced());
+    runs.push(passes_the_pace());
     runs
 }
 

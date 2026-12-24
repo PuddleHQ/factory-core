@@ -379,6 +379,7 @@ verdict of a PR cannot change while a review of it runs.
 | a hard STOP is on | the job may be created, and it is not launched. A running review ends normally, and its verdict is recorded and posted |
 | a STOP on an area or a class is on | reviews run and heads land. It holds no review (F4-J58) |
 | a STOP on a host tag is on | the review goes to a host without the tag, or waits for one ([flow 4 §4](flow-04-scheduling.md#4-the-gates)) |
+| the pace holds the pool | the review waits until the line has risen, unless its row is P0 or a P0 row waits for its row ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J59, F4-J64). `core status` shows what it waits for |
 | a landing STOP is on | reviews run, and the status on the head is posted. Each head that the core armed is taken out (§5), nothing is armed (P5), and no status goes on a queue commit until the STOP ends (§3.3) |
 | the review dies | as every job without a task ([flow 5 §7.3](flow-05-jobs-and-runtimes.md#73-counting-rules)): `failed` at its relaunch cap |
 | the host rejects it again and again | `failed` at the fifth counted reject ([flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes), F5-J42) |
@@ -2550,13 +2551,14 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 
 | where | the user sees | the user can do |
 |---|---|---|
-| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`: the verdict on the head, `V-3 block`; `running J-41`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, that the PR has a conflict, is or failed in the merge queue or has ended, or that the repo does not require `review` (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43), and `held by landing STOP until <time>` (F4-J48) | read the PR; read the verdict with `core judgment show`; drop the task |
+| Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`: the verdict on the head, `V-3 block`; `running J-41`; `J-41 waits: <what it waits for>`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time> ms)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, that the PR has a conflict, is or failed in the merge queue or has ended, or that the repo does not require `review` (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43), and `held by landing STOP until <time>` (F4-J48) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | `core stop set --scope landing`, by the user alone ([flow 4 §4](flow-04-scheduling.md#4-the-gates)) |
 | Alerts | a disarm that fails, before all others; red, conflicting and refused PRs (skeleton), armed PRs that GitHub does not queue, failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task; for `pr-not-queued`, `unstick`, or put the PR in the queue on GitHub |
 
 The `review` of a PR is that of its current head. A job for another head is not shown there,
-and has its own line under Jobs. `running J-41` names an active job, also while it waits, and
-the line of the job says what holds it.
+and has its own line under Jobs. `running J-41` names a job with a live attempt. Between two attempts
+and before the first one it is `J-41 waits:` with the same words as the line of the job, whichever
+filter or gate holds it.
 
 ## Open questions
 

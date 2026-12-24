@@ -52,6 +52,7 @@ fn dispatched(at: AttemptRef, reason: AttemptReason) -> Vec<EventBody> {
             runtime: "claude-cli".into(),
             model: "opus".into(),
             reason,
+            paced: true,
         }),
         EventBody::ReservationCharged(ReservationCharged {
             at,

@@ -11,6 +11,7 @@
 //! - `gates`: the gates on the candidate and its runtime (flow 4 §4).
 //! - `taken`: what the rows in flight hold, for the gates 5 and 6.
 //! - `host`: the last gate, which also picks the host (flow 5 §2.1).
+//! - `waited_for`: what the pace lets pass for a P0 row that waits.
 //! - `size`: what a candidate's reservation is charged (§1.3).
 
 mod filters;
@@ -19,10 +20,12 @@ mod host;
 mod order;
 mod size;
 mod taken;
+mod waited_for;
 
 use crate::binding::{Binding, UsageHold, Waiter};
-use crate::ids::{HostId, PoolId, RepoName, RuntimeName, Size, Tags};
+use crate::ids::{HostId, PoolId, RepoName, RuntimeName, Size, Tags, TaskId};
 use crate::model::{TaskClass, Taskless, Tier};
+use crate::pace::PaceHold;
 use crate::state::{Job, State, Task};
 use host::HostRoom;
 use std::cell::OnceCell;
@@ -38,9 +41,14 @@ pub struct Board<'a> {
     hosts: Vec<HostRoom<'a>>,
     /// Every pool, with why it admits no job. `None` admits.
     pools: BTreeMap<&'a PoolId, Option<UsageHold>>,
+    /// The pools that admit no work now that is not P0, with the reason.
+    paces: BTreeMap<&'a PoolId, PaceHold>,
     /// The files and the areas that other rows hold, once a candidate gets as
     /// far as their gates.
     taken: OnceCell<Taken<'a>>,
+    /// The rows that have begun and that a P0 row waits for, once a candidate
+    /// that is not P0 asks.
+    waited_for: OnceCell<BTreeSet<TaskId>>,
     /// The classes with enough measured peaks to be sized by them.
     sizes: Vec<(&'a TaskClass, Size)>,
 }
@@ -56,7 +64,13 @@ impl<'a> Board<'a> {
                 .iter()
                 .map(|(id, pool)| (id, pool.hold(state.now)))
                 .collect(),
+            paces: state
+                .pools
+                .iter()
+                .filter_map(|(id, pool)| Some((id, pool.pace_hold(state.now)?)))
+                .collect(),
             taken: OnceCell::new(),
+            waited_for: OnceCell::new(),
             sizes: size::measured(state),
         }
     }
@@ -82,6 +96,14 @@ impl<'a> Board<'a> {
     /// attempt (flow 5 §2.1). The tier's choices are tried in the user's
     /// order. When none passes, the binding is that of the first (F4-J30).
     pub fn place(&self, candidate: &Candidate<'_>) -> Result<Placement, Binding> {
+        self.place_as(candidate, || self.is_paced(candidate))
+    }
+
+    fn place_as(
+        &self,
+        candidate: &Candidate<'_>,
+        is_paced: impl Fn() -> bool,
+    ) -> Result<Placement, Binding> {
         let class = candidate.class();
         gates::stop(self, &class)?;
         let size = self.class_size(&class);
@@ -100,9 +122,13 @@ impl<'a> Board<'a> {
                 gates::area_cap(self, row)
             })
         };
+        let pace = |choice| {
+            gates::pace(self, choice).or_else(|hold| if is_paced() { Err(hold) } else { Ok(()) })
+        };
         let mut binding = None;
         for choice in choices {
             let host = gates::usage(self, choice)
+                .and_then(|()| pace(choice))
                 .and_then(|()| shared())
                 .and_then(|()| host::host(self, &choice.runtime, &class, size));
             match host {
@@ -113,6 +139,7 @@ impl<'a> Board<'a> {
                         model: choice.model.clone(),
                         class,
                         size,
+                        paced: is_paced(),
                     });
                 }
                 Err(refused) => {
@@ -238,4 +265,6 @@ pub struct Placement {
     pub model: String,
     pub class: TaskClass,
     pub size: Size,
+    /// Whether it counts as a start for slow mode.
+    pub paced: bool,
 }

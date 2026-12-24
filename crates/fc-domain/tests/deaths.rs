@@ -473,7 +473,7 @@ fn a_finish_after_the_reported_death_is_not_applied_and_the_task_relaunches() {
 
     let on_finish = sim.input(finish_with_branch(at, HEAD));
     sim.wait(Span::secs(40));
-    let on_sample = sim.input(sample(50, 10, sim.clock));
+    let on_sample = sim.input(sample(30, 10, sim.clock));
 
     let wait = queued(Some(T0 + Span::secs(40) + BACKOFF_1));
     assert_eq!((on_death, on_finish), (vec![], vec![]));

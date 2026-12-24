@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use fc_domain::binding::{Binding, UsageHold};
 use fc_domain::model::{JobKind, StopScope, TaskClass};
+use fc_domain::pace::{PaceHold, PaceMode, PaceWindow};
 use fc_domain::*;
 use serde_json::{Value, json};
 
@@ -49,6 +50,29 @@ fn held_pool(pool: &str, hold: UsageHold) -> Binding {
 fn until(reset_at: Option<i64>) -> UsageHold {
     UsageHold::Stop {
         reset_at: reset_at.map(Timestamp),
+    }
+}
+
+fn paced(pool: &str, window: PaceWindow, mode: PaceMode) -> Binding {
+    pace_at(pool, window, mode, 5_360, Some(7))
+}
+
+fn pace_at(
+    pool: &str,
+    window: PaceWindow,
+    mode: PaceMode,
+    line: u32,
+    until: Option<i64>,
+) -> Binding {
+    Binding::Pace {
+        pool: pool.into(),
+        hold: PaceHold {
+            window,
+            used: Bp(5_400),
+            line: Bp(line),
+            mode,
+            until: until.map(Timestamp),
+        },
     }
 }
 
@@ -112,6 +136,10 @@ fn reasons() -> Vec<Binding> {
         held_pool("a", UsageHold::Stale),
         held_pool("b", until(Some(1))),
         held_pool("b", UsageHold::Stale),
+        paced("a", PaceWindow::FiveH, PaceMode::Hold),
+        paced("a", PaceWindow::FiveH, PaceMode::Slow),
+        paced("a", PaceWindow::SevenD, PaceMode::Hold),
+        paced("b", PaceWindow::FiveH, PaceMode::Hold),
         overlap("src/a.rs", 1),
         overlap("src/a.rs", 2),
         overlap("src/b.rs", 1),
@@ -146,6 +174,10 @@ fn another_number_is_the_same_reason() {
             held_pool("a", until(Some(2))),
         ),
         (held_pool("a", until(Some(1))), held_pool("a", until(None))),
+        (
+            paced("a", PaceWindow::FiveH, PaceMode::Hold),
+            pace_at("a", PaceWindow::FiveH, PaceMode::Hold, 5_300, None),
+        ),
         (area_cap("ui", &[1, 2]), area_cap("ui", &[1, 3])),
         (
             reservation(4_000, &["linux"]),
@@ -194,6 +226,20 @@ fn each_binding_has_one_stored_form() {
         (
             held_pool("sub", UsageHold::Stale),
             json!({"kind": "usage", "pool": "sub", "state": "stale"}),
+        ),
+        (
+            paced("sub", PaceWindow::SevenD, PaceMode::Hold),
+            json!({
+                "kind": "pace", "pool": "sub", "window": "seven-d", "used": 5_400,
+                "line": 5_360, "mode": "hold", "until": 7
+            }),
+        ),
+        (
+            pace_at("sub", PaceWindow::FiveH, PaceMode::Slow, 5_405, None),
+            json!({
+                "kind": "pace", "pool": "sub", "window": "five-h", "used": 5_400,
+                "line": 5_405, "mode": "slow", "until": null
+            }),
         ),
         (
             overlap("src/a.rs", 3),
@@ -284,6 +330,22 @@ fn a_binding_says_its_reason_in_words() {
         (
             held_pool("sub", UsageHold::Stale),
             "no fresh usage sample of sub",
+        ),
+        (
+            paced("sub", PaceWindow::SevenD, PaceMode::Hold),
+            "the use of the 7 d window of sub is 54 % and has reached the pacing line of 53.6 %; \
+             the next start can come at 7 ms if no more is used",
+        ),
+        (
+            pace_at("sub", PaceWindow::FiveH, PaceMode::Slow, 5_405, Some(7)),
+            "the use of the 5 h window of sub is 54 % and is close to the pacing line of \
+             54.05 %, so only 2 jobs start in 30 min; the next start can come at 7 ms if no more \
+             is used",
+        ),
+        (
+            pace_at("sub", PaceWindow::FiveH, PaceMode::Hold, 4_000, None),
+            "the use of the 5 h window of sub is 54 % and has reached the pacing line of 40 %; no \
+             reset time is known, so the next start is not known either",
         ),
         (
             overlap("src/a.rs", 3),

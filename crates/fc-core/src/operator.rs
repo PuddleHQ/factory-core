@@ -676,6 +676,8 @@ impl Waits {
         for held in Board::of(state).held() {
             let reason = if let Binding::Stop { scope, until } = &held.binding {
                 stops::named(scope, *until)
+            } else if let Binding::Pace { pool, hold } = &held.binding {
+                hold.words(pool, utc)
             } else {
                 held.binding.to_string()
             };
@@ -697,14 +699,15 @@ struct Prs<'a> {
     /// The verdict on each head.
     verdicts: BTreeMap<Head<'a>, &'a JudgmentRecorded>,
     /// The active review of each head.
-    running: BTreeMap<Head<'a>, JobId>,
+    active: BTreeMap<Head<'a>, JobId>,
+    waits: &'a Waits,
 }
 
 /// Repo, PR and commit.
 type Head<'a> = (&'a RepoName, u64, &'a str);
 
 impl<'a> Prs<'a> {
-    fn of(state: &'a State) -> Self {
+    fn of(state: &'a State, waits: &'a Waits) -> Self {
         let head = |head: &'a ReviewSubject| (&head.repo, head.pr, head.head_sha.as_str());
         let active = state.jobs.values().filter_map(|job| match &job.owner {
             Owner::Own { job: taskless, .. } if job.state == JobState::Active => {
@@ -722,7 +725,8 @@ impl<'a> Prs<'a> {
             held: state.reviews_held(),
             landings: state.landings.iter().map(|l| (&l.pr, l)).collect(),
             verdicts: verdicts.collect(),
-            running: active.collect(),
+            active: active.collect(),
+            waits,
         }
     }
 
@@ -739,14 +743,14 @@ impl<'a> Prs<'a> {
             // A repo that stopped to require `review` keeps the job it has.
             None | Some(Err(NoReview::NotRequired)) => {
                 return self
-                    .running
+                    .active
                     .get(&at)
-                    .map_or_else(|| "none".into(), |job_id| format!("running {job_id}"));
+                    .map_or_else(|| "none".into(), |job_id| self.active_review(*job_id));
             }
             Some(Ok(_) | Err(NoReview::Ended | NoReview::NotReady | NoReview::Judged)) => {
                 return "none".into();
             }
-            Some(Err(NoReview::Active { job_id })) => return format!("running {job_id}"),
+            Some(Err(NoReview::Active { job_id })) => return self.active_review(job_id),
             Some(Err(NoReview::Cancelled { job_id })) => {
                 format!("{job_id} is cancelled and has not ended")
             }
@@ -765,6 +769,14 @@ impl<'a> Prs<'a> {
             ),
         };
         format!("none ({held})")
+    }
+
+    /// Between two attempts, what it waits for.
+    fn active_review(&self, job_id: JobId) -> String {
+        self.waits.jobs.get(&job_id).map_or_else(
+            || format!("running {job_id}"),
+            |wait| format!("{job_id} waits: {wait}"),
+        )
     }
 
     fn status(&self, pr: &PrRef) -> pb::PrStatus {
@@ -788,7 +800,7 @@ impl<'a> Prs<'a> {
 
 fn status(state: &State) -> pb::StatusReply {
     let waits = Waits::of(state);
-    let prs = Prs::of(state);
+    let prs = Prs::of(state, &waits);
     let tasks = state
         .tasks
         .values()

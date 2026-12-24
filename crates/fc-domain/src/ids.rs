@@ -238,6 +238,18 @@ impl Bp {
     }
 }
 
+/// In percent, exactly: `53.6 %`.
+impl fmt::Display for Bp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (whole, rest) = (self.0 / 100, self.0 % 100);
+        match (rest / 10, rest % 10) {
+            (0, 0) => write!(f, "{whole} %"),
+            (tenths, 0) => write!(f, "{whole}.{tenths} %"),
+            _ => write!(f, "{whole}.{rest:02} %"),
+        }
+    }
+}
+
 /// An amount of host resources: a reservation, a capacity or a measured peak.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Size {

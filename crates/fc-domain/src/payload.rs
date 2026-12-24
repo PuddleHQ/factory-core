@@ -280,6 +280,9 @@ pub struct AttemptCreated {
     pub runtime: RuntimeName,
     pub model: String,
     pub reason: AttemptReason,
+    /// Whether slow mode counts the start: it was no P0 work, and it finished
+    /// nothing that a P0 row waited for (F4-J64).
+    pub paced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

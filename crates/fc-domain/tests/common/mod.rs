@@ -911,6 +911,7 @@ pub fn attempt_created(at: AttemptRef, host: &str, reason: AttemptReason) -> Eve
         runtime: "claude-cli".into(),
         model: "sonnet".into(),
         reason,
+        paced: true,
     })
 }
 

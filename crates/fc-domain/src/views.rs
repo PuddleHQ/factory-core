@@ -383,6 +383,7 @@ impl State {
         }
         for pool in self.pools.values() {
             due.extend(pool.limit.as_ref().map(|limit| limit.reset_at));
+            due.extend(pool.pace_hold(self.now).and_then(|hold| hold.until));
             if let Some(sample) = &pool.last_sample {
                 due.push(sample.sampled_at + knobs::USAGE_FRESH);
                 due.extend(sample.five_h.resets_at);

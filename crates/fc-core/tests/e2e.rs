@@ -19,7 +19,7 @@ use common::*;
 use fc_domain::brief::Claim;
 use fc_domain::model::{Check, CleanupOf, Conclusion, TaskState};
 use fc_domain::result::{BranchClaim, Outcome, parse_worker_result};
-use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
+use fc_domain::{AttemptRef, EventBody, RepoName, Span, TaskId, Timestamp};
 use fc_github::{FakeQueue, FakeStatus, KeptOut};
 use fc_proto::hostlink::v1::ToolProfile;
 use serde_json::{Value, json};
@@ -984,5 +984,89 @@ async fn scoped_stops_hold_a_task_over_a_restart_until_both_are_cleared() {
         of_the_area.starts_with(&by("area=core", 17)),
         "{of_the_area}"
     );
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
+}
+
+/// A scripted sample at 70 % of the 5 h window holds a P2 row, over a restart
+/// of the core, and lets a P0 row run. Then one whose line is just under the
+/// use: the row launches by the clock alone, and not before the named end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pace_holds_a_p2_row_over_a_restart_and_lets_it_go_when_the_line_has_risen() {
+    let mut h = Harness::with_config(CI, "pool = \"sub\"\n").await;
+    h.start(None).await;
+    let daemon = enrol(&mut h).await;
+    daemon.ends_with("T-1", json!({"outcome": "finish"}));
+    daemon.ends_with("T-2", json!({"outcome": "finish"}));
+    let waits = async |h: &Harness| {
+        let status = h.cli(&["status"]).await.unwrap();
+        let task = status.lines().find(|line| line.starts_with("task T-1"));
+        task.unwrap_or_default().to_owned()
+    };
+    // Each 0.01 % of the line above its 40 % at the start takes 4.5 s.
+    let line_is_over = |basis_points: i64, resets_at: Timestamp| {
+        resets_at + Span((basis_points + 1 - 4_000) * 4_500 - Span::hours(5).0)
+    };
+
+    let whole = fc_core::writer::now().0 / 1_000 * 1_000;
+    let resets_at = Timestamp(whole) + Span::hours(3);
+    daemon.shows_usage(70.0, resets_at);
+    h.cli(TASK_ADD).await.unwrap();
+    wait_for("the hold", &mut h, async |h| {
+        waits(h).await.contains("pacing line")
+    })
+    .await;
+    let before = waits(&h).await;
+    h.stop().await;
+    h.start(None).await;
+    let after_restart = waits(&h).await;
+    let mut urgent = TASK_ADD.to_vec();
+    for (old, new) in [("P2", "P0"), ("task-1", "task-2")] {
+        let place = urgent.iter().position(|arg| *arg == old).unwrap();
+        urgent[place] = new;
+    }
+    h.cli(&urgent).await.unwrap();
+    let launch_of = |events: &[fc_domain::Event], n: u64| {
+        let launch = events.iter().find(
+            |e| matches!(&e.body, EventBody::ReservationCharged(c) if c.task_id == Some(TaskId(n))),
+        );
+        launch.map(|e| e.recorded_at)
+    };
+    wait_for("the launch of the P0 row", &mut h, async |h| {
+        launch_of(&h.events().await, 2).is_some()
+    })
+    .await;
+    assert_eq!(launch_of(&h.events().await, 1), None);
+
+    let resets_soon = fc_core::writer::now() + Span::hours(3) + Span::secs(2);
+    daemon.shows_usage(56.0, resets_soon);
+    wait_for("the launch of the P2 row", &mut h, async |h| {
+        launch_of(&h.events().await, 1).is_some()
+    })
+    .await;
+    h.stop().await;
+
+    let events = h.events().await;
+    let opens = line_is_over(5_600, resets_soon);
+    assert!(launch_of(&events, 1).unwrap() >= opens);
+    let holds = events.iter().filter(|e| {
+        matches!(&e.body, EventBody::QueueHeld(held)
+            if held.binding.kind() == fc_domain::binding::BindingKind::Pace)
+    });
+    assert_eq!(holds.count(), 1);
+    let end = fc_core::convert::proto_time(line_is_over(7_000, resets_at));
+    let (used, reached) = before
+        .split_once(" and has reached the pacing line of ")
+        .unwrap();
+    assert_eq!(
+        used,
+        "task T-1 [P2] queued held: \"the use of the 5 h window of sub is 70 %"
+    );
+    let end = format!(
+        "; the next start can come at {}Z if no more is used\" \"add a health endpoint\"",
+        end.to_string().split(['.', 'Z']).next().unwrap()
+    );
+    assert!(reached.ends_with(&end), "{before}");
+    assert!(after_restart.starts_with(used), "{after_restart}");
+    assert!(after_restart.ends_with(&end), "{after_restart}");
     fc_testkit::assert_replays(&mut h.db.store().await).await;
 }

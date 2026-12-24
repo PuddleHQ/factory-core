@@ -27,6 +27,7 @@ pub mod ids;
 pub mod knobs;
 mod landing;
 pub mod model;
+pub mod pace;
 pub mod payload;
 pub mod placement;
 pub mod replay;

@@ -250,7 +250,7 @@ fn a_window_over_the_stop_line_stops_the_pool_until_it_resets() {
 
     assert_eq!(five_h.state(NOW), PoolState::Stop);
     assert_eq!(five_h.state(resets + Span(-1)), PoolState::Stop);
-    assert_eq!(five_h.state(resets), PoolState::Judge);
+    assert_eq!(five_h.state(resets), PoolState::Ok);
     assert_eq!(seven_d.state(NOW), PoolState::Stop);
     assert_eq!(seven_d.state(resets), PoolState::Ok);
     assert_eq!(no_reset.state(NOW), PoolState::Stop);

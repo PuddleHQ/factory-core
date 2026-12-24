@@ -847,6 +847,35 @@ fn a_hard_stop_holds_idle_back_whichever_stop_the_rows_name() {
     assert_eq!(idle_of(&sim), ["nothing runs since 1797018000000: stop"]);
 }
 
+/// The STOP ended while the core was down, 8 h long from 1 h after `T0`. Without
+/// a STOP nobody knew an end, and that time counts.
+#[test]
+fn the_2_h_of_idle_start_at_the_boot_when_an_end_was_ahead_as_the_core_went_down() {
+    let boots = |has_stop: bool| {
+        let mut sim = Sim::ready();
+        if has_stop {
+            stop(&mut sim, StopScope::Hard, Span::hours(4));
+        }
+        add(&mut sim, 1, "core", &["linux", "gpu"]);
+        sim.wait(Span::hours(1));
+        sim.advance(Span::hours(8)).boot(config(None));
+        let at_the_boot = idle_of(&sim);
+        sim.input(register("h1", 16, &[]));
+        sim.wait(just_before(Span::hours(2)));
+        let before = idle_of(&sim);
+        sim.wait(Span::secs(20));
+        sim.assert_replays();
+        (at_the_boot, before, idle_of(&sim))
+    };
+    let since = |ms| vec![format!("nothing runs since {ms}: limit")];
+
+    let from_the_boot = 1_797_000_000_000_i64 + 9 * 3_600_000;
+    assert_eq!(boots(true), (vec![], vec![], since(from_the_boot)));
+    let from_the_start = since(1_797_000_000_000);
+    let all_the_time = [(); 3].map(|()| from_the_start.clone());
+    assert_eq!(boots(false), all_the_time.into());
+}
+
 /// T-1 fits on `h1` alone, which has a stopped tag that the row does not
 /// require. T-2 waits for a decision.
 /// While `h1` is away the reason is `limit`, and after it `stop` again.

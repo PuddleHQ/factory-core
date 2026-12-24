@@ -167,6 +167,13 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| old,
     },
+    // F4-J64: v1 was from before the pace. Slow mode counts it, also when it was
+    // P0 work, which is over after 30 min.
+    Upcaster {
+        event_type: "attempt.created",
+        from_version: 1,
+        apply: |old| with_field(old, "paced", Value::Bool(true)),
+    },
     // The `task_id` of a v1 reservation is always set; in v2 it is null for
     // a job without a task. Every v1 payload is a v2 payload.
     Upcaster {
@@ -337,7 +344,7 @@ catalogue! {
     Decision "fill.stopped"            v 1 => FillStopped(FillStopped),
 
     Decision "job.created"             v 2 => JobCreated(JobCreated),
-    Decision "attempt.created"         v 1 => AttemptCreated(AttemptCreated),
+    Decision "attempt.created"         v 2 => AttemptCreated(AttemptCreated),
     Decision "reservation.charged"     v 2 => ReservationCharged(ReservationCharged),
     Decision "job.assign_pending"      v 1 => JobAssignPending(JobAssignPending),
     Decision "reservation.released"    v 1 => ReservationReleased(ReservationReleased),
@@ -569,6 +576,27 @@ mod tests {
                 changed_files: None,
                 observed_at: Timestamp(0),
             })
+        );
+    }
+
+    #[test]
+    fn a_v1_attempt_counts_as_a_start_for_slow_mode() {
+        let old = json!({
+            "job_id": "J-5", "attempt": 1, "host_id": "h1", "runtime": "claude-cli",
+            "model": "sonnet", "reason": "first"
+        });
+
+        let now = upcast(Envelope {
+            event_type: "attempt.created".into(),
+            version: 1,
+            payload: old.clone(),
+        });
+
+        let mut expected = old;
+        expected["paced"] = json!(true);
+        assert_eq!(
+            now,
+            json!({"type": "attempt.created", "version": 2, "payload": expected})
         );
     }
 

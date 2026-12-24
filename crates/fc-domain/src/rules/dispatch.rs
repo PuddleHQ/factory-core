@@ -136,6 +136,7 @@ fn dispatch(state: &State, candidate: Candidate<'_>, placement: Placement, unsti
         runtime: placement.runtime,
         model: placement.model,
         reason,
+        paced: placement.paced,
     }));
     out.push(EventBody::ReservationCharged(ReservationCharged {
         at,

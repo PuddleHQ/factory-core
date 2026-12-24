@@ -140,6 +140,7 @@ fn state_with(probe_pool: Option<&str>) -> State {
             runtime: RuntimeName("claude-cli".into()),
             model: "sonnet".into(),
             reason: AttemptReason::First,
+            paced: true,
         }),
     );
     state

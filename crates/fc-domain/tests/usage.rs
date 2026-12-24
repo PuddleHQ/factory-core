@@ -189,7 +189,7 @@ fn the_judge_level_still_admits_standard_work() {
     let mut sim = Sim::ready_on_subscription();
     sim.input(sample(70, 10, T0));
 
-    let decisions = sim.input(add_task(1, Priority::P2));
+    let decisions = sim.input(add_task(1, Priority::P0));
 
     // Seq 16 is the `alert.cleared` of the stale alert the sample ended.
     assert_eq!(decisions[0], job_created(17, 1));

@@ -93,6 +93,7 @@ fn failed_review(job_id: u64, pr: u64) -> Vec<EventBody> {
             runtime: RuntimeName("claude-cli".into()),
             model: "sonnet".into(),
             reason: AttemptReason::First,
+            paced: true,
         }));
         log.push(EventBody::DeathClassified(DeathClassified {
             at,
@@ -1982,6 +1983,45 @@ async fn the_status_of_a_pr_shows_the_review_of_its_head() {
     assert_eq!(seen_again.tasks[0].prs[0].review, "V-1 block");
     // No attempt speaks for it.
     assert_eq!(pushed, "none (P1)");
+}
+
+/// Flow 6 §14: a review with no live attempt waits, and the status says for what.
+#[tokio::test]
+async fn the_status_of_a_pr_says_what_its_active_review_waits_for() {
+    let core = reviewing_core().await;
+    core.open_pr("abc").await;
+    let stop = |scope| {
+        EventBody::StopSet(StopSet {
+            scope,
+            until: Timestamp(4_102_419_604_000),
+            reason: "maintenance".into(),
+        })
+    };
+    core.submit(stop(StopScope::Hard)).await;
+    core.observe(12, "abc", PASSED, false).await;
+    let job = core.review_of(12);
+    let stopped = core.review_status(1).await;
+    core.require(&["ci"]).await;
+    let not_required = core.review_status(1).await;
+    core.require(&["ci", "review"]).await;
+    core.submit(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Hard,
+    }))
+    .await;
+    let at = core.start_review(job).await;
+    let running = core.review_status(1).await;
+    core.die(at, Cause::Network).await;
+    let status = core.status().await;
+
+    let by_the_stop = format!("{job} waits: hard STOP until 2099-12-31T17:00:04Z");
+    assert_eq!([stopped, not_required], [by_the_stop.clone(), by_the_stop]);
+    assert_eq!(running, format!("running {job}"));
+    let backoff = &status.jobs[0].wait;
+    assert!(backoff.starts_with("backoff until "), "{backoff}");
+    assert_eq!(
+        status.tasks[0].prs[0].review,
+        format!("{job} waits: {backoff}")
+    );
 }
 
 /// Flow 6 §1, §3.3: on a repo that requires `review`, the state in the status
