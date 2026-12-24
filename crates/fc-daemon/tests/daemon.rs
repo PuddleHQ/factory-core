@@ -155,12 +155,7 @@ async fn an_assignment_runs_once_and_returns_an_attested_result() {
             })
             .sum()
     };
-    for _ in 0..50 {
-        if spool_lines() == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    eventually(|| spool_lines() == 0).await;
     assert_eq!(spool_lines(), 0);
 
     // Done: the clean, pushed worktree is removed (flow 6 §8).

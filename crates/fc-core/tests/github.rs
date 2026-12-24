@@ -638,9 +638,26 @@ fn spawn_poller_with(gh: &Arc<Scripted>, writer: &Writer, fast: Duration, slow: 
 }
 
 /// The cadence of a landing on the real clock: the runner's idle wait would
-/// fire during every store round trip on a paused one.
+/// fire during every store round trip on a paused one. A slow wait is longer
+/// than `PATIENCE`, so a poll that waits slow where it has to be fast fails its
+/// test, however slow the machine is. A test that wants the slow poll pauses
+/// the clock first.
 const LANDING_FAST: Duration = Duration::from_millis(100);
-const LANDING_SLOW: Duration = Duration::from_secs(5);
+const LANDING_SLOW: Duration = Duration::from_mins(10);
+
+/// The wait between the last poll and the next one, of a repo at rest since the
+/// last one.
+async fn wait_at_rest(gh: &Scripted, writer: &Writer) -> Duration {
+    let polls = gh.count("observe");
+    // A poller that does not rest polls again within this wait. The paused
+    // clock cannot show that: it can jump past the slow wait while the last
+    // poll is still being recorded.
+    tokio::time::sleep(5 * LANDING_FAST).await;
+    tokio::time::pause();
+    until(writer, |_| gh.count("observe") > polls).await;
+    let calls = gh.observed.lock().unwrap();
+    calls[polls].0 - calls[polls - 1].0
+}
 
 #[tokio::test]
 async fn a_quiet_repo_is_polled_at_the_slow_cadence_and_records_each_poll() {
@@ -689,6 +706,9 @@ async fn a_rate_limited_poll_is_recorded_and_waits_until_the_limit_ends() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
     let gh = Scripted::new();
+    // The limit ends on the wall clock, so the wait is the minute less the
+    // real time that this test took until the poll.
+    let since = std::time::Instant::now();
     let until_limit = Timestamp(now().0 + 60_000);
     gh.fail("observe", rate_limited(until_limit));
     gh.fail("observe", rate_limited(Timestamp(0)));
@@ -696,10 +716,11 @@ async fn a_rate_limited_poll_is_recorded_and_waits_until_the_limit_ends() {
     tokio::time::pause();
     spawn_poller(&gh, &writer);
     until(&writer, |_| gh.count("observe") >= 3).await;
+    let took = since.elapsed().as_millis() + 1;
     let gaps = gh.gaps("observe");
     assert!(
-        (59_000..=60_002).contains(&gaps[0]) && (1_000..=1_002).contains(&gaps[1]),
-        "{gaps:?}"
+        gaps[0] + took >= 60_000 && gaps[0] <= 60_002 && (1_000..=1_002).contains(&gaps[1]),
+        "{gaps:?} in {took} ms"
     );
     until(&writer, |state| state.repos[&repo()].last_poll.is_some()).await;
     let limited = recorded(&db, |b| matches!(b, EventBody::GhRateLimited(_))).await;
@@ -1212,6 +1233,8 @@ async fn a_landing_pr_is_tracked_and_polled_fast_until_it_merges() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     let (writer, _runner) = finish_and_arm(&db, &gh, serde_json::json!([])).await;
+    // It merges after several polls, and one slow wait among them would take
+    // longer than `until` does.
     until(&writer, |state| {
         matches!(
             state.tasks[&TaskId(1)].state,
@@ -1219,32 +1242,19 @@ async fn a_landing_pr_is_tracked_and_polled_fast_until_it_merges() {
         )
     })
     .await;
-    let merged_at = gh.observed.lock().unwrap().len();
-    until(&writer, |_| gh.observed.lock().unwrap().len() > merged_at).await;
+    let after = wait_at_rest(&gh, &writer).await;
     let observed = gh.observed.lock().unwrap().clone();
     let landing: Vec<usize> = (0..observed.len())
         .filter(|i| observed[*i].1 == [1])
         .collect();
     let (first, last) = (landing[0], landing[landing.len() - 1]);
-    let gaps = |from: usize, to: usize| -> Vec<u128> {
-        observed[from..=to]
-            .windows(2)
-            .map(|w| (w[1].0 - w[0].0).as_millis())
-            .collect()
-    };
     assert!(
         observed[..first].iter().all(|(_, t)| t.is_empty())
             && observed[last + 1..].iter().all(|(_, t)| t.is_empty())
             && last + 1 < observed.len(),
         "the merged PR is tracked only while it lands: {observed:?}"
     );
-    assert!(
-        gaps(first, last).iter().all(|ms| *ms < 2_500),
-        "fast while landing: {:?}",
-        gaps(first, last)
-    );
-    let after = gaps(last, last + 1);
-    assert!(after[0] >= 5_000, "slow once merged: {after:?}");
+    assert!(after >= LANDING_SLOW, "slow once merged: {after:?}");
     let seen = recorded(&db, |b| matches!(b, EventBody::GhPrObserved(_))).await;
     let seen: Vec<&PrObserved> = seen
         .iter()
@@ -2535,6 +2545,7 @@ async fn a_disarm_is_never_more_than_thirty_seconds_away_while_github_fails() {
     }
     // A rate limit is the one wait that outlasts the cap. Its end is a time
     // on the real clock, which runs on while the paused one jumps.
+    let since = std::time::Instant::now();
     gh.fail("arm_state", rate_limited(Timestamp(now().0 + 120_000)));
     gh.hold_clock_for(&writer);
     tokio::time::pause();
@@ -2545,12 +2556,13 @@ async fn a_disarm_is_never_more_than_thirty_seconds_away_while_github_fails() {
     input(&writer, EventBody::GhPrObserved(pushed)).await;
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderDisarmed(_))).await;
 
+    let took = u128::from(since.elapsed().as_secs()) + 1;
     let gaps = disarm_read_gaps(&gh);
     assert_eq!(gaps[..7], [1, 2, 4, 8, 16, 30, 30], "{gaps:?}");
     // The last read is the one after auto-merge went off.
     assert!(
-        gaps.len() == 9 && (100..=120).contains(&gaps[7]) && gaps[8] == 0,
-        "{gaps:?}"
+        gaps.len() == 9 && gaps[7] + took >= 120 && gaps[7] <= 120 && gaps[8] == 0,
+        "{gaps:?} in {took} s"
     );
     let after = the_pr(&gh);
     assert_eq!(
@@ -4878,16 +4890,12 @@ async fn an_attested_head_is_read_fast_until_github_shows_it_and_slowly_after_th
     attest_finish(&writer, second, 1, PUSHED_HEAD, serde_json::json!([])).await;
     let reported = gh.count("observe");
     until(&writer, |_| gh.count("observe") >= reported + 5).await;
-    let waiting = gh.gaps("observe").split_off(reported);
     gh.fake.push(&repo(), "task/T-1", PUSHED_HEAD).unwrap();
     until(&writer, |state| is_at(state, PUSHED_HEAD)).await;
-    let shown = gh.count("observe");
-    until(&writer, |_| gh.count("observe") > shown).await;
-    let resting = gh.gaps("observe")[shown - 1];
+    let resting = wait_at_rest(&gh, &writer).await;
 
     assert_eq!(landing_of(&writer).state, LandingState::Red);
-    assert!(waiting.iter().all(|ms| *ms < 2_500), "{waiting:?}");
-    assert!(resting >= 5_000, "{resting}");
+    assert!(resting >= LANDING_SLOW, "{resting:?}");
 }
 
 /// The gaps between the first three reads of a core that starts `ago` after

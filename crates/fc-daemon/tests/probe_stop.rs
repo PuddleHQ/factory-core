@@ -9,7 +9,6 @@ mod common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use common::*;
 use fc_proto::hostlink::v1::RegisterReply;
@@ -127,10 +126,9 @@ async fn a_stuck_tmux_does_not_keep_a_daemon_from_stopping() {
     core.reply(reply).await;
     assert!(eventually(|| called.exists()).await, "the probe calls tmux");
 
-    let asked = std::time::Instant::now();
+    // `stopped` waits half as long as this tmux takes.
     assert_eq!(stopped(&mut daemon, Signal::SIGTERM).await, Some(0));
 
-    assert!(asked.elapsed() < Duration::from_secs(20));
     let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
     assert!(
         log.contains("the usage probe's session may run on: tmux did not answer in 5s"),

@@ -1,5 +1,7 @@
 //! The usage probe against a scripted stand-in for interactive `claude` in
-//! the daemon's own tmux server (flow 5 §1.6, J97), with a 2 s interval.
+//! the daemon's own tmux server (flow 5 §1.6, J97), with an interval of 1 s
+//! or 2 s. Each test takes less than 15 s, so that the mutants gate can tell
+//! a caught mutant from a time limit (docs/08-quality-gates.md).
 
 mod common;
 
@@ -17,10 +19,10 @@ use fc_proto::hostlink::v1::{
 /// Like every stand-in here it shows the probe's status line, which `claude`
 /// has below its prompt, and never the trust dialog, as in a folder that is
 /// trusted. Each prompt line (not `/clear`) feeds the status-line script one JSON
-/// with a new API duration. The script fixes what each session does, so the
+/// with an API duration that no answer before it had. The script fixes what each session does, so the
 /// test never has to act between two of the probe's timers: the first
-/// session ends after its second answer, and the second one answers 1.5 s
-/// late, which is later than half the 2 s interval.
+/// session ends after its first answer, and the second one answers 1.5 s
+/// late, which is later than half the interval.
 const FAKE_CLAUDE: &str = r#"#!/bin/bash
 dir=$(dirname "$2"); n=0
 session=$(( $(cat "$dir/sessions" 2>/dev/null || echo 0) + 1 ))
@@ -31,8 +33,8 @@ while IFS= read -r line; do
     /clear) ;;
     *) n=$((n+1))
        [ "$session" = 2 ] && sleep 1.5
-       printf '{"cost":{"total_api_duration_ms":%d},"rate_limits":{"five_hour":{"used_percentage":%d,"resets_at":1797790800},"seven_day":{"used_percentage":60,"resets_at":1797955200}}}' $((n*100)) $((10+n)) | "$dir/statusline.sh" >/dev/null
-       [ "$session" = 1 ] && [ "$n" = 2 ] && exit ;;
+       printf '{"cost":{"total_api_duration_ms":%d},"rate_limits":{"five_hour":{"used_percentage":%d,"resets_at":1797790800},"seven_day":{"used_percentage":60,"resets_at":1797955200}}}' $((session*1000+n)) $((10+n)) | "$dir/statusline.sh" >/dev/null
+       [ "$session" = 1 ] && exit ;;
   esac
 done
 "#;
@@ -130,54 +132,63 @@ fn probe_msg(b: &Body) -> Option<String> {
     }
 }
 
+/// The first `n` messages of the probe of a `claude` that is `script`.
+///
 /// An answer is five processes after the prompt: 5 ms on an idle machine and
 /// 20 ms beside 64 busy loops (measured, 2026-12-23). With the wait of half
-/// the 2 s interval, an answer that load held up for over 1 s was no refresh,
-/// as the late answer of the second session would be. So the probe waits
-/// 30 s here. It samples as soon as an answer is there, and every prompt of
-/// this test is answered: the wait is a limit that no run of the test sits
-/// out.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_probe_samples_and_restarts_a_dead_session() {
+/// the interval, an answer that load held up was no refresh, as the late
+/// answer of the second session would be. So the probe waits 30 s here. It
+/// samples as soon as an answer is there, and every prompt of these tests is
+/// answered: the wait is a limit that no run sits out.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+async fn messages(script: &str, n: usize) -> Vec<String> {
     let mut core = Core::start().await;
     let scripts = tempfile::tempdir().unwrap();
-    let fake = scripts.path().join("fake-claude");
-    std::fs::write(&fake, FAKE_CLAUDE).unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake = fake_claude(scripts.path(), script);
     let host = Host::with_config(
         &core,
         &format!(
-            "[probe]\ninterval_s = 2\nrefresh_wait_s = 30\nrestart_unit_s = 1\nrestart_max_s = 2\ntmux_session = \"probe\"\ncommand = \"{}\"\n",
+            "[probe]\ninterval_s = 1\nrefresh_wait_s = 30\nrestart_unit_s = 1\nrestart_max_s = 2\ntmux_session = \"probe\"\ncommand = \"{}\"\n",
             fake.display()
         ),
     );
     let _tmux = host.probe_tmux();
-    let _daemon = Daemon(host.spawn_daemon(1));
-    core.register().await;
-    let reply = RegisterReply {
-        session_epoch: 1,
-        heartbeat_s: 3600,
-        usage_probe_pool: "subscription:t".into(),
-        ..RegisterReply::default()
-    };
-    let mut link = core.reply(reply).await;
-
+    let (_daemon, mut link) = probing(&mut core, &host).await;
     let mut seen = Vec::new();
-    for _ in 0..5 {
+    while seen.len() < n {
         let m = link.until(|b| probe_msg(b).is_some()).await;
         seen.push(probe_msg(m.last().unwrap().body.as_ref().unwrap()).unwrap());
     }
+    seen
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_probe_samples_and_restarts_a_dead_session() {
     assert_eq!(
-        seen,
+        messages(FAKE_CLAUDE, 4).await,
         [
             "sample subscription:t 11 Probe",
-            "sample subscription:t 12 Probe",
             // The first session is gone.
             "probe subscription:t Down",
             "probe subscription:t Restarted",
             // A new session starts its count again, and its late answer
             // is in time.
             "sample subscription:t 11 Probe",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_prompt_of_a_session_brings_a_sample() {
+    let stays = FAKE_CLAUDE.replace("&& exit", "&& continue");
+    assert_eq!(
+        messages(&stays, 2).await,
+        [
+            "sample subscription:t 11 Probe",
+            "sample subscription:t 12 Probe",
         ]
     );
 }
@@ -228,34 +239,42 @@ async fn reports(link: &mut Link, n: usize) -> Vec<(State, String)> {
 /// Starts, paints, and ends before the probe looks at its pane, every time.
 const SHORT_LIVED: &str = "#!/bin/bash\necho ready\n";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_session_that_keeps_dying_is_restarted_with_a_doubling_capped_backoff() {
+/// A probe with the backoff cap `cap_s` whose `claude` dies after each start
+/// waits `waits` before its restarts.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
+async fn restarts_after(cap_s: u64, waits: &[u64]) {
     let mut core = Core::start().await;
     let scripts = tempfile::tempdir().unwrap();
     let fake = fake_claude(scripts.path(), SHORT_LIVED);
     let host = Host::with_config(
         &core,
         &format!(
-            "[probe]\ninterval_s = 2\nrestart_unit_s = 1\nrestart_max_s = 4\ncommand = \"{}\"\n",
+            "[probe]\ninterval_s = 1\nrestart_unit_s = 1\nrestart_max_s = {cap_s}\ncommand = \"{}\"\n",
             fake.display()
         ),
     );
     let _tmux = host.probe_tmux();
     let (_daemon, mut link) = probing(&mut core, &host).await;
-    let gone = (State::Down, "the tmux session or claude is gone".to_owned());
-    let restarted = |s: u64| (State::Restarted, format!("after {s} s"));
-    assert_eq!(
-        reports(&mut link, 8).await,
-        [
-            gone.clone(),
-            restarted(1),
-            gone.clone(),
-            restarted(2),
-            gone.clone(),
-            restarted(4),
-            gone,
-            restarted(4),
-        ]
+    // Pair by pair, so that a wrong wait fails the test as soon as it shows.
+    for wait in waits {
+        assert_eq!(
+            reports(&mut link, 2).await,
+            [
+                (State::Down, "the tmux session or claude is gone".to_owned()),
+                (State::Restarted, format!("after {wait} s")),
+            ]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_keeps_dying_is_restarted_with_a_doubling_capped_backoff() {
+    tokio::join!(
+        restarts_after(600, &[1, 2, 4]),
+        restarts_after(2, &[1, 2, 2])
     );
 }
 
@@ -315,7 +334,7 @@ async fn a_session_that_answers_no_prompt_is_reported_twice_and_restarted() {
     let host = Host::with_config(
         &core,
         &format!(
-            "[probe]\ninterval_s = 2\nrestart_unit_s = 1\nrestart_max_s = 1\ncommand = \"{}\"\n",
+            "[probe]\ninterval_s = 1\nrestart_unit_s = 1\nrestart_max_s = 1\ncommand = \"{}\"\n",
             fake.display()
         ),
     );

@@ -29,6 +29,9 @@ use tonic::transport::{Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status, Streaming};
 
 pub const WAIT: Duration = Duration::from_secs(30);
+/// A grace that no test may wait out: longer than `WAIT`, so a kill that waits
+/// for the end of the grace fails its test, however slow the machine is.
+pub const LONG_GRACE: Duration = Duration::from_mins(2);
 
 // ---------- the stand-in core ----------
 
@@ -475,9 +478,10 @@ pub fn alive(pid: i32) -> bool {
         .is_ok_and(|s| s.split_whitespace().nth(2).is_none_or(|st| st != "Z"))
 }
 
-/// Polls `done` every 100 ms for up to 10 s.
+/// Polls `done` every 100 ms for up to `WAIT`.
 pub async fn eventually(done: impl Fn() -> bool) -> bool {
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < deadline {
         if done() {
             return true;
         }

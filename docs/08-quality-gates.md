@@ -97,7 +97,7 @@ through the one required check, `gates`.
 
 | Gate | What it checks | Why (research) | Where | Blocks |
 |---|---|---|---|---|
-| `selftest` | The self-tests of `check.sh`, of `follow.py` (copies a gate's output) and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `ci-workflow.py`, `post-review-status.sh`; and `ci-workflow.py` over the YAML files of `.github`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
+| `selftest` | The self-tests of `check.sh`, of `follow.py` (copies a gate's output) and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `mutants-verdict.py`, `ci-workflow.py`, `post-review-status.sh`; and `ci-workflow.py` over the YAML files of `.github`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
 | `fmt` | `cargo fmt --all --check` | a3 | L, CI | yes |
 | `reasons` | Every risky site carries its reason where it is. See [Written reasons](#written-reasons). | Puddle's most-failed preflight gate, 180 failures (§d quality gate, f rank 3) | L, CI | yes |
 | `links` | Every relative Markdown link and anchor resolves (`tools/check-links.py`) | The repository's design docs are its specification | L, CI | yes |
@@ -185,13 +185,66 @@ fails the gate. So does a mutant whose tests time out. The merge queue runs
 the gate too, unlike puddle's `mutants.yml`, which had no `merge_group`
 trigger, could not be required, and produced 18 late reds after merges (F3).
 
-CI splits the mutants into shards. The `mutants-plan` job counts the mutants
-in scope and starts one shard per 30 mutants, at most 80 shards. Mutants are
+CI splits the mutants into shards. The `mutants-plan` job counts the mutants in
+scope and starts one shard per 15 mutants, at most 80 shards. Mutants are
 dealt to the shards round-robin, so every shard gets its share of each crate:
 on a CI runner an `fc-core` mutant costs about 75 s (it runs the core's
 end-to-end tests), an `fc-daemon` mutant about 40 s and an `fc-domain` mutant
 about 10 s. Each shard mutates its checkout in place and reuses the cached
 build.
+
+**A time limit alone is no proof.** cargo-mutants counts a mutant as caught
+when any test fails. On a busy machine a test also fails because it ran out of
+time, and the gate then passed mutants that CI missed (#57).
+`scripts/mutants-verdict.py` therefore reads the failed tests of each catch
+after the run. A test that failed within 10 s proves its catch. A mutant runs
+again when nextest killed its test, when the test failed later than that, or
+when the log names no failed test.
+
+1. The tests that ran out of time run alone, one at a time, first on the
+   unmutated tree and then under the mutant. The catch is proven when they pass
+   on the first and fail on the second within 30 s, which is sooner than a test
+   gives up a wait. A later failure proves it when the first took at most half
+   that time. A mutant that makes a loop endless is proven this way. Both times
+   leave out the build of the workspace, which `daemon_e2e` otherwise does in its
+   own time (103 s to 119 s of a test's time on CI, 2026-12-24).
+2. A mutant that passes them alone was caught by the load. It runs once more
+   against every test. A test must then fail within 10 s, or the gate fails.
+
+The gate fails and names each mutant that is not proven, with the reason and
+what to do: write a test that catches it, make a slow test faster, split the
+change, or run the gate again when the machine is not busy. The logs of the
+runs again are in `alone-<package>` and `again`, inside `mutants.out`. Each
+shard judges its own catches.
+
+**What it costs.** Expect a few minutes in most runs. Each of five CI runs of
+2026-12-24, from before this script, had a catch that it would have tried
+again, for an estimated 3 minutes more. It was mostly `status -> Default` in
+`operator.rs`: a `daemon_e2e` test catches it after its build, so later than 10
+s. One such mutant took 155 s more in place and 210 s in a copy of the tree,
+measured on a developer's machine. The runs again of one shard take 20 minutes
+together at most (`AGAIN_MAX_S`). Past that the gate fails and names the
+mutants that it did not settle. A shard has 15 mutants so that those that hang
+fit in that time. A change with too many of them has to be split. A shard of 30
+took up to 26 minutes before the runs again, so this reason comes before the
+job's limit of 60 minutes, which gives none.
+
+**What a test must do.** The rule sees only failures that take time, and it can
+only tell a slow failure from a time limit when the test itself is quick.
+
+- A test takes less than 15 s on an idle machine. A longer one can fail after
+  30 s or more, and that is then less than twice its normal time. The gate
+  refuses such a catch, on an idle machine too. Three tests of the usage probe
+  took 30 s, because they sat out its wait for a start. That wait is a setting
+  now (`probe.start_wait_s`), and they take 5 s. A failure within 10 s also
+  needs no run again.
+- A test asserts no upper bound on real time below 30 s. One that fails such a
+  bound within 10 s still counts as a catch. A test uses tokio's paused clock,
+  counts polls, or makes the wrong wait longer than its own patience.
+- A limit in the product of 10 s to 20 s stays a gap. When the load makes one
+  run out (`REPLY_WAIT`, `KILLED_LIMIT`, `GRANT_WAIT` in `fc-daemon`), its test
+  can fail before 30 s, alone too, and the failure counts as proof. No run has
+  shown it yet.
 
 ### Written reasons
 

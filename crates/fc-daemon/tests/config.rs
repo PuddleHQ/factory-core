@@ -63,6 +63,7 @@ fn a_config_with_only_the_required_keys_takes_every_default() {
             p.command.clone(),
             p.prompt.as_str(),
             p.refresh_wait_s,
+            p.start_wait_s,
         ),
         (
             600,
@@ -71,7 +72,8 @@ fn a_config_with_only_the_required_keys_takes_every_default() {
             "fc-usage-probe",
             None,
             "Reply with the single word ok.",
-            None
+            None,
+            30
         )
     );
     assert_eq!(
@@ -199,6 +201,24 @@ fn the_probes_wait_for_an_answer_is_from_a_second_to_an_hour() {
         [0, 3601].map(|seconds| format!(
             "probe.refresh_wait_s is {seconds}, and must be from 1 to 3600: with 0 no answer is \
              in time, and the probe restarts for ever"
+        ))
+    );
+}
+
+#[test]
+fn the_probes_wait_for_a_start_is_from_a_second_to_ten_minutes() {
+    let with = |seconds: u64| format!("{REQUIRED}[probe]\nstart_wait_s = {seconds}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let taken = |seconds| {
+        let cfg = load(dir.path(), &with(seconds)).unwrap();
+        cfg.probe.start_wait_s
+    };
+    assert_eq!([taken(1), taken(600)], [1, 600]);
+    assert_eq!(
+        [error(&with(0)), error(&with(601))],
+        [0, 601].map(|seconds| format!(
+            "probe.start_wait_s is {seconds}, and must be from 1 to 600: with 0 no claude starts \
+             in time, and with more a failed start is reported too late"
         ))
     );
 }
