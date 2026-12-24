@@ -2379,6 +2379,28 @@ async fn a_second_stop_replaces_the_first_of_its_scope_and_keeps_its_start() {
     assert_eq!(replaced.effect, "it is not on any more, see `core status`");
 }
 
+/// A STOP with another end is another STOP, and so is one with another reason.
+#[tokio::test]
+async fn a_retried_set_does_not_take_a_stop_that_differs_in_one_field_for_its_own() {
+    let core = core().await;
+    let [scope, end, reason] = FREEZE;
+    core.stop("s1", FREEZE).await.unwrap();
+
+    core.stop("s2", [scope, "2098-01-01T00:00:00Z", reason])
+        .await
+        .unwrap();
+    let other_end = core.stop("s1", FREEZE).await.unwrap();
+    core.stop("s3", [scope, end, "another reason"])
+        .await
+        .unwrap();
+    let other_reason = core.stop("s1", FREEZE).await.unwrap();
+
+    assert_eq!(
+        [other_end.effect, other_reason.effect],
+        ["it is not on any more, see `core status`"; 2]
+    );
+}
+
 /// The answer to the first clear was lost, and the user has set a STOP again.
 #[tokio::test]
 async fn a_clear_that_is_retried_under_a_newer_stop_names_that_stop() {
