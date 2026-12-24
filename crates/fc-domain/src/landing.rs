@@ -360,7 +360,7 @@ pub(crate) fn may_arm(
     state: &State,
     record: &LandingRecord,
 ) -> Option<Result<(), (PrecheckRule, String)>> {
-    if state.stop_is_on(StopScope::Landing) {
+    if state.stop_is_on(&StopScope::Landing) {
         return None;
     }
     checked(state, record)
@@ -383,7 +383,9 @@ impl State {
     /// merged or closed PR waits for nothing.
     #[must_use]
     pub fn landing_stop_of(&self, record: &LandingRecord) -> Option<&Stop> {
-        let stop = self.stop(StopScope::Landing).filter(|_| record.is_open())?;
+        let stop = self
+            .stop(&StopScope::Landing)
+            .filter(|_| record.is_open())?;
         let is_taken_out = record
             .disarm_requested
             .as_ref()

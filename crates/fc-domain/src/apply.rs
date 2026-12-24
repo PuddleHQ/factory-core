@@ -2,7 +2,7 @@
 //! fit the state (an answer for an attempt that is not current, an unknown
 //! id) changes nothing beyond the sign of life: it is recorded, never applied.
 
-use crate::binding::{BindingKind, IdleReason, Waiter};
+use crate::binding::{BindingKind, Waiter};
 use crate::brief::Brief;
 use crate::event::{Event, EventBody};
 use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size, TaskId};
@@ -18,6 +18,7 @@ use crate::payload::{
     JobCreated, Judged, ResultApplied, TaskCreated, TaskPrLinked,
 };
 use crate::result::{Outcome, parse_worker_result};
+use crate::rules::ahead;
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassPeaks, Cleanup,
     DeathReport, FailingEffect, Fill, GivenUp, Hold, Host, Job, KillOrder, LandingRecord, LimitHit,
@@ -89,8 +90,14 @@ impl State {
                 }
             }
             EventBody::TickClock(e) => {
+                // It did so until now, as the last pass left it (F4-J57).
+                let went_on =
+                    self.live_attempts().next().is_none() && ahead::goes_on_by_itself(self);
                 self.tick_no = e.tick_no;
                 self.now = self.now.max(e.now);
+                if went_on {
+                    self.went_on_until = self.now;
+                }
                 self.drop_strays_of_lost_hosts();
             }
             EventBody::InputRefused(e) => self.refused_input = Some(e.clone()),
@@ -177,10 +184,14 @@ impl State {
                 }
             }
             EventBody::StopSet(e) => {
-                let since = self.stop(e.scope).map_or(self.now, |on| on.since);
-                self.stops.retain(|stop| stop.scope != e.scope);
+                let since = self.stop(&e.scope).map_or(self.now, |on| on.since);
+                // One whose end has passed goes too: there is no limit to the
+                // scopes that a log can name.
+                let now = self.now;
+                self.stops
+                    .retain(|stop| stop.scope != e.scope && now < stop.until);
                 self.stops.push(Stop {
-                    scope: e.scope,
+                    scope: e.scope.clone(),
                     since,
                     until: e.until,
                     reason: e.reason.clone(),
@@ -313,17 +324,8 @@ impl State {
                 }
             }
             EventBody::FillStopped(e) => {
-                let last = self.fill.binding.as_ref();
-                let since = if IdleReason::of(last) == e.idle_reason {
-                    // The reset of a pool ends one time and starts another.
-                    let reset = last.and_then(|binding| self.reset_of(binding));
-                    self.fill.since.max(reset.unwrap_or_default().min(self.now))
-                } else {
-                    self.now
-                };
                 self.fill = Fill {
                     binding: e.binding.clone(),
-                    since,
                 };
             }
 

@@ -1270,9 +1270,9 @@ one out, because a new test of the other called a helper with its old arguments.
 **Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
 `changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges,
 `core task remove-dep` and `core task drop` (#87), the commands `core stop set` and `core stop clear`
-for a hard and a landing STOP (#111), overlap and the area cap, the scopes of a STOP for a host, an
-area and a class, pacing,
-the total order, `core queue`. Scoped STOPs and pacing also hold `core task unstick`
+for a hard and a landing STOP (#111), overlap and the area cap, and the scopes of a STOP for a host
+tag, an area and a class of tasks (F4-J54 to F4-J58) are built. Pacing, the total order and
+`core queue` follow. Every STOP on a launch holds `core task unstick` too, and so will pacing
 (F4-J33). From `fill.stopped` on, the parts are separate modules.
 
 **Versions.** `STATE_VERSION` and `RULES_VERSION` are taken in the order of landing: a branch

@@ -9,7 +9,7 @@ the glossary ([§1.2](../05-glossary.md#12-launch_queue) to
 [§1.6](../05-glossary.md#16-knobs), [§1.14](../05-glossary.md#114-usage_state)),
 [flow 1](flow-01-task-lifecycle.md), [flow 5](flow-05-jobs-and-runtimes.md),
 and the experiment's `fill-to-cap.py` at `dd33402d6`. **Signed off by the user on 2026-12-22**, the end of
-the filler band included. F4-J22 to F4-J53 and open questions 2 to 4 were added after that,
+the filler band included. F4-J22 to F4-J58 and open questions 2 to 4 were added after that,
 and the user has not seen them.*
 
 **Labels** as in [flow 5](flow-05-jobs-and-runtimes.md): `verified`,
@@ -48,7 +48,7 @@ the queue is dry and flow 11 consults the generators.
 
 **Binding**: the one constraint that holds a row or job, the first that fails
 in the order of §2 and then §4. The code has the bindings of the filters and gates that
-it has: `backoff`, `deps`, `needs`, `stop` for a hard STOP, `usage`, `overlap`, `area-cap`,
+it has: `backoff`, `deps`, `needs`, `stop`, `usage`, `overlap`, `area-cap`,
 `runtime` and `reservation` (`crates/fc-domain/src/binding.rs`). Each other one comes with its gate.
 
 | binding | set by | carries |
@@ -351,9 +351,25 @@ would go against the core objective". This flow reads that as "keep the refusal"
 (**judgment**, F4-J21). A driver that wants a STOP asks the user.
 
 **The commands** (**judgment**, F4-J46 and F4-J47). `core stop set` and `core stop clear`
-([§10](#10-ui-view)) take the scopes `hard` and `landing`. The scopes with a value come with
-their gate.
+([§10](#10-ui-view)) take one scope each.
 
+- **The scopes** (**judgment**, F4-J54):
+
+  | scope | holds |
+  |---|---|
+  | `hard` | every launch |
+  | `landing` | arming and merging ([flow 6 §5](flow-06-landing.md#5-arming-and-the-merge-queue)) |
+  | `host-tag=<tag>` | every host with the tag, for every launch, and the rows that require the tag |
+  | `area=<area>` | the rows of the area, in every repo |
+  | `task-class=<kind>:<area>:<tag,tag>` | the rows with this kind, this area and exactly these tags. `worker::` is a worker with no area and no tags |
+
+  - Spaces around a value are left out, as `core task add` does with an area. Upper and lower case
+    differ.
+  - The core refuses a scope with no value, a class without its two `:`, an empty tag, and a kind
+    that `core task add` does not take. A class can have a `:` in its area, and none in a tag.
+  - A tag or an area that nothing has is taken, because a host or a task with it can come. The
+    answer then says that nothing has it now, so a typing error shows.
+  - Each value is a scope of its own: `area=ui` and `area=core` are two STOPs.
 - **Who may** is decided by the token. The config of the core gives each operator token an
   actor, `user` or `driver`, and the event records it. On a local instance both tokens are
   files that the same OS user can read, so the refusal stops a driver that follows its rules
@@ -372,9 +388,33 @@ their gate.
   end of the STOP. It then says that the STOP is not on any more. A retried `clear` names a newer
   STOP of the scope that is on.
 
+**Two STOPs on one row** (**judgment**, F4-J55). The binding names the one that ends last, because
+the row waits until then. Of two with one end it is the first in the order of the table above. So the
+end of the other one changes nothing and records nothing. When the named one is cleared, or gets an
+earlier end, the binding goes to the next, with one `queue.held`.
+
 **A STOP on a host tag at the host gate** (**judgment**, F4-J27). If a host would qualify
 but for such a STOP, and no other host qualifies, the binding is `stop` with that tag and
 not `runtime`. `runtime` would send the reader to the wrong cause.
+
+- **The same holds when other hosts qualify and none has room, and the stopped one has room**
+  (**judgment**, F4-J56). `reservation` would say that no host has the room, and one has. When the
+  stopped host has no room either, the binding is `reservation`: the row would wait without the STOP too.
+- A host is out until the last of the STOPs on its tags ends, and one host is enough for the row. So
+  of several stopped hosts the binding names the STOP whose end frees the first. Hosts without room
+  do not count for that while a stopped one has room.
+
+**A review** (**judgment**, F4-J58) has no area, requires no tag and is no task. So a STOP on an area
+or a class never holds one, and the finished work of the area lands. A STOP on a host tag keeps
+reviews off the host as it keeps workers off it, because its purpose is to free the host
+([flow 5 §2.1](flow-05-jobs-and-runtimes.md#21-placement)). The review goes to another host, or waits
+with the binding `stop`. A head whose row has an `unstick` that a STOP holds gets no review meanwhile,
+as under a hard STOP ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)).
+
+**What a held row keeps.** A STOP blocks launches only. A row that it holds after a death keeps the
+files of its open PR and, while it is `running`, its place in the area. So a row that the STOP does not
+name can wait behind it (gates 5 and 6), and `core status` names the holder, whose own line names the
+STOP.
 
 **`core task unstick` passes the gates of a launch** (**judgment**, F4-J33). It is outside
 the queue (J98), so no filter, no order, no overlap and no area cap applies to it, and the
@@ -387,7 +427,9 @@ The exemptions of a P0 fixer are the same.
   gives the command once.
 - **The driver sees why.** The core records `queue.held` for the row, with the gate's
   binding, for example `stop` with its scope and end. `core queue` lists held `unstick`
-  requests above the rows, with the binding and since when.
+  requests above the rows, with the binding and since when. When a STOP holds it, the answer to the
+  command says so: `unstuck T-3 as event 10: the area=ui STOP until <time> holds it back`. It does not
+  say that the row waits until then, because another host can get room first (F4-J56).
 - The wait ends with the launch. It also ends without one, and the core then records
   `task.unstick_cancelled` with the reason:
   - the row no longer needs the command, for example because its PR merged [S];
@@ -444,7 +486,8 @@ and its binding are built with it (**judgment**, F4-J29).
   with an open PR.
   - The end of a backoff needs nobody. A blocked row needs the driver. The row behind it
     has no alert of its own, as behind a row that waits (F4-J43): `core status` names the
-    holder. If nothing else runs, `idle` comes after 2 h (§6).
+    holder. If nothing runs, `idle` comes after 2 h, also when other open rows have an end
+    ahead, such as that of a STOP on their area (§6).
 - Jobs that write no branch neither hold nor are held (verified: read-only rows
   are exempt).
 - Files are compared within one repo, since one path in two repos is two files
@@ -649,7 +692,7 @@ F4-J22; `pr-files-unknown` **judgment**, F4-J52). Each clears when its condition
 | alert | condition | meaning |
 |---|---|---|
 | `fill-violation` | after a settled pass, a candidate has no binding | a defect in the core. The check is written apart from the launch walk, so it can catch the walk |
-| `idle` | no attempt has been live for IDLE_REASON_STALE_H (2 h), and the same `idle_reason` has stood as long, whichever binding it cites (F4-J38). Not while a recorded end is ahead: the end of the STOP, the reset of the pool or of the pacing window, or, in a shortage, the end of a backoff (F4-J32) | the factory needs input, for example goals or an answer |
+| `idle` | for IDLE_REASON_STALE_H (2 h) no attempt has been live and the factory has not gone on by itself, whatever the `idle_reason` was. It goes on by itself while the core knows an end: something waits for the end of a hard STOP or for the known reset of its pool, or every open row has an end ahead (F4-J32, F4-J57, below) | the factory needs input, for example goals or an answer |
 | `reservation-wait` | a candidate or a held `unstick` is bound by `reservation`, and first was RESERVATION_WAIT_ALERT_H (3 h) ago in the same wait at the host gate (F4-J38) | smaller rows keep taking its room |
 | `dep-dropped` | an unstarted row waits on a `done` edge to a dropped task or to a row of a replaced ruling with no successor, or to a task whose successors go round (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
@@ -666,15 +709,44 @@ has the events.
 
 *The 2 h of `idle`*:
 
-- **They follow the `idle_reason`, not the binding that it cites.** Another binding with the same
-  reason goes on with the same time: a host that is short of slots and then of room, or another
-  pool. Otherwise a host that misses its lease every hour would keep the alert away for ever. The
-  alert names the reason and no binding, so such a change does not raise it again.
-- **Another `idle_reason` starts them again**, for example a STOP between two times of `limit`.
-- **A known reset of a pool starts them again too.** The wait up to the reset was expected. After
-  it the probe has 2 h to bring a sample.
+- **They start when the factory last went on by itself** (**judgment**, F4-J57), or when the last run
+  ended. Each `tick.clock` that finds nothing live and an end ahead moves the start to its time. So the
+  end of a STOP, the reset of a pool and the end of a backoff each give 2 h: after a reset the probe
+  has that time to bring a sample.
+- **Another `idle_reason` or binding does not start them again.** Otherwise a host that misses its lease
+  every 100 min could keep the alert away for ever, because the reason goes from `stop` to `limit` and
+  back. The alert names the reason, so while it stands another reason clears it and raises it anew. The
+  time in it stays. Another binding with the same reason changes nothing.
+- **An empty factory does not go on by itself.** A row that comes after 1 h and finds no host brings
+  `idle` 1 h later.
 - **The end ahead is the current one**, not the one of the event. An end that becomes known later
-  clears the alert. In a shortage it can also be the end of what holds an `unstick`.
+  clears the alert. It can also be the end of what holds an `unstick`.
+- **Every open row needs an end ahead** (**judgment**, F4-J57). Nothing runs when the core asks, so
+  an open row that waits for nothing that the core knows waits for somebody. The binding of the pass
+  does not show it, and a row that is blocked or at its pull request is in no queue. So `idle` stays
+  away only when each open row, and each job of no row, has an end ahead:
+  - **A `queued` row, or one whose `unstick` waits**, has the end of what holds it:
+    - a STOP, a backoff, a hold of the pace, or a usage hold with a known reset ends by itself;
+    - `overlap` ends with the wait of the row that holds the file, and `area-cap` with that of one row that
+      is `running` in the area at that moment. The binding on record can name rows that left it;
+    - `deps` ends when each open task that it names has an end ahead. A task that ended without the work
+      gives none;
+    - `needs`, `runtime` and `reservation` have none. A row with `needs` has none under any binding,
+      because `deps` and a backoff come first and hide it.
+  - **A row at its pull request** has one when a landing STOP alone keeps the green head from its merge.
+    A head that the STOP still takes out of the queue has none until GitHub shows that it is out.
+    It also has one when a review is all that the pull request still needs, and what holds the review
+    ends by itself. A red or conflicting pull request, a check that never ends or a draft has none.
+  - **A `blocked` or `paused` row** has none.
+  - Rows that wait for each other in a circle have none.
+- **A hard STOP and a known reset of a pool are a wait of the whole factory** (F4-J57). One row or job
+  that waits for such an end keeps `idle` away, whichever binding the pass cites and whichever STOP
+  the row names (F4-J55). A hard STOP that no row waits for does not: when each row waits for something
+  before it, its end starts nothing.
+- **A factory whose open rows all wait for a STOP on a host tag, an area or a class is silent**
+  (F4-J57): the user set that wait and its end. One other open row that waits for a person brings `idle`
+  after 2 h. The alert names the `idle_reason`, which can be `stop`, and `core status` shows what holds
+  each row.
 - The time without a live attempt counts from the end of the last one, and from the first boot of
   a factory that never ran one. A time that the core was down counts, since nothing ran then
   either.
@@ -690,7 +762,8 @@ has the events.
   with each run. In a busy repo that would keep the alert away for ever. The alert can then
   come early for a row that waited long for a file.
   The detail of the alert says that this time counts.
-- They end when the row launches, or when a filter or another gate binds it.
+- They end when the row launches, or when a filter or another gate binds it. So the time under a
+  STOP never counts as time in which smaller rows took the room.
 - **The alert is raised only while the row is bound by `reservation`.** Once raised, it stands
   through a time at those three gates.
 - A row that no host could ever fit can have both `unfittable` and `reservation-wait`.
@@ -756,7 +829,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
 | `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
 | `task.drop_requested` | input | user, driver ([open question 2](#open-questions)) | `task_id`, `reason`. The core answers with `task.state_changed` to `dropped`, and `job.finished` with `cancelled` for each active job of the row |
-| `stop.set` / `stop.cleared` | input | user | `scope`, `until`, `reason` / `scope`. The commands record v1, with `scope` as `"hard"` or `"landing"`. v2 gains the scopes `host-tag`, `area` and `task-class`, each with its value, as `{"host-tag": "gpu"}`, and leaves the two old ones as they are |
+| `stop.set` / `stop.cleared` | input | user | `scope`, `until`, `reason` / `scope`. v1 has `scope` as `"hard"` or `"landing"`. v2 gains the scopes `host-tag`, `area` and `task-class`, each with its value, as `{"host-tag": "gpu"}`, and leaves the two old ones as they are |
 | `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone`, `pr-files-unknown` |
 
 `task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
@@ -817,6 +890,9 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 17. **A STOP whose end has passed, or with a time from now of more than 90 days, or with no
     reason, or with a reason of more than 1000 characters, and the clear of a scope that is not
     stopped**: refused, and nothing is recorded (F4-J47).
+18. **A STOP with an unknown scope, a scope without its value, a class that is not
+    `<kind>:<area>:<tag,tag>`, a kind that no task has, or an empty tag**: refused with the way to
+    write it (F4-J54).
 
 ## 10. UI view
 
@@ -829,8 +905,8 @@ Rendered from state (confirmed 2026-12-13). The layout is **judgment** (F4-J18).
 | Pool | used % against the line for both windows, and the mode: free, slow or hold | — |
 | Alerts | the five alerts of §6 | acknowledge |
 
-`core stop set --scope hard|landing --until <end> --reason <text>` and
-`core stop clear --scope hard|landing` are the commands of a STOP (§4). `--until` takes a time
+`core stop set --scope <scope> --until <end> --reason <text>` and
+`core stop clear --scope <scope>` are the commands of a STOP, with the scopes of §4. `--until` takes a time
 and no condition ([open question 3](#open-questions)). The answer to `set` names the end and what
 happens now:
 
@@ -838,9 +914,16 @@ happens now:
 |---|---|
 | `hard` | nothing new is launched, jobs that are assigned or running go on, merging goes on |
 | `landing` | the core arms nothing and takes out the heads that it armed, jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still merge: look at its merged pull requests in a few minutes |
+| `host-tag=gpu` | no host with the tag gpu gets a new job, also no review, and no task that requires the tag is launched. Jobs that are assigned or running go on, merging goes on |
+| `area=ui` | no task of the area ui is launched, and no `unstick` of one, in any repo. What is assigned or running goes on, and the pull requests are reviewed and merged |
+| `task-class=worker:ui:linux` | no task of the kind worker with the area ui and exactly the tags linux is launched, and so on as for an area |
+
+When nothing has the value, the answer ends with `No registered host has the tag now` or
+`No open task is one of them now`.
 
 `core status` prints one line for each STOP that is on, before the tasks: its scope, since when,
-until when and its reason. A row that a hard STOP holds names it as its wait. A PR names the
+until when and its reason. A row, an `unstick` or a review that a STOP holds names it as its wait,
+for example `area=ui STOP until 2026-12-24T17:00:00Z`. A PR names the
 landing STOP while that takes its head out, or holds the arm of a head that would be armed
 without it (**judgment**, F4-J48). With no STOP on, the output has nothing about one.
 
@@ -902,7 +985,7 @@ without it (**judgment**, F4-J48). With no STOP on, the output has nothing about
 - **F4-J31** (2026-12-22): slow mode counts an `unstick` and no rejected attempt; the stricter
   window is named.
 - **F4-J32** (2026-12-22): `idle` needs 2 h without a live attempt and 2 h of one reason, and
-  waits for the end of a backoff too.
+  waits for the end of a backoff too. Since F4-J57 that is the end of its own row only.
 - **F4-J33** (2026-12-22): the STOP, usage, `judge`, pacing and host gates hold
   `core task unstick` as they hold a launch. It waits with its binding and is tried on every
   pass, until it launches, the row no longer needs it or its surgery is closed. This changes J98, by which only a hard STOP, the pool's admission and the host held it.
@@ -960,6 +1043,28 @@ without it (**judgment**, F4-J48). With no STOP on, the output has nothing about
 - **F4-J52** (2026-12-24, adds to F4-J13): the alert `pr-files-unknown`, after 15 min.
 - **F4-J53** (2026-12-24, adds to F4-J13): `core task add` refuses a path that git writes in another
   way, and the core corrects it in a follow-up. A trailing `/` becomes `/**`.
+- **F4-J54** (2026-12-24, adds to F4-J8): how the scopes with a value are written, stored and refused.
+  A value that nothing has is taken with a note. Rejected: to refuse it, because the user can stop an
+  area before its first task. Rejected: the kind `review` in a class, because a review is no task and
+  finished work has to land. A STOP on all reviews can come when somebody needs it.
+- **F4-J55** (2026-12-24, adds to F4-J8): of two STOPs on one row the binding names the one that ends
+  last. Rejected: the widest one, because its end would record a `queue.held` for each row that still
+  waits, and the time that `core status` shows would be too early.
+- **F4-J56** (2026-12-24, adds to F4-J27): a STOP on a host tag also binds a row when the stopped host
+  alone has room for it. Otherwise `reservation-wait` would blame smaller rows for the STOP.
+- **F4-J57** (2026-12-24, adds to F4-J32): `idle` stays away only while something waits for the end of a
+  hard STOP or the known reset of a pool, or while every open row has an end ahead. A row behind another
+  one, over `deps`, a file or a place, has the end of that one. A row at its pull request has one only
+  when a landing STOP or a held review is all that it waits for. A blocked row has none. Rejected: the end of the cited binding
+  alone, because one row under a STOP on its area then silenced `idle` for the whole factory. Rejected:
+  only the rows that wait in the queue, because a blocked row or a check that never ends then stayed
+  hidden behind one stopped row. Rejected: no end for a row behind another one, because with a STOP on
+  one area, or with the pace, such rows are an ordinary night. A review that failed and is tried again
+  after 6 h is no end: `idle` can then come too early, but it hides nothing. The 2 h start when the
+  factory last went on by itself (changes F4-J32 and F4-J38). Rejected: a new start with each new
+  `idle_reason`, because a host that comes and goes under a STOP on its tag then kept `idle` away for ever.
+- **F4-J58** (2026-12-24, adds to F4-J8): a STOP on an area or a class holds no review, and one on a
+  host tag keeps reviews off that host.
 
 All are reversible defaults.
 

@@ -72,7 +72,10 @@ message TaskUnstickRequest {
   string task_id = 2;
   string reason = 3;
 }
-message TaskUnstickReply { uint64 event_seq = 1; bool duplicate = 2; }
+message TaskUnstickReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string stopped_by = 3;               // the STOP that holds it back, in words
+}
 
 message TaskDropRequest {
   string idempotency_key = 1;
@@ -94,10 +97,10 @@ message EffectRetryRequest {
 }
 message EffectRetryReply { uint64 event_seq = 1; bool duplicate = 2; }
 
-// A scope is text, so a new one needs no new field: hard or landing now, and
-// a scope with a value as `area=ui` later.
+// A scope is text, so a new one needs no new field.
 message StopSetRequest {
   string idempotency_key = 1;
+  // hard, landing, host-tag=gpu, area=ui or task-class=worker:ui:linux
   string scope = 2;
   string until = 3;                    // 45m, 2h, 3d, or 2026-12-24T18:00+01:00
   string reason = 4;                   // at most 1000 characters

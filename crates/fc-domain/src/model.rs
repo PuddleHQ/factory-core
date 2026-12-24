@@ -291,6 +291,15 @@ pub enum JobKind {
     Review,
 }
 
+impl fmt::Display for JobKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Worker => "worker",
+            Self::Review => "review",
+        })
+    }
+}
+
 impl From<TaskKind> for JobKind {
     fn from(kind: TaskKind) -> Self {
         match kind {
@@ -563,7 +572,7 @@ pub enum AttemptReason {
 }
 
 /// §1.3: (job kind, area, sorted required tags). Peaks are sampled per class.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TaskClass {
     pub kind: JobKind,
     pub area: String,
@@ -910,23 +919,51 @@ pub enum StatusState {
 
 // ---------- STOP ----------
 
-/// The scopes of a STOP the skeleton reads (§1.6). Flow 3 adds the scopes by
-/// host tag, area and task class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The scopes of a STOP (§1.6). The log stores the first two as a word and
+/// each other one with its value, as `{"host-tag": "gpu"}`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StopScope {
-    /// Blocks launches from the launch queue.
+    /// Holds every launch.
     Hard,
     /// Holds arming (flow 6 §4, P5).
     Landing,
+    /// Holds the rows that require the tag, and takes every host that has it
+    /// out of placement.
+    HostTag(String),
+    /// Holds the rows of the area, in every repo.
+    Area(String),
+    /// Holds the rows of exactly this class.
+    TaskClass(TaskClass),
 }
 
+impl StopScope {
+    /// Whether it holds what `class` launches, on any host.
+    #[must_use]
+    pub fn holds(&self, class: &TaskClass) -> bool {
+        match self {
+            Self::Hard => true,
+            Self::Landing => false,
+            Self::HostTag(tag) => class.tags.contains(tag),
+            Self::Area(area) => class.area == *area,
+            Self::TaskClass(held) => held == class,
+        }
+    }
+}
+
+/// The scope as `core stop --scope` takes it.
 impl fmt::Display for StopScope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Hard => "hard",
-            Self::Landing => "landing",
-        })
+        match self {
+            Self::Hard => f.write_str("hard"),
+            Self::Landing => f.write_str("landing"),
+            Self::HostTag(tag) => write!(f, "host-tag={tag}"),
+            Self::Area(area) => write!(f, "area={area}"),
+            Self::TaskClass(TaskClass { kind, area, tags }) => {
+                let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+                write!(f, "task-class={kind}:{area}:{}", tags.join(","))
+            }
+        }
     }
 }
 

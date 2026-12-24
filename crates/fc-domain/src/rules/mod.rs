@@ -13,6 +13,7 @@ use crate::payload::{DeathClassified, JobFinished, ReservationReleased, TaskStat
 use crate::state::{Attempt, Job, Owner, State};
 use serde::Serialize;
 
+pub(crate) mod ahead;
 pub(crate) mod alerts;
 pub(crate) mod attempts;
 pub(crate) mod dispatch;
@@ -44,7 +45,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 21;
+pub const RULES_VERSION: u32 = 22;
 
 /// In evaluation order. A rule earlier in the list settles before a later
 /// one reads its outcome: a death is classified before the queue is placed.

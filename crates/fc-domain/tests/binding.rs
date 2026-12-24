@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 use fc_domain::binding::{Binding, UsageHold};
-use fc_domain::model::StopScope;
+use fc_domain::model::{JobKind, StopScope, TaskClass};
 use fc_domain::*;
 use serde_json::{Value, json};
 
@@ -29,6 +29,14 @@ fn stop(scope: StopScope, until: i64) -> Binding {
         scope,
         until: Timestamp(until),
     }
+}
+
+fn class(kind: JobKind, area: &str, required: &[&str]) -> StopScope {
+    StopScope::TaskClass(TaskClass {
+        kind,
+        area: area.into(),
+        tags: tags(required),
+    })
 }
 
 fn held_pool(pool: &str, hold: UsageHold) -> Binding {
@@ -95,6 +103,11 @@ fn reasons() -> Vec<Binding> {
         needs(&["D-2"]),
         stop(StopScope::Hard, 1),
         stop(StopScope::Landing, 1),
+        stop(StopScope::HostTag("ui".into()), 1),
+        stop(StopScope::HostTag("gpu".into()), 1),
+        stop(StopScope::Area("ui".into()), 1),
+        stop(class(JobKind::Worker, "ui", &["gpu"]), 1),
+        stop(class(JobKind::Worker, "ui", &[]), 1),
         held_pool("a", until(Some(1))),
         held_pool("a", UsageHold::Stale),
         held_pool("b", until(Some(1))),
@@ -165,6 +178,10 @@ fn each_binding_has_one_stored_form() {
         (
             stop(StopScope::Hard, 7),
             json!({"kind": "stop", "scope": "hard", "until": 7}),
+        ),
+        (
+            stop(StopScope::HostTag("gpu".into()), 7),
+            json!({"kind": "stop", "scope": {"host-tag": "gpu"}, "until": 7}),
         ),
         (
             held_pool("sub", until(Some(7))),
@@ -240,6 +257,22 @@ fn a_binding_says_its_reason_in_words() {
         (needs(&["D-1", "D-2"]), "waits for decision D-1, D-2"),
         (stop(StopScope::Hard, 7), "hard STOP until 7 ms"),
         (stop(StopScope::Landing, 7), "landing STOP until 7 ms"),
+        (
+            stop(StopScope::HostTag("gpu".into()), 7),
+            "host-tag=gpu STOP until 7 ms",
+        ),
+        (
+            stop(StopScope::Area("ui".into()), 7),
+            "area=ui STOP until 7 ms",
+        ),
+        (
+            stop(class(JobKind::Worker, "ui", &["linux", "gpu"]), 7),
+            "task-class=worker:ui:gpu,linux STOP until 7 ms",
+        ),
+        (
+            stop(class(JobKind::Review, "", &[]), 7),
+            "task-class=review:: STOP until 7 ms",
+        ),
         (
             held_pool("sub", until(Some(7))),
             "usage limit of sub until 7 ms",

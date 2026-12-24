@@ -176,6 +176,13 @@ fn dropped(events: &[Event], seq: u64, task_id: TaskId) -> Result<(), Status> {
     )))
 }
 
+pub(crate) fn task_kind(text: &str) -> Result<TaskKind, String> {
+    match text {
+        "worker" => Ok(TaskKind::Worker),
+        other => Err(format!("kind {other:?}: the skeleton runs worker")),
+    }
+}
+
 /// A host name is also its id and a key segment.
 fn host_name(name: &str) -> Result<HostId, Status> {
     let ok = !name.is_empty()
@@ -312,10 +319,7 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::TaskAddReply>, Status> {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        let kind = match r.kind.as_str() {
-            "worker" => TaskKind::Worker,
-            other => return Err(invalid(format!("kind {other:?}: the skeleton runs worker"))),
-        };
+        let kind = task_kind(&r.kind).map_err(invalid)?;
         let goal = match r.lane {
             Some(pb::task_add_request::Lane::Goal(goal)) => Some(GoalId(goal)),
             Some(pb::task_add_request::Lane::Maintenance(true)) => None,
@@ -404,6 +408,7 @@ impl Operator for OperatorService {
         Ok(Response::new(pb::TaskUnstickReply {
             event_seq: input.seq,
             duplicate,
+            stopped_by: stops::on_unstick(&self.writer.state(), task_id),
         }))
     }
 
@@ -484,6 +489,7 @@ impl Operator for OperatorService {
         let end: End = r.until.parse().map_err(invalid)?;
         check_shown_reason("a STOP", &r.reason)?;
         let reason = r.reason.clone();
+        let requested = scope.clone();
         // Only a new key gets here, so a retry after the end has its answer.
         let build: Build = Box::new(move |state| {
             let now = now();
@@ -499,7 +505,7 @@ impl Operator for OperatorService {
                 ));
             }
             Ok(EventBody::StopSet(StopSet {
-                scope,
+                scope: requested,
                 until,
                 reason,
             }))
@@ -519,7 +525,7 @@ impl Operator for OperatorService {
             duplicate,
             scope: scope.to_string(),
             until: utc(set.until),
-            effect: stops::effect(&self.writer.state(), set).into(),
+            effect: stops::effect(&self.writer.state(), set),
         }))
     }
 
@@ -530,7 +536,9 @@ impl Operator for OperatorService {
         let actor = self.user(&request)?;
         let r = request.into_inner();
         let scope = stops::scope(&r.scope).map_err(invalid)?;
-        let cleared = EventBody::StopCleared(StopCleared { scope });
+        let cleared = EventBody::StopCleared(StopCleared {
+            scope: scope.clone(),
+        });
         let command = cleared.clone();
         let (input, duplicate) = self
             .record(&r.idempotency_key, actor, Box::new(move |_| Ok(command)))
@@ -539,7 +547,7 @@ impl Operator for OperatorService {
         Ok(Response::new(pb::StopClearReply {
             event_seq: input.seq,
             duplicate,
-            newer: stops::newer(&self.writer.state(), scope),
+            newer: stops::newer(&self.writer.state(), &scope),
         }))
     }
 
@@ -666,8 +674,8 @@ impl Waits {
     fn of(state: &State) -> Self {
         let mut waits = Self::default();
         for held in Board::of(state).held() {
-            let reason = if let Binding::Stop { scope, until } = held.binding {
-                stops::named(scope, until)
+            let reason = if let Binding::Stop { scope, until } = &held.binding {
+                stops::named(scope, *until)
             } else {
                 held.binding.to_string()
             };
@@ -773,7 +781,7 @@ impl<'a> Prs<'a> {
             review: landing.map_or_else(|| "none".into(), |l| self.review(l)),
             landing_held_by: landing
                 .and_then(|l| self.state.landing_stop_of(l))
-                .map_or_else(String::new, |stop| stops::named(stop.scope, stop.until)),
+                .map_or_else(String::new, |stop| stops::named(&stop.scope, stop.until)),
         }
     }
 }

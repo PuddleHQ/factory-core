@@ -479,7 +479,7 @@ impl State {
             EventBody::StopSet(e) if e.until <= self.now => {
                 refuse("a STOP needs an end after now".into())
             }
-            EventBody::StopCleared(e) if !self.stop_is_on(e.scope) => refuse(format!(
+            EventBody::StopCleared(e) if !self.stop_is_on(&e.scope) => refuse(format!(
                 "no {} STOP is on, so there is nothing to clear",
                 e.scope
             )),

@@ -112,11 +112,14 @@ pub enum JudgmentCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum StopCommand {
-    /// Stop launching or landing until a time. It replaces the STOP of its
-    /// scope that is on. Only the user may.
+    /// Stop launching or landing until a time, for all work or for a part of
+    /// it. It replaces the STOP of its scope that is on. Only the user may.
     Set {
         /// `hard`: nothing new is launched. `landing`: the core arms nothing
-        /// and takes out what it armed.
+        /// and takes out what it armed. `host-tag=<tag>`: no host with the tag
+        /// gets a new job. `area=<area>` and
+        /// `task-class=<kind>:<area>:<tag,tag>`, as `worker:ui:linux`: no such
+        /// task is launched.
         #[arg(long)]
         scope: String,
         /// From now, as `45m`, `2h` or `3d`, at most 90 days, or a time with
@@ -129,7 +132,7 @@ pub enum StopCommand {
     },
     /// End a STOP before its time. Only the user may.
     Clear {
-        /// `hard` or `landing`.
+        /// As it was set, for example `hard` or `area=ui`.
         #[arg(long)]
         scope: String,
     },
@@ -341,8 +344,13 @@ async fn task(
                 })
                 .await?
                 .into_inner();
+            let stop = if reply.stopped_by.is_empty() {
+                String::new()
+            } else {
+                format!(": the {} holds it back", reply.stopped_by)
+            };
             vec![format!(
-                "unstuck {task} as event {}{}",
+                "unstuck {task} as event {}{}{stop}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
             )]

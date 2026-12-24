@@ -495,7 +495,7 @@ fn a_failure_of_the_queue_after_a_stop_is_still_one() {
 fn a_head_names_the_landing_stop_only_while_that_is_what_keeps_it_from_its_merge() {
     let named = |sim: &Sim| {
         let stop = sim.state.landing_stop_of(record(sim));
-        stop.map(|stop| (stop.scope, stop.until))
+        stop.map(|stop| (stop.scope.clone(), stop.until))
     };
     let landing = Some((StopScope::Landing, T0 + Span::hours(9)));
     let mut sim = armed_and(waiting());
@@ -524,7 +524,10 @@ fn a_head_names_the_landing_stop_only_while_that_is_what_keeps_it_from_its_merge
     sim.input(stop_ends());
 
     assert_eq!([before, under_a_hard_stop], [None, None]);
-    assert_eq!([on_its_way_out, taken_out, green_again], [landing; 3]);
+    assert_eq!(
+        [on_its_way_out, taken_out, green_again],
+        [(); 3].map(|()| landing.clone())
+    );
     assert_eq!(while_red, None);
     assert_eq!(while_a_draft, (LandingState::Green, None));
     assert_eq!(named(&sim), None);
