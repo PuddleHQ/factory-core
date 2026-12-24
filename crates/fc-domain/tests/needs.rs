@@ -141,8 +141,10 @@ fn a_row_launches_in_the_pass_that_brings_its_last_decision_into_force() {
     let second = sim.input(answered("D-2", 1, "A", Person::Driver));
 
     assert_eq!(created, [row_held(1, waits_for(&["D-1", "D-2"]))]);
-    assert_eq!(first, [row_held(1, waits_for(&["D-2"]))]);
-    assert_eq!(names(&second)[0], "job.created");
+    let work_only = |id| carried(id, 1, "A", CarriedBy::WorkOnly);
+    assert_eq!(first, [work_only("D-1"), row_held(1, waits_for(&["D-2"]))]);
+    assert_eq!(second[0], work_only("D-2"));
+    assert_eq!(names(&second)[1], "job.created");
 }
 
 /// F2-J15: a mark holds what has not started, and a live attempt goes on.

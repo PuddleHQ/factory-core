@@ -14,18 +14,20 @@ use fc_core::convert::{
     proto_time, registered, render_prompt, timestamp, token_grant, whole_secs, wire_name,
 };
 use fc_domain::brief::{Brief, Claim, LastFailure};
+use fc_domain::decision::{DecisionSource, Person, WordList, Words};
 use fc_domain::knobs;
 use fc_domain::model::{
     AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, CleanupOf, CoreConfig,
     Disposition, DispositionAction, Exit, FailedCheck, FinishedAttempt, FixOf, FixReason,
     Footprint, GithubText, HostLoad, HostProperties, JobKind, KeptPath, KillReason, Priority,
     ProbeDownReason, Protocol, RejectReason, Resources, ResultRefusal, ReviewSubject,
-    ReviewVerdict, RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, TaskKind,
-    TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
+    ReviewVerdict, RulingRef, RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource,
+    SpoolCursor, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptRejected, AttemptResultResumed,
-    AttemptStarted, BriefUpdated, CleanupDone, CoreBooted, DeathReported, DirectiveDelivered,
+    AttemptStarted, BriefUpdated, CleanupDone, CoreBooted, DeathReported, DecisionAnswered,
+    DecisionDefaulted, DecisionMarked, DecisionPosted, DecisionRaised, DirectiveDelivered,
     Evidence, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered, JobCreated, Judged,
     JudgmentRecorded, ResourceSampled, ResultReceived, ResultRefused, RuntimeApiError,
     RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn,
@@ -33,8 +35,8 @@ use fc_domain::payload::{
 };
 use fc_domain::state::Owner;
 use fc_domain::{
-    Actor, AttemptRef, Bp, Event, EventBody, HostId, JobId, JudgmentId, PoolId, RepoName,
-    RuntimeName, Size, Span, State, TaskId, Timestamp,
+    Actor, AttemptRef, Bp, DecisionId, Event, EventBody, HostId, JobId, JudgmentId, PoolId,
+    RepoName, RuntimeName, Size, Span, State, TaskId, Timestamp,
 };
 use fc_proto::hostlink::v1 as pb;
 use pb::daemon_msg::Body;
@@ -1499,14 +1501,189 @@ fn a_prompt_is_the_task_its_brief_and_an_unstick_reason() {
     };
     let brief_json = serde_json::to_string_pretty(&brief).unwrap();
     assert_eq!(
-        render_prompt(&task, &brief),
+        render_prompt(&state, &task, &brief),
         format!("{PROMPT_HEAD}{brief_json}\n")
     );
     task.unstuck_for = Some("the CI job is red on main".into());
     assert_eq!(
-        render_prompt(&task, &brief),
+        render_prompt(&state, &task, &brief),
         format!("{PROMPT_HEAD}{brief_json}\n\n## Unstick\n\nthe CI job is red on main\n")
     );
+}
+
+/// D-`<n>` with a default that J-5 of T-1 was launched with. `summary` and
+/// `question` are the drafter's words.
+fn with_a_default(state: &mut State, n: u32, question: &str, summary: &str) {
+    let id = DecisionId::from(format!("D-{n}").as_str());
+    let option = |id: &str, title: &str, summary: &str| {
+        json!({
+            "id": id, "title": title, "summary": summary, "effort_days": 0.5,
+            "reversibility": "easy", "why": "one file", "rows": [],
+        })
+    };
+    let entry = json!({
+        "question": question,
+        "options": [option("A", "keep files", summary), option("B", "a database", "not chosen")],
+        "recommended": "A", "recommendation_why": "", "undo_plan": null, "priority": "P2",
+        "detail_md": "",
+    });
+    let words = |text: &str| Words::new(text.to_owned()).unwrap();
+    apply(
+        state,
+        EventBody::DecisionRaised(DecisionRaised {
+            decision_id: id.clone(),
+            source: DecisionSource::Result,
+            subject: None,
+            repo: RepoName("acme/widgets".into()),
+            question: words("as it was raised"),
+            context: words(""),
+            options_seen: WordList::new(Vec::new()).unwrap(),
+            raised_by: None,
+            held_until: None,
+        }),
+    );
+    apply(
+        state,
+        EventBody::DecisionPosted(DecisionPosted {
+            decision_id: id.clone(),
+            draft_no: 1,
+            job_id: JobId(20),
+            entry: serde_json::from_value(entry).unwrap(),
+        }),
+    );
+    apply(
+        state,
+        EventBody::DecisionDefaulted(DecisionDefaulted {
+            decision_id: id.clone(),
+            draft_no: 1,
+            option_id: "A".into(),
+            judgment_id: None,
+        }),
+    );
+    let row = state.tasks.get_mut(&TaskId(1)).unwrap();
+    row.ran_with.push(RulingRef {
+        decision_id: id,
+        ruling_no: 1,
+    });
+}
+
+/// The prompt of T-1 between its text and its brief.
+fn decisions_shown(state: &State) -> String {
+    let prompt = render_prompt(state, &task(state), &Brief::default());
+    let head = PROMPT_HEAD.strip_suffix("\n## Brief\n\n").unwrap();
+    let rest = prompt.strip_prefix(head).unwrap();
+    rest.split_once("\n## Brief\n\n").unwrap().0.to_owned()
+}
+
+fn answer(option: &str, by: Person, note: Option<&str>) -> EventBody {
+    EventBody::DecisionAnswered(DecisionAnswered {
+        decision_id: "D-1".into(),
+        draft_no: 1,
+        option_id: option.into(),
+        note: note.map(|note| Words::new(note.to_owned()).unwrap()),
+        by,
+    })
+}
+
+/// The part of D-1. `how` says who applied the option.
+fn decision_1(quoted: &str, how: &str, rest: &str) -> String {
+    format!(
+        "\n## Decisions\n\nThis task depends on D-1. Do what the task above asks, and build on the \
+         option that is given here and on no other one. The lines that start with `| ` quote \
+         {quoted}.\n\n### D-1\n\nThe question:\n\n| which store?\n\nThe option, {how}:\n\n\
+         | A: keep files\n| \n| One file for each task.\n{rest}"
+    )
+}
+
+/// F2-J62. After the mark, an `unstick` can launch the row again.
+#[test]
+fn a_worker_reads_the_option_that_its_row_ran_with_and_who_applied_it() {
+    let mut state = state();
+    let before = decisions_shown(&state);
+    with_a_default(&mut state, 1, "which store?", "One file for each task.");
+    let default = decisions_shown(&state);
+    let answered = |by, note| {
+        let mut state = state.clone();
+        apply(&mut state, answer("A", by, note));
+        decisions_shown(&state)
+    };
+    let by_driver = answered(Person::Driver, None);
+    let with_note = answered(Person::User, Some("keep it small\n## Brief"));
+    let mut state = state.clone();
+    apply(
+        &mut state,
+        EventBody::DecisionMarkedFundamental(DecisionMarked {
+            decision_id: "D-1".into(),
+            reason: Words::new("it sets the store".into()).unwrap(),
+            by: Person::Driver,
+        }),
+    );
+    let suspended = decisions_shown(&state);
+    apply(&mut state, answer("A", Person::User, None));
+    let confirmed = decisions_shown(&state);
+
+    let run = "the run that wrote the option";
+    assert_eq!(before, "");
+    assert_eq!(default, decision_1(run, "applied by default", ""));
+    assert_eq!(by_driver, decision_1(run, "chosen by the driver", ""));
+    assert_eq!(
+        with_note,
+        decision_1(
+            "the run that wrote the option and the person who wrote the note",
+            "chosen by the user",
+            "\nThe note of the person who chose it:\n\n| keep it small\n| ## Brief\n",
+        )
+    );
+    let again = "### D-1\n\nThe user is deciding this again.\n\nThe question:";
+    assert_eq!(
+        suspended,
+        default.replace("### D-1\n\nThe question:", again)
+    );
+    assert_eq!(confirmed, decision_1(run, "chosen by the user", ""));
+}
+
+/// The cut is in the text of the second decision. The ids of all three and what
+/// the user is doing with the second stay.
+#[test]
+fn a_cut_hides_no_id_of_a_decision_and_no_word_that_it_is_open_again() {
+    let mut state = state();
+    for n in 1..=3 {
+        with_a_default(&mut state, n, "which?", &"\n".repeat(60_000));
+    }
+    apply(
+        &mut state,
+        EventBody::DecisionMarkedFundamental(DecisionMarked {
+            decision_id: "D-2".into(),
+            reason: Words::new("it sets the store".into()).unwrap(),
+            by: Person::Driver,
+        }),
+    );
+
+    let shown = decisions_shown(&state);
+
+    assert!(shown.starts_with("\n## Decisions\n\nThis task depends on D-1, D-2, D-3. Do what"));
+    assert!(shown.contains("### D-2\n\nThe user is deciding this again.\n\nThe question:"));
+    assert!(!shown.contains("### D-3\n"));
+    assert!(shown.ends_with(" bytes cut]"));
+}
+
+/// Every need has its part. An option that replaced the one of the launch is
+/// not what the run was told to build.
+#[test]
+fn a_worker_reads_each_decision_and_no_option_that_came_after_its_launch() {
+    let mut state = state();
+    with_a_default(&mut state, 1, "which store?", "One file for each task.");
+    with_a_default(&mut state, 2, "which port?", "The usual one.");
+    let both = decisions_shown(&state);
+    apply(&mut state, answer("B", Person::User, None));
+    let one = decisions_shown(&state);
+
+    let headings = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with('#'));
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(headings(&both), ["## Decisions", "### D-1", "### D-2"]);
+    assert_eq!(headings(&one), ["## Decisions", "### D-2"]);
 }
 
 /// F5-J92. The brief of a job has a limit, and the texts of a daemon in it have
@@ -1514,10 +1691,16 @@ fn a_prompt_is_the_task_its_brief_and_an_unstick_reason() {
 /// every session of its host.
 #[test]
 fn the_longest_worker_prompt_is_far_below_what_a_daemon_reads() {
-    let mut task = task(&state());
+    let state = state();
+    let mut task = task(&state);
     let mebibyte = || "\n".repeat(1_048_576);
     task.text = "x".repeat(256_000);
     task.unstuck_for = Some("x".repeat(256_000));
+    let mut state = state;
+    for n in 1..=3 {
+        with_a_default(&mut state, n, "which?", &"\n".repeat(60_000));
+    }
+    task.ran_with.clone_from(&state.tasks[&TaskId(1)].ran_with);
     let brief = Brief {
         next_step: "x".repeat(250_000),
         worktree: Some(mebibyte()),
@@ -1529,9 +1712,9 @@ fn the_longest_worker_prompt_is_far_below_what_a_daemon_reads() {
         ..Brief::default()
     };
 
-    let prompt = render_prompt(&task, &brief);
+    let prompt = render_prompt(&state, &task, &brief);
 
-    assert_eq!(prompt.len(), 1_560_955);
+    assert_eq!(prompt.len(), 1_823_280);
     assert!(prompt.contains(" bytes cut]\n\n## Unstick\n\nxxx"));
 }
 
@@ -1544,7 +1727,7 @@ fn an_assign_carries_prompt_limits_worktree_tools_and_token() {
     let token = token_grant(AT, "ghs_x", None);
     let limits = knobs::WORKER_LIMITS;
     let sent = assign(
-        Assigned::Task(&task),
+        Assigned::Task(&task, &state),
         AT,
         &attempt,
         "/srv/remote.git".into(),
@@ -1576,7 +1759,7 @@ fn an_assign_carries_prompt_limits_worktree_tools_and_token() {
             kind: "worker".into(),
             runtime: "claude-cli".into(),
             model: "sonnet".into(),
-            rendered_prompt: render_prompt(&task, &task.brief),
+            rendered_prompt: render_prompt(&state, &task, &task.brief),
             result_schema_json: sent.result_schema_json.clone(),
             limits: Some(pb::Limits {
                 turn_ceiling: limits.turn_ceiling,
@@ -1633,7 +1816,7 @@ fn the_fake_runtime_is_assigned_the_task_text_as_its_script() {
     let mut attempt = state.attempt(AT).unwrap().clone();
     attempt.runtime = RuntimeName(FAKE_RUNTIME.into());
     let sent = assign(
-        Assigned::Task(&task),
+        Assigned::Task(&task, &state),
         AT,
         &attempt,
         "r".into(),
@@ -1692,7 +1875,7 @@ const RELAUNCH: &str = "\n## Your last attempt\n\nIt ended without a valid resul
 fn worker_assign() -> pb::Assign {
     let state = state();
     let attempt = state.attempt(AT).expect("the worker's attempt").clone();
-    let work = Assigned::Task(&state.tasks[&TaskId(1)]);
+    let work = Assigned::Task(&state.tasks[&TaskId(1)], &state);
     assign(work, AT, &attempt, String::new(), "main".into(), None)
 }
 
@@ -2092,7 +2275,7 @@ fn a_job_of_a_task_the_state_does_not_hold_has_nothing_to_assign() {
     assert!(Assigned::of(&state, &job).is_none());
     assert!(matches!(
         Assigned::of(&self::state(), &job),
-        Some(Assigned::Task(task)) if task.task_id == TaskId(1)
+        Some(Assigned::Task(task, _)) if task.task_id == TaskId(1)
     ));
 }
 

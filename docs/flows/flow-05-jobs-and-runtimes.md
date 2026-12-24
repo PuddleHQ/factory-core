@@ -1899,7 +1899,8 @@ writes it ([§1.15](../05-glossary.md#115-brief); **judgment**, J82).
 - **Events.** Each accepted call is one `brief.updated {brief_key, job_id,
   attempt, ops, ts_host}` event; the brief is the fold of these events.
 - **Rendering.** The prompt of every attempt is rendered from the brief as it
-  stands at dispatch plus the task and a versioned template; the render is a
+  stands at dispatch plus the task, the options that its launch followed
+  ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)) and a versioned template; the render is a
   pure function, so a replay renders the same prompt (**judgment**, F5-J22).
 
 ## 7. Deaths
@@ -3223,7 +3224,7 @@ The next eight are of 2026-12-23, for the `review` job.
   limit of the text of a task (F5-J65). Before, 17 updates of 1 MiB made an `Assign` over MESSAGE_MAX,
   which no daemon reads. Texts of a daemon that the core keeps in a brief, such as a path or the
   errors of a result, have only the limit of a message. So the prompt cuts the whole brief at 1 MiB
-  as well, and the longest prompt of a worker is about 1.6 MB. Rejected: to refuse a result
+  as well, and the longest prompt of a worker is about 1.8 MB. Rejected: to refuse a result
   whose `brief_final` is too long, because the run is paid for. Rejected: to leave out the whole
   `brief_final`, because the next run would go on from the `next_step` before it. Rejected: to cut
   the oldest entries, because a dead end that is gone is tried again, and nobody is told. The limit

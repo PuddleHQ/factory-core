@@ -356,7 +356,10 @@ impl State {
             }
 
             EventBody::JobCreated(e) => self.job_created(e),
-            EventBody::AttemptCreated(e) => self.attempt_created(e),
+            EventBody::AttemptCreated(e) => {
+                self.attempt_created(e);
+                self.launched_under_rulings(e.at.job_id);
+            }
             EventBody::ReservationCharged(e) => {
                 let now = self.now;
                 if let Some(attempt) = self.attempt_mut(e.at) {

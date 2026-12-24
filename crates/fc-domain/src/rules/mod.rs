@@ -18,6 +18,7 @@ use serde::Serialize;
 pub(crate) mod ahead;
 pub(crate) mod alerts;
 pub(crate) mod attempts;
+pub(crate) mod carry;
 pub(crate) mod dispatch;
 pub(crate) mod drafts;
 pub(crate) mod drops;
@@ -96,7 +97,11 @@ pub(crate) const RULES: &[Rule] = &[
     attempts::token_revokes,
     // After every rule that ends a review, so the next one starts in that pass.
     reviews::create,
-    // After every rule that raises a decision, ends one or orders a draft.
+    // After every rule that ends a row, which then no longer waits for the
+    // decision, and before the launch, so that the rows of an option compete.
+    carry::rulings,
+    // After every rule that raises a decision, ends one or orders a draft, and
+    // after the rows of an option, which can wait for the decision too.
     drafts::create,
     // After everything that ends a row, and before anything that launches one.
     edges::moves,

@@ -16,7 +16,7 @@ pub const FAKE_RUNTIME: &str = "fake";
 /// task's job, or the subject of a job without a task.
 #[derive(Debug, Clone, Copy)]
 pub enum Assigned<'a> {
-    Task(&'a Task),
+    Task(&'a Task, &'a State),
     Fix(fixer::Round<'a>),
     Review {
         subject: &'a ReviewSubject,
@@ -36,7 +36,7 @@ impl<'a> Assigned<'a> {
             Owner::Task { task_id, .. } => {
                 let row = state.tasks.get(task_id)?;
                 let fix = row.fix_of.as_ref().filter(|_| row.kind == TaskKind::Fixer);
-                Some(fix.map_or(Self::Task(row), |fix| {
+                Some(fix.map_or(Self::Task(row, state), |fix| {
                     let judgment = match &fix.reason {
                         FixReason::Block { judgment_id } => state.judgments.get(judgment_id),
                         FixReason::Checks
@@ -75,7 +75,7 @@ impl<'a> Assigned<'a> {
     #[must_use]
     pub fn repo(&self) -> Option<&'a RepoName> {
         match self {
-            Self::Task(task) => Some(&task.repo),
+            Self::Task(task, _) => Some(&task.repo),
             Self::Fix(round) => Some(&round.fix.repo),
             Self::Review { subject, .. } => Some(&subject.repo),
             Self::Draft(order) => Some(order.repo),
@@ -97,13 +97,13 @@ pub fn assign(
 ) -> pb::Assign {
     let fake = attempt.runtime.0 == FAKE_RUNTIME;
     let (kind, rendered_prompt, worktree) = match work {
-        Assigned::Task(task) => (
+        Assigned::Task(task, state) => (
             JobKind::from(task.kind),
             // The test runtime's prompt is its script: the task text as given.
             if fake {
                 task.text.clone()
             } else {
-                render_prompt(task, &task.brief)
+                render_prompt(state, task, &task.brief)
             },
             pb::Worktree {
                 branch: task.branch(),

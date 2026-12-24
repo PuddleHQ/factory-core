@@ -137,6 +137,11 @@ impl Core {
         self.db.store().await.load_events().await.unwrap()
     }
 
+    async fn event(&self, seq: u64) -> Event {
+        let mut log = self.log().await.into_iter();
+        log.find(|event| event.seq == seq).unwrap()
+    }
+
     fn last_seq(&self) -> u64 {
         self.writer.state().last_seq
     }
@@ -177,7 +182,7 @@ async fn an_answer_is_recorded_once_with_the_person_of_its_token() {
         let first = core.answer(token, with_note.clone()).await.unwrap();
         let again = core.answer(token, with_note).await.unwrap();
 
-        let recorded = core.log().await.pop().unwrap();
+        let recorded = core.event(first.event_seq).await;
         assert_eq!(recorded.actor, actor);
         assert_eq!(recorded.idem_key.as_deref(), Some("op/k1"));
         assert_eq!(recorded.body, answered("D-1", 1, "B", person));
@@ -194,6 +199,68 @@ async fn an_answer_is_recorded_once_with_the_person_of_its_token() {
         let source = RulingSource::Answer { by, note };
         assert_eq!(ruling.unwrap().source, source);
     }
+}
+
+/// The names of what the log holds after event `seq`.
+async fn recorded_after(core: &Core, seq: u64) -> Vec<&'static str> {
+    let log = core.log().await;
+    let after = log.iter().filter(|event| event.seq > seq);
+    after.map(|event| event.body.type_name()).collect()
+}
+
+/// Flow 2 §6. The CLI sends the same key again when it got no reply.
+#[tokio::test]
+async fn an_answer_makes_the_tasks_of_its_option_once() {
+    let rows = [entry_row("r1", &[]), entry_row("r2", &["r1"])];
+    let options = [option_with_rows("A", &rows), option("B", "easy")];
+    let core = Core::on(&[raised("D-1"), drafted("D-1", 1, &options)]).await;
+    let before = core.last_seq();
+
+    let first = core.answer(USER, answer("k1", 1, "A")).await.unwrap();
+    let made = recorded_after(&core, before).await;
+    let after = core.last_seq();
+    let again = core.answer(USER, answer("k1", 1, "A")).await.unwrap();
+    let (_, closed) = refusal(core.answer(USER, answer("k2", 1, "A")).await);
+
+    let decided = [
+        "tick.clock",
+        "decision.answered",
+        "task.created",
+        "task.created",
+        "decision.carried",
+    ];
+    assert_eq!(made[..5], decided);
+    assert_eq!((first.duplicate, again.duplicate), (false, true));
+    assert!(closed.starts_with("D-1 is closed: "), "{closed}");
+    assert_eq!(core.last_seq(), after);
+    let state = core.writer.state();
+    let titles: Vec<&str> = state.tasks.values().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["build r1", "build r2"]);
+}
+
+/// The boot carries the default that the log holds, and the answer keeps it.
+#[tokio::test]
+async fn an_answer_that_keeps_a_default_makes_no_task() {
+    let options = [
+        option_with_rows("A", &[entry_row("r1", &[])]),
+        option("B", "easy"),
+    ];
+    let log = [
+        raised("D-1"),
+        drafted("D-1", 1, &options),
+        defaulted("D-1", 1, "A"),
+    ];
+    let core = Core::on(&log).await;
+    let before = core.last_seq();
+    let with_default = core.writer.state().tasks.len();
+
+    core.answer(DRIVER, answer("k1", 1, "A")).await.unwrap();
+
+    let made = recorded_after(&core, before).await;
+    assert_eq!(made[..2], ["tick.clock", "decision.answered"]);
+    assert!(!made.contains(&"task.created"), "{made:?}");
+    assert!(!made.contains(&"decision.carried"), "{made:?}");
+    assert_eq!((with_default, core.writer.state().tasks.len()), (1, 1));
 }
 
 #[tokio::test]
@@ -233,6 +300,7 @@ async fn a_key_that_was_used_gives_nobody_another_answer() {
     let core = Core::on(&log).await;
     let seq = core.answer(USER, answer("k1", 1, "A")).await.unwrap();
     let seq = seq.event_seq;
+    let after = core.last_seq();
 
     let refused = [
         refusal(core.answer(DRIVER, answer("k1", 1, "A")).await),
@@ -256,7 +324,7 @@ async fn a_key_that_was_used_gives_nobody_another_answer() {
     let (status, second) = refusal(core.answer(USER, answer("k2", 1, "A")).await);
     assert_eq!(status, Code::FailedPrecondition);
     assert!(second.starts_with("D-1 is closed: "), "{second}");
-    assert_eq!(core.last_seq(), seq);
+    assert_eq!(core.last_seq(), after);
 }
 
 /// A refused command records nothing, so its key is still free.
@@ -352,9 +420,9 @@ async fn a_note_of_spaces_is_no_note() {
         ..answer("k1", 1, "A")
     };
 
-    core.answer(DRIVER, blank).await.unwrap();
+    let reply = core.answer(DRIVER, blank).await.unwrap();
 
-    let EventBody::DecisionAnswered(recorded) = core.log().await.pop().unwrap().body else {
+    let EventBody::DecisionAnswered(recorded) = core.event(reply.event_seq).await.body else {
         panic!("an answer")
     };
     assert_eq!(recorded.note, None);
@@ -414,7 +482,12 @@ async fn a_default_that_the_tick_of_a_command_applies_is_not_replaced() {
         .collect();
     assert_eq!(
         recorded,
-        ["tick.clock", "decision.defaulted", "decision.answered"]
+        [
+            "tick.clock",
+            "decision.defaulted",
+            "decision.answered",
+            "decision.carried"
+        ]
     );
 }
 

@@ -119,6 +119,8 @@ The first line that fits applies, and again if it fits the new task too:
   already waits for this row, so this row cannot wait for it.
   - Only a move can close a cycle. A new row cannot, because no row waits for it yet
     ([flow 1 §1](flow-01-task-lifecycle.md#1-creation) refuses a dep on an unknown task).
+    The rows of an option can name each other, and the core leaves out a dep that leads back to
+    its own row (F2-J61).
   - The search follows the edges of every row that has not ended, a `running` one included
     (**judgment**, F4-J41). That row can return to `queued`, and no move would then look for the
     cycle.

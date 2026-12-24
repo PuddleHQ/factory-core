@@ -580,10 +580,35 @@ or `withdrawn` from its closing event, with no `decision.carried`.
   that the subject ended ([§9](#9-blocked-on-you-two-views)), and the rows of the answer
   would otherwise be dropped at once.
 
+**Built** (2026-12-24): the four steps, `ran_with[]`, the prompt, and each point of the list above
+but `covers[]`. Nothing raises a decision yet, so no log has a carried row. How the parts work:
+
+- **One rule carries every ruling** (**judgment**, F2-J60): the first one in force that has no
+  `carried_by`, whether a default or an answer made it. Its rows and `decision.carried` are one
+  batch, before anything launches, so the new rows compete in the same pass.
+- **A ruling that is suspended** holds its rows that have not started, through their `needs`. A
+  `running` one goes on. An answer that keeps the option makes no new row (F2-J31).
+- **A bad dep or kind stops nothing** (**judgment**, F2-J61). The check of the entry
+  ([§4](#4-drafting)) is to refuse such a row. If one gets through, the core leaves out a dep that
+  names no task and no `key`, and a dep that leads back to its own row, so that no circle stays. A
+  `key` goes before a task id. A row of kind `fixer` becomes a `worker`.
+- **Too many deps do stop a ruling.** Each dep can make decisions in the pass, and a pass that
+  makes more than 10,000 is refused whole, each time. That check has to cap rows and deps. It is
+  not built.
+- **The prompt quotes the question, the option and the note** (**judgment**, F2-J62), under the
+  heading "Decisions" before the brief. It holds each ruling in `ran_with[]` that no other option
+  replaced, and says whether it was applied by default or chosen by the user or the driver. When a
+  mark has suspended the ruling, also for a row that an `unstick` launches again, the prompt says
+  "The user is deciding this again." directly under the id. A row that ran with no ruling has no such heading.
+- **Not built:** what replaces a ruling ([§7](#7-replacing-a-ruling)), `covers[]`, the original of a
+  redesign that closes `done`, and the `needs` and `rulings[]` that a follow-up inherits.
+
 **Every launch records its rulings** (**judgment**, F2-J17). When a row launches, the
 core adds to its `ran_with[]` the ruling in force of each decision that it needs, in
 the shape of `rulings[]`. So `rulings[]` says why a row exists, and `ran_with[]` says
-which options its work followed. A row that waited for a decision has only the second.
+which options its work followed. A row that waited for a decision has only the second. A need on
+a duplicate gives the ruling of the decision that replaced it. An `unstick` can pass a decision
+whose ruling is suspended. It adds nothing for it, and what an earlier launch added stays.
 
 **Follow-ups inherit** (**judgment**, F2-J16 and F2-J17). A row that comes from another
 row's `follow_ups[]` or `finished_by` gets that row's `needs`. Its `rulings[]` are the
@@ -1056,12 +1081,12 @@ in `carried_by`. Goals, ingest items and a `doc` come with the change that uses 
 new version of an event.
 
 `core decision answer` and `core decision withdraw` are built, with the refusals 4, 5 and 10 of
-[§11](#11-refusals). Nothing raises a decision yet, so both answer "unknown decision". Not built:
+[§11](#11-refusals). An answer makes the tasks of the chosen option in the same transaction
+([§6](#6-carrying-a-ruling-out)). Nothing raises a decision yet, so both answer "unknown decision".
 
-- The tasks of the chosen option ([§6](#6-carrying-a-ruling-out)).
-- The cancel of a judge or a drafter that still runs when its decision closes. It comes with the
-  judge (unit D5) or with `core decision redraft` (unit D8). Until then the job runs on. What it
-  brings changes nothing about the closed decision.
+Not built: the cancel of a judge or a drafter that still runs when its decision closes. It comes with
+the judge (unit D5) or with `core decision redraft` (unit D8). Until then the job runs on. What it
+brings changes nothing about the closed decision.
 
 **Limits** (**judgment**, F2-J28). An entry has at most DECISION_ENTRY_MAX (128,000) bytes as
 JSON. Each other text or list of a decision, and the reason of a flag and of each judgment
@@ -1377,6 +1402,39 @@ after the signoff.
 - **F2-J53**: a decision is needed by a row that names it, and by one that names a duplicate that it
   replaced (F2-J30). Both stop a withdrawal. Rejected: to look only for the id itself in `needs`,
   because a row that is created after the duplicate closed would then wait for ever.
+
+The next five are of 2026-12-24, for the rule that carries a ruling out, and came after the signoff.
+
+- **F2-J60**: one rule carries each ruling in force that has no `carried_by`. It stands after the
+  rules that end a row and before the launch. So the default gate and the answer make no rows
+  themselves, and a ruling that a core left without its rows gets them on the next pass. It also
+  stands before the rule that starts a drafter, because the priority of a drafter depends on the
+  rows that wait, and a new row can wait for a second decision. Rejected: that the gate and the
+  answer each make the rows, because two places would have to agree. Rejected: to carry a suspended
+  ruling, because the user can still choose another option.
+- **F2-J61**: what a row gets when its entry should have been refused. Rejected: to stop the
+  ruling, because the rows that wait for the decision would then wait for ever, and nobody can
+  change a posted draft. Rejected: to keep a dep on an id that no task has, because the core could
+  give that id to other work later. Rejected: to leave a circle in, because no row of it would ever
+  start. Row by row, a dep that leads back to its own row is left out, and every other dep stays. This
+  does not cover an entry whose rows and deps make too many decisions for one pass. Its ruling is
+  refused each time, until the check of the entry caps them.
+- **F2-J62**: the prompt itself quotes the question as the draft puts it, the title and the summary
+  of the option, and the note, each line marked as a quote. All decisions together get 256 KiB, and one
+  always fits. Their ids stand before the texts, so a cut hides none. Rejected: a file beside the
+  worktree, as a fixer has. A daemon below protocol minor 4 ignores such files, so each row with a
+  need would wait for a newer daemon, and the prompt of a worker holds the words of others already
+  (F5-J33). Rejected: the option in force when the `Assign`
+  goes out, because a mark or another answer can come between the launch and the `Assign`. Rejected:
+  `detail_md`, because it argues for every option and can be 128,000 bytes long.
+- **F2-J63**: a row *waits* for the priority while it is `queued`, `paused` or `blocked`, as in
+  F2-J14. "The raising task" is the subject, else the task of the job that raised the question. The
+  rows of a redesign take the original's priority also when a row elsewhere waits with a higher one
+  (J10). The priority is set once. Rejected: to raise it when a more important row comes to wait,
+  because `core task set-priority` does that.
+- **F2-J64**: until goals are built no goal is `open`, so a carried row is in the maintenance lane
+  whatever its entry names. The rows of a redesign take the original's goal as it is. Rejected: to
+  keep the id that the entry names, because no rule could tell that it is no goal.
 
 ## 14. Open questions
 
