@@ -10,6 +10,7 @@ use crate::ids::{DecisionId, JobId, PoolId, RuntimeName, Size, Tags, TaskId, Tim
 use crate::knobs;
 use crate::model::{StopScope, Subject};
 use crate::pace::{PaceHold, PaceMode};
+use crate::state::State;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -236,12 +237,15 @@ fn with_tags(tags: &Tags) -> String {
 
 impl Binding {
     /// The reason in words, for the operator, with a time as `time` writes it.
+    /// `state` says whose turn a decision is.
     #[must_use]
-    pub fn words(&self, time: impl Fn(Timestamp) -> String) -> String {
+    pub fn words(&self, state: &State, time: impl Fn(Timestamp) -> String) -> String {
         match self {
             Self::Backoff { until } => format!("backoff until {}", time(*until)),
             Self::Deps { tasks } => format!("waits for {}", list(tasks)),
-            Self::Needs { decisions } => format!("waits for decision {}", list(decisions)),
+            Self::Needs { decisions } => {
+                format!("waits for {}", state.decisions_in_words(decisions))
+            }
             Self::Stop { scope, until } => format!("{scope} STOP until {}", time(*until)),
             Self::Usage { pool, hold } => match hold {
                 UsageHold::Stop {

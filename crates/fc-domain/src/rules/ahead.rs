@@ -139,9 +139,11 @@ impl<'a> OpenRows<'a> {
             return self.ends(row.held.as_ref(), Some(&row.repo));
         }
         match row.state {
-            // A decision can be answered before the filter that is named ends.
+            // A backoff or a dep is named first and hides the decision, which
+            // a person may have to answer (F4-J93).
             TaskState::Queued { .. } => {
-                row.needs.is_empty() && self.ends(row.held.as_ref(), Some(&row.repo))
+                self.state.unmet_needs(row).is_empty()
+                    && self.ends(row.held.as_ref(), Some(&row.repo))
             }
             TaskState::Running => match &row.fix_of {
                 Some(fix) => self.going.contains(&fix.task_id),

@@ -443,7 +443,7 @@ fn a_finish_that_needs_a_decision_hands_over_to_a_follow_up() {
             ),
         ]
     );
-    // No decision can be answered in the skeleton, so the follow-up waits.
+    // No decision has the id D-12, so the follow-up waits.
     assert_eq!(sim.task_state(2), queued(None));
 }
 

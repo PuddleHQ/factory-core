@@ -300,7 +300,10 @@ fn a_binding_says_its_reason_in_words() {
     let words = [
         (backoff(Timestamp(7)), "backoff until 7 ms"),
         (deps(&[3, 12]), "waits for T-3, T-12"),
-        (needs(&["D-1", "D-2"]), "waits for decision D-1, D-2"),
+        (
+            needs(&["D-1", "D-2"]),
+            "waits for decision D-1 (no decision has this id), D-2 (no decision has this id)",
+        ),
         (stop(StopScope::Hard, 7), "hard STOP until 7 ms"),
         (stop(StopScope::Landing, 7), "landing STOP until 7 ms"),
         (
@@ -378,6 +381,9 @@ fn a_binding_says_its_reason_in_words() {
     ];
 
     for (binding, expected) in words {
-        assert_eq!(binding.words(|time| format!("{} ms", time.0)), expected);
+        assert_eq!(
+            binding.words(&State::default(), |time| format!("{} ms", time.0)),
+            expected
+        );
     }
 }

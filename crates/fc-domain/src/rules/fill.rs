@@ -155,9 +155,14 @@ fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
             // A job has no edges.
             Waiter::Job { .. } => true,
         },
-        // No decision can be answered yet, so any of them still holds. Once
-        // one can, this has to look at each.
-        Binding::Needs { decisions } => decisions.is_empty(),
+        Binding::Needs { decisions } => match waiter {
+            Waiter::Task { task_id } => state
+                .tasks
+                .get(&task_id)
+                .is_none_or(|row| state.unmet_needs(row).is_disjoint(decisions)),
+            // A job needs no decision.
+            Waiter::Job { .. } => true,
+        },
         Binding::Stop { .. }
         | Binding::Usage { .. }
         | Binding::Pace { .. }
@@ -182,10 +187,15 @@ fn idle(state: &State) -> Option<Alert> {
     // The binding may change while the reason stands, so it is no part of the
     // alert.
     let reason = name(IdleReason::of(binding));
+    let mut detail = format!("nothing runs since {}: {reason}", since.0);
+    if let Some(decisions) = state.awaited_decisions() {
+        detail += "; tasks wait for ";
+        detail += &decisions;
+    }
     Some(Alert {
         kind: AlertKind::Idle,
         subject: Subject::Core,
-        detail: format!("nothing runs since {}: {reason}", since.0),
+        detail,
     })
 }
 
@@ -317,24 +327,30 @@ mod tests {
     }
 
     #[test]
-    fn deps_on_record_for_a_job_are_a_violation() {
-        let mut state = folded(&[row(1), job(7)]);
-        state.apply_next(&EventBody::QueueHeld(QueueHeld {
-            subject: Waiter::Job { job_id: JobId(7) },
-            binding: Binding::Deps {
-                tasks: [TaskId(1)].into(),
-            },
-        }));
+    fn deps_or_a_decision_on_record_for_a_job_are_a_violation() {
+        let deps = Binding::Deps {
+            tasks: [TaskId(1)].into(),
+        };
+        let needs = Binding::Needs {
+            decisions: ["D-1".into()].into(),
+        };
+        for binding in [deps, needs] {
+            let mut state = folded(&[row(1), job(7)]);
+            state.apply_next(&EventBody::QueueHeld(QueueHeld {
+                subject: Waiter::Job { job_id: JobId(7) },
+                binding,
+            }));
 
-        let raised: Vec<Alert> = alerts(&state).collect();
+            let raised: Vec<Alert> = alerts(&state).collect();
 
-        assert_eq!(
-            raised,
-            [
-                violation(Subject::Task { task_id: TaskId(1) }),
-                violation(Subject::Job { job_id: JobId(7) })
-            ]
-        );
+            assert_eq!(
+                raised,
+                [
+                    violation(Subject::Task { task_id: TaskId(1) }),
+                    violation(Subject::Job { job_id: JobId(7) })
+                ]
+            );
+        }
     }
 
     #[test]
@@ -360,9 +376,10 @@ mod tests {
                 },
                 false,
             ),
+            // The row does not need it any more.
             (
                 Binding::Needs {
-                    decisions: [].into(),
+                    decisions: ["D-2".into()].into(),
                 },
                 true,
             ),
@@ -377,6 +394,7 @@ mod tests {
         for (binding, violated) in cases {
             let mut state = folded(&[row(1), done(1), row(2), row(3)]);
             let waits = state.tasks.get_mut(&TaskId(2)).unwrap();
+            waits.needs = vec!["D-1".into()];
             waits.deps = [1, 3].map(|n| (TaskId(n), Until::Done)).into();
             waits.held = Some(Hold {
                 binding: binding.clone(),

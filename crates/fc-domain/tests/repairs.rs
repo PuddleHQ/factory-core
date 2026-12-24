@@ -9,8 +9,10 @@
 )]
 
 mod common;
+use common::decisions::*;
 use common::*;
 use fc_domain::binding::{Binding, BindingKind, UsageHold, Waiter};
+use fc_domain::decision::{DecisionState, Person, Whose};
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::placement::{Band, Board, Candidate, SortKey};
@@ -760,6 +762,9 @@ struct Walk {
     sim: Sim,
     dice: Dice,
     pushed: u64,
+    /// Of the decisions, apart from `dice`.
+    fate: Dice,
+    in_force: BTreeSet<DecisionId>,
     reached: BTreeSet<&'static str>,
 }
 
@@ -776,8 +781,40 @@ impl Walk {
             sim,
             dice: Dice(seed),
             pushed: 0,
+            fate: Dice(seed + 100),
+            in_force: [].into(),
             reached: [].into(),
         }
+    }
+
+    /// D-1 to D-3 get a default, lose it to a mark, and get an answer.
+    fn a_decision_moves(&mut self) {
+        let id = format!("D-{}", 1 + self.fate.below(3));
+        let need = DecisionId::from(id.as_str());
+        let has_draft = self.sim.state.decisions.contains_key(&need);
+        if !has_draft {
+            self.sim.input(raised(&id));
+            let options = [option("A", "easy"), option("B", "easy")];
+            self.sim.input(drafted(&id, 1, &options));
+            return;
+        }
+        let decision = &self.sim.state.decisions[&need];
+        let next = match (&decision.state, decision.whose()) {
+            (DecisionState::Defaulted, _) => {
+                self.in_force.remove(&need);
+                EventBody::DecisionMarkedFundamental(marked(&id, "x", Person::Driver))
+            }
+            (DecisionState::Open, Whose::User) => {
+                self.in_force.insert(need);
+                answered(&id, 1, "A", Person::User)
+            }
+            (DecisionState::Open, _) => {
+                self.in_force.insert(need);
+                defaulted(&id, 1, "A")
+            }
+            _ => return,
+        };
+        self.sim.input(next);
     }
 
     fn one_of<T: Clone>(&mut self, of: &[T]) -> T {
@@ -833,6 +870,9 @@ impl Walk {
                 let mut row = task(next, priority);
                 row.footprint.area = self.one_of(&["core", "ui", ""]).into();
                 row.footprint.files = vec![self.one_of(&[FILE, "src/b.rs", "src/**"]).into()];
+                if self.fate.below(2) == 0 {
+                    row.needs = vec![format!("D-{}", 1 + self.fate.below(3)).as_str().into()];
+                }
                 add(&mut self.sim, row);
             }
             4 | 5 => {
@@ -874,6 +914,9 @@ impl Walk {
             },
             _ => self.time_passes(),
         }
+        if self.fate.below(6) == 0 {
+            self.a_decision_moves();
+        }
         self.every_launch_starts();
         self.check();
     }
@@ -906,21 +949,24 @@ impl Walk {
                     (Waiter::Job { .. }, BindingKind::Usage) => "its review waits for the pool",
                     _ => "a repair in backoff",
                 });
-            } else if matches!(waiter, Waiter::Task { .. }) {
+            } else if let Waiter::Task { task_id } = waiter {
                 // No fix row holds another row back.
                 let same = others.iter().find(|(other, _)| *other == waiter);
                 assert_eq!(same.map(|(_, held)| &held.binding), Some(&held.binding));
+                let row = &state.tasks[&task_id];
+                let unmet = row.needs.iter().any(|need| !self.in_force.contains(need));
+                assert!(unmet == (kind == BindingKind::Needs) || kind == BindingKind::Backoff);
                 self.reached.insert(match kind {
+                    BindingKind::Needs => "another row waits for a decision",
                     BindingKind::Stop => "another row waits for a STOP",
                     BindingKind::Pace => "another row waits for the pace",
                     BindingKind::Overlap => "another row waits for a file",
                     BindingKind::AreaCap => "another row waits for a place",
                     BindingKind::Usage => "another row waits for the pool",
                     BindingKind::Backoff => "another row in backoff",
-                    BindingKind::Deps
-                    | BindingKind::Needs
-                    | BindingKind::Runtime
-                    | BindingKind::Reservation => "another row waits for something else",
+                    BindingKind::Deps | BindingKind::Runtime | BindingKind::Reservation => {
+                        "another row waits for something else"
+                    }
                 });
             }
         }
@@ -949,6 +995,7 @@ fn only_the_pool_and_a_backoff_hold_a_repair_on_random_boards_and_it_holds_nobod
         "a repair runs under a hard STOP",
         "another row in backoff",
         "another row waits for a STOP",
+        "another row waits for a decision",
         "another row waits for a file",
         "another row waits for a place",
         "another row waits for the pace",

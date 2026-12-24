@@ -28,6 +28,7 @@ pub mod ids;
 pub mod knobs;
 mod landing;
 pub mod model;
+mod needs;
 pub mod pace;
 pub mod payload;
 pub mod placement;
