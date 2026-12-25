@@ -196,6 +196,7 @@ fn reader<T>(service: &OperatorService, request: &Request<T>) -> Result<Reader, 
     Ok(Reader {
         person: service.holder(request)?.person(),
         time: utc,
+        defaults_apply: fc_domain::knobs::DEFAULTS_APPLY,
     })
 }
 

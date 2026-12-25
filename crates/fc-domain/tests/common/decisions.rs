@@ -159,10 +159,25 @@ pub fn judged(
             },
             verdict,
             rated,
+            irreversible_options: [].into(),
             evidence: bounded(vec!["src/a.rs".to_owned()]),
             reason: words("read the store"),
         },
     })
+}
+
+/// As `judged`, and these options cannot be undone.
+pub fn judged_irreversible(n: u64, id: &str, draft_no: u32, options: &[&str]) -> EventBody {
+    let mut event = judged(n, id, draft_no, Agreement::Agree, Some(Rating::Moderate));
+    if let EventBody::JudgmentRecorded(judgment) = &mut event
+        && let Judged::DecisionDefault {
+            irreversible_options,
+            ..
+        } = &mut judgment.judged
+    {
+        irreversible_options.extend(options.iter().map(|id| OptionId::from(*id)));
+    }
+    event
 }
 
 pub fn flagged(n: u64, reason: &str) -> EventBody {
@@ -228,4 +243,31 @@ pub fn drafter_answer(payload: &Value) -> Value {
         "brief_final": {"finished": "the draft", "done": [], "verified": [], "decisions": [],
             "dead_ends": [], "next_step": "none"},
     })
+}
+
+/// What a judge says of a draft, with a reason and a place in the code.
+pub fn verdict(verdict: &str, rated: &str) -> Value {
+    json!({
+        "verdict": verdict, "rated": rated, "irreversible_options": [], "reason": "read the store",
+        "evidence": ["src/a.rs"],
+    })
+}
+
+/// What the daemon sends of a judge that answered `payload`.
+pub fn judge_answer(payload: &Value) -> Value {
+    let mut answer = drafter_answer(payload);
+    answer["schema"] = json!("judge/1");
+    answer["kind"] = json!("judge");
+    answer
+}
+
+/// Draft 1 of the decision, and the verdict `V-<n>` that leaves it open: no default
+/// applies, and the decision is the driver's.
+pub fn left_open(n: u64, id: &str) -> [EventBody; 2] {
+    let options = [option("A", "moderate"), option("B", "easy")];
+    let rated = Some(Rating::Moderate);
+    [
+        drafted(id, 1, &options),
+        judged(n, id, 1, Agreement::Disagree, rated),
+    ]
 }

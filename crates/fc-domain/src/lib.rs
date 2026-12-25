@@ -42,7 +42,7 @@ mod rules;
 pub mod state;
 mod views;
 
-pub use decide::{Unsettled, decide, step};
+pub use decide::{Unsettled, decide, decide_with, step, step_with};
 pub use event::{DecodeError, Envelope, Event, EventBody, Kind};
 pub use ids::*;
 pub use rules::RULES_VERSION;

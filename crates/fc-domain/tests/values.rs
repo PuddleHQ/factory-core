@@ -311,6 +311,7 @@ fn only_a_review_judges_a_head() {
     assert!(!JobKind::Worker.judges_a_head());
     assert!(!JobKind::Fixer.judges_a_head());
     assert!(!JobKind::DecisionDrafter.judges_a_head());
+    assert!(!JobKind::Judge.judges_a_head());
 }
 
 #[test]
@@ -320,6 +321,7 @@ fn a_kind_of_job_has_the_name_that_its_schema_starts_with() {
         (JobKind::Fixer, "fixer"),
         (JobKind::Review, "review"),
         (JobKind::DecisionDrafter, "decision-drafter"),
+        (JobKind::Judge, "judge"),
     ] {
         assert_eq!(kind.to_string(), name);
         assert_eq!(kind.schema(), format!("{name}/1"));

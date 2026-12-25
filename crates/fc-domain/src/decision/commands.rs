@@ -369,7 +369,7 @@ impl Decision {
 
     /// The answer that the user or the driver can give now, as a command. Only
     /// the option of the ruling can be chosen when there is one.
-    fn to_answer(&self, by: Person, option_id: Option<&OptionId>) -> String {
+    pub(crate) fn to_answer(&self, by: Person, option_id: Option<&OptionId>) -> String {
         let ruling = self.ruling.as_ref().map(|ruling| &ruling.option_id);
         let option_id = ruling.or(option_id);
         run_or_ask(

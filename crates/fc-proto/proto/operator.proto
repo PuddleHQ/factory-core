@@ -322,6 +322,10 @@ message JudgmentShowReply {
   repeated JudgmentAnswer previous = 8;  // to the findings of the last verdict
   string flagged_by = 9;               // user or driver; empty without a flag
   string flag_reason = 10;
+  // Of the judge of a draft (flow 2 §5).
+  string rated = 11;                   // empty when the pass failed
+  repeated string irreversible_options = 12;
+  repeated string evidence = 13;       // what the run looked at, also of an investigation
 }
 message JudgmentFinding {
   string id = 1;                       // V-3.1 (F2-J23)

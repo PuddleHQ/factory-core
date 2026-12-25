@@ -59,14 +59,21 @@ fn fundamental(id: &str) -> EventBody {
     EventBody::DecisionMarkedFundamental(marked(id, "it sets the store", Person::Driver))
 }
 
-/// Raises `asked`, posts a draft with option A of `rows` and an option B with
-/// one row, and lets A default. Returns the decisions of that last pass.
+/// Raises `asked`, and posts a draft with an `easy` option A of `rows` and an
+/// option B with one row. Returns what the pass decides once A is the default.
 fn default_of(sim: &mut Sim, asked: DecisionRaised, rows: &[Value]) -> Vec<EventBody> {
     let id = asked.decision_id.0.clone();
     sim.input(EventBody::DecisionRaised(asked));
     let b = option_with_rows("B", &[entry_row("b1", &[])]);
-    sim.input(drafted(&id, 1, &[option_with_rows("A", rows), b]));
-    sim.input(defaulted(&id, 1, "A"))
+    let pass = sim.input(drafted(&id, 1, &[option_with_rows("A", rows), b]));
+    after_the_default(pass, &id)
+}
+
+/// The decisions of `pass` after the default A of draft 1.
+fn after_the_default(mut pass: Vec<EventBody>, id: &str) -> Vec<EventBody> {
+    let default = defaulted(id, 1, "A");
+    let at = pass.iter().position(|decision| *decision == default);
+    pass.split_off(at.unwrap() + 1)
 }
 
 /// A question about no task, which no job of the state raised.
@@ -102,10 +109,10 @@ fn a_default_makes_the_rows_of_its_option_in_the_pass_of_the_ruling() {
         option_with_rows("A", &[entry_row("r1", &[]), second]),
         option("B", "easy"),
     ];
-    sim.input(drafted("D-1", 1, &options));
 
-    let pass = sim.input(defaulted("D-1", 1, "A"));
+    let pass = sim.input(drafted("D-1", 1, &options));
 
+    let pass = after_the_default(pass, "D-1");
     let first = TaskCreated {
         task_id: TaskId(4),
         repo: REPO.into(),
@@ -305,7 +312,6 @@ fn a_carried_row_takes_the_needs_and_the_current_rulings_of_the_task_it_is_about
     for id in ["D-2", "D-3"] {
         sim.input(EventBody::DecisionRaised(from_nobody(id)));
         sim.input(drafted(id, 1, &[option("A", "easy"), option("B", "easy")]));
-        sim.input(defaulted(id, 1, "A"));
     }
     sim.input(answered("D-3", 1, "B", Person::User));
     let about = TaskCreated {
@@ -334,7 +340,6 @@ fn a_drafter_that_starts_in_the_pass_of_a_ruling_counts_the_new_rows() {
     sim.input(raised("D-1"));
     let rows = [entry_row("r1", &[])];
     let options = [option_with_rows("A", &rows), option("B", "easy")];
-    sim.input(drafted("D-1", 1, &options));
     sim.state.apply(&Event {
         seq: sim.state.last_seq + 1,
         recorded_at: sim.clock,
@@ -343,7 +348,7 @@ fn a_drafter_that_starts_in_the_pass_of_a_ruling_counts_the_new_rows() {
         body: EventBody::DecisionRaised(from_nobody("D-2")),
     });
 
-    let pass = step(&mut sim.state, &defaulted("D-1", 1, "A")).unwrap();
+    let pass = step_with_defaults(&mut sim.state, &drafted("D-1", 1, &options)).unwrap();
 
     let drafters = pass.iter().filter_map(|body| {
         let EventBody::JobCreated(e) = body else {
@@ -473,10 +478,14 @@ fn a_list_with_too_many_deps_that_move_is_refused_whole() {
     }
     let rows: Vec<Value> = (0..110).map(|n| entry_row(&n.to_string(), &all)).collect();
     sim.input(EventBody::DecisionRaised(from_nobody("D-1")));
-    let options = [option_with_rows("A", &rows), option("B", "easy")];
-    sim.input(drafted("D-1", 1, &options));
+    let mut a = option_with_rows("A", &rows);
+    a["reversibility"] = json!("moderate");
+    sim.input(drafted("D-1", 1, &[a, option("B", "easy")]));
 
-    let refused = step(&mut sim.state.clone(), &defaulted("D-1", 1, "A"));
+    let refused = step_with_defaults(
+        &mut sim.state.clone(),
+        &answered("D-1", 1, "A", Person::User),
+    );
 
     assert_eq!(refused.unwrap_err().firing, "alert.raised");
 }
@@ -579,9 +588,12 @@ fn a_suspended_ruling_holds_its_rows_that_have_not_started() {
 fn left_uncarried(more: Option<EventBody>) -> Sim {
     let mut sim = Sim::ready();
     let [a, b] = ["A", "B"].map(|id| option_with_rows(id, &[entry_row(id, &[])]));
-    sim.input(EventBody::DecisionRaised(from_nobody("D-1")));
-    sim.input(drafted("D-1", 1, &[a, b]));
-    for body in [Some(defaulted("D-1", 1, "A")), more].into_iter().flatten() {
+    let left = [
+        EventBody::DecisionRaised(from_nobody("D-1")),
+        drafted("D-1", 1, &[a, b]),
+        defaulted("D-1", 1, "A"),
+    ];
+    for body in left.into_iter().chain(more) {
         sim.state.apply(&Event {
             seq: sim.state.last_seq + 1,
             recorded_at: sim.clock,
@@ -634,13 +646,10 @@ fn a_launch_records_the_ruling_in_force_of_each_decision_that_its_row_needs() {
     }
     sim.input(superseded("D-7", "D-1"));
     let options = [option("A", "easy"), option("B", "easy")];
-    for id in ["D-1", "D-2"] {
-        sim.input(drafted(id, 1, &options));
-    }
     add(&mut sim, needing(1, Priority::P2, &["D-7", "D-1", "D-2"]));
-    sim.input(defaulted("D-2", 1, "A"));
+    sim.input(drafted("D-2", 1, &options));
     let waiting = row(&sim, 1).ran_with.clone();
-    sim.input(defaulted("D-1", 1, "A"));
+    sim.input(drafted("D-1", 1, &options));
     let launched = row(&sim, 1).ran_with.clone();
 
     let at = sim.current(1);
@@ -752,7 +761,7 @@ impl Walk {
     /// nothing of it is there, and the input comes again after the boot.
     fn input(&mut self, body: EventBody) {
         if self.dice.below(4) == 0 {
-            let lost = step(&mut self.sim.state, &body).unwrap();
+            let lost = step_with_defaults(&mut self.sim.state, &body).unwrap();
             if names(&lost).contains(&"decision.carried") {
                 self.reached.insert("a crash loses a ruling with its rows");
             }
@@ -778,17 +787,24 @@ impl Walk {
             self.input(EventBody::DecisionRaised(asked));
             let rows = [entry_row("r1", &["r2"]), entry_row("r2", &[])];
             let count = usize::try_from(self.dice.below(3)).unwrap();
-            let a = option_with_rows("A", &rows[..count]);
+            let mut a = option_with_rows("A", &rows[..count]);
+            let applies = self.dice.below(3) > 0;
+            if !applies {
+                a["reversibility"] = json!("moderate");
+            }
             self.input(drafted(&id, 1, &[a, option("B", "easy")]));
+            if !applies {
+                let n = self.sim.state.judgments.len() as u64 + 1;
+                self.input(judged(n, &id, 1, Agreement::Disagree, None));
+            }
             return;
         };
         let whose = decision.whose();
         let next = match (&decision.state, self.dice.below(3)) {
             (DecisionState::Open, 0) if whose == Whose::Driver => fundamental(&id),
-            (DecisionState::Open, 1) if whose == Whose::Driver => {
+            (DecisionState::Open, _) if whose == Whose::Driver => {
                 answered(&id, 1, "A", Person::Driver)
             }
-            (DecisionState::Open, _) if whose == Whose::Driver => defaulted(&id, 1, "A"),
             (DecisionState::Open, _) => {
                 if decision.ruling.is_some() {
                     self.reached.insert("an answer keeps a suspended default");

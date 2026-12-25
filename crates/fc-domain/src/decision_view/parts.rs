@@ -11,6 +11,7 @@ use crate::ids::{JudgmentId, OptionId, Timestamp};
 use crate::model::{BlockedReason, DropReason, TaskState};
 use crate::needs::Awaited;
 use crate::payload::{Agreement, Judged};
+use crate::rules::gate;
 use crate::state::{Job, State};
 use serde_json::Number;
 
@@ -180,36 +181,93 @@ impl Page<'_> {
             Some(CarriedBy::WorkOnly) => self.say("  It started no new task."),
             None => self.new_tasks(&option.rows),
         }
-        let earlier = decision.class_before(draft_no, &option.id);
-        let earlier = earlier.filter(|_| option.irreversible_class.is_none());
-        if let Some(class) = option.irreversible_class {
-            self.say(format!(
-                "  It cannot be undone, because {}.",
-                class_in_words(class)
-            ));
-        }
-        if let Some((no, class)) = earlier {
-            self.say(format!(
-                "  Draft {no} found that it cannot be undone, because {}. This draft does not say so.",
-                class_in_words(class)
-            ));
-        }
-        let grade = decision.grade(draft_no, &option.id);
-        let grade = grade.unwrap_or(option.reversibility);
-        let has_class = option.irreversible_class.is_some() || earlier.is_some();
-        if !has_class || grade == Grade::Fundamental {
-            self.say(format!("  It is {}.", grade_in_words(grade)));
-        }
-        let is_regraded = grade != option.reversibility;
-        if is_regraded {
-            self.say("  An earlier draft found that, and no later one can take it back.");
-        }
-        self.say(if is_regraded || earlier.is_some() {
+        let is_contradicted = self.how_to_undo(decision, draft_no, option);
+        self.say(if is_contradicted {
             "  What this draft says about it:"
         } else {
             "  The reason:"
         });
         self.quote(&option.why);
+    }
+
+    /// Whether and how the option can be undone, by the hardest that anybody found of
+    /// it up to this draft. Returns whether that is more than the draft says (F2-J120).
+    fn how_to_undo(&mut self, decision: &Decision, draft_no: u32, option: &DecisionOption) -> bool {
+        let earlier = decision.classes_before(draft_no, &option.id);
+        let judges = self.judges_on(decision, draft_no, &option.id);
+        let by_judge = |rating| judges.iter().find(|(_, found)| *found == rating);
+        let own = option.irreversible_class;
+        if let Some(class) = own {
+            self.say(format!(
+                "  It cannot be undone, because {}.",
+                class_in_words(class)
+            ));
+        }
+        for (no, class) in &earlier {
+            let why = class_in_words(*class);
+            self.say(if own.is_some() {
+                format!("  Draft {no} also found that {why}.")
+            } else {
+                format!(
+                    "  Draft {no} found that it cannot be undone, because {why}. This draft does \
+                     not say so."
+                )
+            });
+        }
+        let irreversible = by_judge(Rating::Irreversible).filter(|_| own.is_none());
+        if let Some((no, _)) = irreversible {
+            self.say(format!(
+                "  The judge of draft {no} found that it cannot be undone. This draft does not say so."
+            ));
+        }
+        let grade = decision.grade(draft_no, &option.id);
+        let grade = grade.unwrap_or(option.reversibility);
+        let is_regraded = grade != option.reversibility;
+        let fundamental = by_judge(Rating::Fundamental).filter(|_| grade != Grade::Fundamental);
+        if let Some((no, _)) = fundamental {
+            self.say(format!(
+                "  The judge of draft {no} found that it is {}. This draft does not say so.",
+                grade_in_words(Grade::Fundamental)
+            ));
+        }
+        let is_contradicted =
+            !earlier.is_empty() || irreversible.is_some() || fundamental.is_some();
+        let has_harder = own.is_some() || is_contradicted;
+        if !has_harder || grade == Grade::Fundamental {
+            self.say(format!("  It is {}.", grade_in_words(grade)));
+        }
+        if is_regraded {
+            self.say("  An earlier draft found that, and no later one can take it back.");
+        }
+        is_contradicted || is_regraded
+    }
+
+    /// What the judges of this draft and of the ones before it found of the option,
+    /// with the draft of each, the oldest first.
+    fn judges_on(
+        &self,
+        decision: &Decision,
+        draft_no: u32,
+        option_id: &OptionId,
+    ) -> Vec<(u32, Rating)> {
+        let found = |(&no, draft): (&u32, &Draft)| {
+            let judgment = draft.verdict.and_then(|id| self.state.judgments.get(&id));
+            let Some(Judged::DecisionDefault {
+                rated,
+                irreversible_options,
+                ..
+            }) = judgment.map(|judgment| &judgment.judged)
+            else {
+                return None;
+            };
+            if irreversible_options.contains(option_id) {
+                return Some((no, Rating::Irreversible));
+            }
+            let rated = rated.filter(|_| draft.entry.recommended == *option_id);
+            Some((no, rated?))
+        };
+        let drafts = decision.drafts.range(..=draft_no);
+        drafts.filter_map(found).collect()
     }
 
     fn new_tasks(&mut self, rows: &[OptionRow]) {
@@ -270,6 +328,7 @@ impl Page<'_> {
             rated,
             evidence,
             reason,
+            ..
         }) = judgment.map(|judgment| &judgment.judged)
         else {
             return;
@@ -383,6 +442,7 @@ impl Page<'_> {
         }
         let newest = decision.newest_draft().map(|(draft_no, _)| draft_no);
         let is_the_users = decision.whose() == Whose::User && newest.is_some();
+        let can_apply = gate::follows_if_judged(self.state, decision, self.reader.defaults_apply);
         match self.state.awaited(decision) {
             Awaited::Draft(draft_no) if !is_the_users => {
                 format!("nothing is chosen before draft {draft_no} is written")
@@ -390,14 +450,17 @@ impl Page<'_> {
             Awaited::NewDraft { .. } if !is_the_users => format!(
                 "nothing happens until somebody orders a new draft: `core decision redraft {id}`"
             ),
-            Awaited::Verdict(draft_no) if newest == Some(draft_no) => format!(
+            Awaited::Verdict(draft_no) if can_apply && newest == Some(draft_no) => format!(
                 "the recommended option can apply by itself if the judge of draft {draft_no} agrees. \
                  Otherwise {id} stays open"
             ),
-            Awaited::Verdict(draft_no) => {
+            Awaited::Verdict(draft_no) if can_apply => {
                 format!("nothing is chosen before the judge of draft {draft_no} has finished")
             }
-            Awaited::Draft(_) | Awaited::NewDraft { .. } | Awaited::Answer => format!(
+            Awaited::Draft(_)
+            | Awaited::NewDraft { .. }
+            | Awaited::Verdict(_)
+            | Awaited::Answer => format!(
                 "nothing is chosen, and {id} stays open for as long as it takes. Only the tasks \
                  that wait for it stand still"
             ),

@@ -27,7 +27,9 @@ pub(crate) mod effects;
 pub(crate) mod fill;
 mod fixer;
 pub(crate) mod fixes;
+pub(crate) mod gate;
 pub(crate) mod hosts;
+pub(crate) mod judges;
 pub(crate) mod landing;
 pub(crate) mod repair_holds;
 pub(crate) mod reviews;
@@ -96,16 +98,21 @@ pub(crate) const RULES: &[Rule] = &[
     // of the job that it ends.
     reviews::cancel,
     drafts::cancel,
+    judges::cancel,
     landing::job_cleanup,
     attempts::token_revokes,
     // After every rule that ends a review, so the next one starts in that pass.
     reviews::create,
+    // After every rule that changes a decision, its drafts or their verdicts, and
+    // directly before the rule that carries a ruling out.
+    gate::defaults,
     // After every rule that ends a row, which then no longer waits for the
     // decision, and before the launch, so that the rows of an option compete.
     carry::rulings,
     // After every rule that raises a decision, ends one or orders a draft, and
     // after the rows of an option, which can wait for the decision too.
     drafts::create,
+    judges::create,
     // After everything that ends a row, and before anything that launches one.
     edges::moves,
     // After every rule that ends a row or takes a head on, and before the
@@ -227,15 +234,18 @@ fn cancel_first(
 
 /// A job without a task has no row to block: it fails (F5-J1).
 fn subject_job_failed(state: &State, job: &Job, why: String) -> Batch {
+    let mut out = vec![finished(job, JobOutcome::Failed)];
+    if let Some(failed) = judges::failure(state, job, &why) {
+        out.extend(failed);
+        return out;
+    }
     let alert = drafts::failure(state, job, &why).unwrap_or(Alert {
         kind: AlertKind::SubjectJobFailed,
         subject: Subject::Job { job_id: job.job_id },
         detail: why,
     });
-    vec![
-        finished(job, JobOutcome::Failed),
-        EventBody::AlertRaised(alert),
-    ]
+    out.push(EventBody::AlertRaised(alert));
+    out
 }
 
 fn infra_requeues(subject: Subject) -> EventBody {

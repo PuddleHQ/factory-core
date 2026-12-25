@@ -19,7 +19,7 @@ use common::*;
 use fc_domain::decision::{ClosedAs, DecisionSource, DecisionState, Person, Rating};
 use fc_domain::model::{JobOutcome, Priority, TaskState, TransitionCause};
 use fc_domain::payload::*;
-use fc_domain::result::{parse_review_result, parse_worker_result};
+use fc_domain::result::{parse_judge_result, parse_review_result, parse_worker_result};
 use fc_domain::*;
 use serde_json::{Value, json};
 
@@ -547,6 +547,15 @@ fn a_row_of_a_draft_is_refused_with_these_texts() {
             in_row("goal", json!("GL-1\n")),
             "option A, row r1: `goal` has a line break or another control character".into(),
         ),
+        (
+            in_row("footprint/files", json!(vec![" "; 101])),
+            "option A, row r1: `files` has 101, at most 100, so none of them is checked yet".into(),
+        ),
+        (
+            in_row("required_tags", json!(vec![" "; 21])),
+            "option A, row r1: `required_tags` has 21, at most 20, so none of them is checked yet"
+                .into(),
+        ),
         // Its deps.
         (
             in_row("deps", json!(vec!["T-1"; 11])),
@@ -573,6 +582,103 @@ fn a_row_of_a_draft_is_refused_with_these_texts() {
     for (said, text) in table {
         assert_eq!(said, text);
     }
+}
+
+// ---------- the word of a judge (flow 2 §5) ----------
+
+#[test]
+fn a_verdict_is_refused_with_these_texts() {
+    let ids = ["A", "B"].map(OptionId::from);
+    let parsed = |said: &Value| parse_judge_result(&judge_answer(said), &ids.iter().collect());
+    let said = |payload: Value| parsed(&payload).unwrap_err();
+    let good = || verdict("agree", "easy");
+    let set = |field: &str, value: Value| said(with(good(), &format!("/{field}"), value));
+    let table = [
+        (said(without(good(), "", "verdict")), "`verdict` is missing"),
+        (set("verdict", json!(null)), "`verdict` is missing"),
+        (set("verdict", json!(true)), "`verdict` is not a text"),
+        (
+            set("verdict", json!("Agree")),
+            "`verdict` \"Agree\" is no verdict",
+        ),
+        // Only the core gives this one.
+        (
+            set("verdict", json!("failed")),
+            "`verdict` \"failed\" is no verdict",
+        ),
+        (said(without(good(), "", "rated")), "`rated` is missing"),
+        (set("rated", json!(2)), "`rated` is not a text"),
+        (set("rated", json!("hard")), "`rated` \"hard\" is no rating"),
+        (
+            said(without(good(), "", "irreversible_options")),
+            "`irreversible_options` is missing",
+        ),
+        (
+            set("irreversible_options", json!("A")),
+            "`irreversible_options` is not a list of texts",
+        ),
+        (
+            set("irreversible_options", json!(["B", "C"])),
+            "`irreversible_options` has \"C\", and the draft has no option with such an `id`",
+        ),
+        (
+            set("irreversible_options", json!(["D", "B", "C", "D"])),
+            "`irreversible_options` has \"C\", \"D\", and the draft has no option with such an `id`",
+        ),
+        (said(without(good(), "", "reason")), "`reason` is missing"),
+        (set("reason", json!([])), "`reason` is not a text"),
+        (set("reason", json!(" \n\t")), "`reason` is empty"),
+        (
+            set("reason", json!("x".repeat(7_999))),
+            "`reason` is too long: 8001 bytes as JSON, at most 8000",
+        ),
+        (
+            said(without(good(), "", "evidence")),
+            "`evidence` is missing",
+        ),
+        (
+            set("evidence", json!("a.rs")),
+            "`evidence` is not a list of texts",
+        ),
+        (
+            set("evidence", json!(["a.rs", 1])),
+            "`evidence` is not a list of texts",
+        ),
+        (
+            set("evidence", json!(["x".repeat(7_997)])),
+            "`evidence` is too long: 8001 bytes as JSON, at most 8000",
+        ),
+        (
+            said(json!({
+                "verdict": "yes", "reason": "", "evidence": [], "rated": "hard",
+                "irreversible_options": [],
+            })),
+            "`verdict` \"yes\" is no verdict; `rated` \"hard\" is no rating; `reason` is empty",
+        ),
+        (
+            said(json!([])),
+            "`verdict` is missing; `rated` is missing; `irreversible_options` is missing; `reason` \
+             is missing; `evidence` is missing",
+        ),
+    ];
+    for (said, text) in table {
+        assert_eq!(said, text);
+    }
+    // Twenty ids are named, and the others counted.
+    let unknown = |count: u32| {
+        let ids: Vec<String> = (10..10 + count).map(|n| format!("X{n}")).collect();
+        set("irreversible_options", json!(ids))
+    };
+    let end = |more: &str| format!("\"X29\"{more}, and the draft has no option with such an `id`");
+    assert!(unknown(20).ends_with(&end("")), "{}", unknown(20));
+    assert!(
+        unknown(22).ends_with(&end(" and 2 more")),
+        "{}",
+        unknown(22)
+    );
+    let longest = with(good(), "/reason", json!("x".repeat(7_998)));
+    let longest = with(longest, "/evidence", json!(["x".repeat(7_996)]));
+    assert!(parsed(&longest).is_ok());
 }
 
 // ---------- commands on a decision (flow 2 §11.1) ----------
