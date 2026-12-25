@@ -227,8 +227,12 @@ model = "scripted"
         }
     }
 
+    /// The whole lines of the core's log. The core writes a line in pieces, so
+    /// a test that polls the log can read it while the last line is half written.
     pub fn log(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("core.log")).unwrap_or_default()
+        let mut log = std::fs::read_to_string(self.dir.path().join("core.log")).unwrap_or_default();
+        log.truncate(log.rfind('\n').map_or(0, |end| end + 1));
+        log
     }
 
     /// Runs the `core` CLI against this core with the driver's token.

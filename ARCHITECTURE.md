@@ -114,7 +114,10 @@ the first difference and exits 0.
   when one appears.
 - Passes run on every input and on a timer set to the earliest due time in
   `State` (backoff end, idle deadline, lease expiry), with TICK_S = 15 s as
-  the backstop (J87). Each pass records `tick.clock`.
+  the backstop (J87). The backstop counts from the last pass, on a clock that
+  only goes forward. Each pass records `tick.clock`. A tick that is due goes
+  before the requests that wait, and after a tick one waiting request goes
+  before the next tick, so neither starves the other.
 
 ## Daemon (`fc-daemon`)
 
