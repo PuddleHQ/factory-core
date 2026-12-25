@@ -1097,6 +1097,32 @@ fn an_investigator_has_the_place_of_its_task_in_the_queue() {
     assert_eq!(queue, [Waiter::Job { job_id }, second]);
 }
 
+/// This core excuses all deaths of a job or none. The fold takes the event at its
+/// word.
+#[test]
+fn a_death_that_the_event_does_not_name_still_counts() {
+    let mut sim = capped();
+    sim.state.apply(&Event {
+        seq: sim.state.last_seq + 1,
+        recorded_at: T0,
+        actor: Actor::Core,
+        idem_key: None,
+        body: EventBody::DeathsExcused(DeathsExcused {
+            task_id: TaskId(1),
+            job_id: JobId(13),
+            judgment_id: JudgmentId(1),
+            excused: vec![ExcusedDeath {
+                attempt: 2,
+                cause: Cause::HostLost,
+            }],
+        }),
+    });
+
+    let counted: Vec<u32> = job(&sim, 13).counted().map(|run| run.no).collect();
+    assert_eq!(counted, [1, 3]);
+    assert_eq!(job(&sim, 13).counted_deaths, 2);
+}
+
 /// A log of another core can name a job that this one never had.
 #[test]
 fn excused_deaths_of_an_unknown_job_change_nothing() {

@@ -668,6 +668,19 @@ fn the_longest_texts_fit_beside_the_checkout() {
     assert!(sent.files["task.txt"].contains("bytes cut]"));
 }
 
+/// 16 KiB of what a run said is not too long.
+#[test]
+fn a_long_report_of_a_run_is_told_whole() {
+    let mut core = full();
+    let long = "x".repeat(16 * 1024);
+    let job = core.state.jobs.get_mut(&DEAD).expect("J-5");
+    job.attempts.first_mut().expect("J-5/1").refused = Some(long.clone());
+
+    let sent = core.sent();
+
+    assert!(sent.told_of("J-5/1").contains(&long));
+}
+
 #[test]
 fn deaths_that_the_state_does_not_hold_have_nothing_to_assign() {
     let mut core = Core::new();
