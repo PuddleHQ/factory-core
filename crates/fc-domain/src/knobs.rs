@@ -234,10 +234,23 @@ pub const FIX_TEXT_MAX: usize = 500;
 /// of a decision (F2-J28). They are checked where the text comes in.
 pub const DECISION_ENTRY_MAX: usize = 128_000;
 pub const DECISION_TEXT_MAX: usize = 8_000;
+/// The most days of work that an option can say it takes (F2-J72). One that
+/// takes longer than a year is no single option.
+pub const EFFORT_DAYS_MAX: u32 = 365;
+/// The most characters of the id of an option, and of the key of a row (F2-J72).
+pub const OPTION_ID_MAX: usize = 40;
+/// The most characters of the name of a row (F2-J72). It becomes the title of a
+/// pull request, for which GitHub takes 256 characters.
+pub const ROW_NAME_MAX: usize = 200;
+/// The most deps of a row of a draft (F2-J72). Each can move along a chain of
+/// tasks that handed their work on, one decision for each step. With
+/// `MAX_FOLLOW_UPS` rows a pass has room for chains of 49 steps.
+pub const ROW_DEPS_MAX: usize = 10;
 
 /// What a job that writes no branch may do with its GitHub token (§3.9).
 pub const READ_PERMISSION: &str = "contents:read";
 
-/// The most `follow_ups` one result may carry. Each entry becomes a task row
-/// in the same pass, so the list is bounded where it is parsed (J123).
+/// The most `follow_ups` one result may carry, and the most rows of an option or
+/// an undo plan of a draft. Each entry becomes a task row in the same pass, so
+/// the list is bounded where it is parsed (J123, F2-J72).
 pub const MAX_FOLLOW_UPS: usize = 20;

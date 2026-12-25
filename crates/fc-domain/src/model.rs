@@ -11,6 +11,8 @@ use crate::ids::{
     RepoName, RuntimeName, Size, Span, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
+use crate::line::is_control;
+use crate::result::{quoted, shortened};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -200,7 +202,12 @@ impl Footprint {
     /// Says what is wrong with the first path that git would write in another
     /// way: the overlap gate would find nobody that shares it.
     pub fn check(&self) -> Result<(), String> {
-        self.files.iter().try_for_each(|file| check_path(file))
+        self.faults().next().map_or(Ok(()), Err)
+    }
+
+    /// What [`Footprint::check`] says, for each such path.
+    pub(crate) fn faults(&self) -> impl Iterator<Item = String> {
+        self.files.iter().filter_map(|file| check_path(file).err())
     }
 }
 
@@ -238,9 +245,19 @@ fn has_drive(file: &str) -> bool {
     matches!(file.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
+/// The most characters of a right path that a refusal gives. The check of a draft
+/// cuts a fault at 400, and this one fits also behind the longest names of an
+/// option and a row.
+const RIGHT_PATH_MAX: usize = 120;
+
 fn check_path(file: &str) -> Result<(), String> {
     let why = if file.trim().is_empty() {
         return Err("a footprint file is empty: write a path of the repo, such as src/a.rs".into());
+    } else if file.contains(is_control) {
+        return Err(format!(
+            "a footprint file has a line break or another control character: \"{}\"",
+            quoted(file)
+        ));
     } else if file.trim() != file {
         "has spaces around it"
     } else if has_drive(file) {
@@ -258,11 +275,16 @@ fn check_path(file: &str) -> Result<(), String> {
     } else {
         return Ok(());
     };
-    let instead = git_path(file).map_or_else(
-        || "Write the path from the root of the repo".to_owned(),
-        |path| format!("Write `{path}`"),
-    );
-    Err(format!("the footprint file `{file}` {why}. {instead}"))
+    let instead = match git_path(file) {
+        None => "Write the path from the root of the repo".to_owned(),
+        Some(path) if path.chars().count() <= RIGHT_PATH_MAX => format!("Write `{path}`"),
+        // Half a path would be a wrong one.
+        Some(_) => "Write it as git does".to_owned(),
+    };
+    Err(format!(
+        "the footprint file `{}` {why}. {instead}",
+        shortened(file)
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

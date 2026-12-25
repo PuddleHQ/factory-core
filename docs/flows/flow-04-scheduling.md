@@ -610,10 +610,13 @@ and its binding are built with it (**judgment**, F4-J29).
 - **A path is written as git writes it** (**judgment**, F4-J53), because another spelling would
   hold nobody and wait for nobody. `core task add` refuses a path that is empty, has spaces around
   it, a drive letter, a `\`, a `/` at its start or end, or a part that is empty, `.` or `..`. The
+  same holds for a line break or another control character, and the refusal quotes that path. The
   refusal gives the right path, and `src/**` for `src/`. It gives none for a path outside the repo,
   and none for one with a drive letter or with a `\` before a bracket, which can be an escape. In a
   follow-up of a result the core writes the path right itself, because the worker is gone. It leaves
-  out one for which a refusal would give no path.
+  out one that is empty or outside the repo, and one with a drive letter or with a `\` before a
+  bracket. It keeps one with a control character. A refusal shows 80 characters of a path. It gives a
+  right path of at most 120 characters, and for a longer one it only says to write it as git does.
 - **Known gap:** a real file name with brackets, such as `app/[id]/page.tsx`, counts as a glob. It
   holds nothing before the PR shows it, and a row that names it waits for nobody.
 - `core status` says `waits for T-1, which may change src/a.rs` when T-1 names the file or its PR

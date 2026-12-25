@@ -9,6 +9,7 @@
 )]
 
 pub mod decisions;
+pub mod drafts;
 
 use fc_domain::binding::*;
 use fc_domain::model::*;

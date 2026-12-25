@@ -172,3 +172,60 @@ pub fn flagged(n: u64, reason: &str) -> EventBody {
         by: Person::User,
     })
 }
+
+/// A row of an option or an undo plan, with all that the page of the drafter asks.
+pub fn row_of(key: &str, deps: &[&str]) -> Value {
+    json!({
+        "key": key, "kind": "worker", "name": "move the store", "text": "Move it.",
+        "footprint": {"files": ["src/a.rs"], "area": "store"}, "required_tags": ["linux"],
+        "deps": deps, "goal": "maintenance",
+    })
+}
+
+/// As `option`, with every field.
+pub fn full_option(id: &str, grade: &str, rows: &[Value]) -> Value {
+    let mut option = option(id, grade);
+    option["irreversible_class"] = Value::Null;
+    option["rows"] = json!(rows);
+    option
+}
+
+/// An entry that the core accepts. It recommends the first of `options`.
+pub fn entry_of(options: &[Value]) -> Value {
+    json!({
+        "question": "which store?", "options": options, "recommended": options[0]["id"],
+        "recommendation_why": "it is there already",
+        "undo_plan": {"files": ["src/a.rs"], "config": [], "knobs": [], "prs": [], "rows": []},
+        "priority": "P2", "detail_md": "",
+    })
+}
+
+/// `entry_of` two options: A is `easy` with the row r1, and B is `moderate`.
+pub fn good_entry() -> Value {
+    entry_of(&[
+        full_option("A", "easy", &[row_of("r1", &[])]),
+        full_option("B", "moderate", &[]),
+    ])
+}
+
+/// `json` with `value` at the JSON pointer `at`.
+pub fn with(mut json: Value, at: &str, value: Value) -> Value {
+    *json.pointer_mut(at).expect("a place in the JSON") = value;
+    json
+}
+
+pub fn without(mut json: Value, within: &str, field: &str) -> Value {
+    let object = json.pointer_mut(within).and_then(Value::as_object_mut);
+    let removed = object.expect("an object").remove(field);
+    assert!(removed.is_some(), "{within} has {field}");
+    json
+}
+
+/// What the daemon sends of a drafter that answered `payload`.
+pub fn drafter_answer(payload: &Value) -> Value {
+    json!({
+        "schema": "decision-drafter/1", "kind": "decision-drafter", "payload": payload,
+        "brief_final": {"finished": "the draft", "done": [], "verified": [], "decisions": [],
+            "dead_ends": [], "next_step": "none"},
+    })
+}
