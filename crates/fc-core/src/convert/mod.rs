@@ -10,6 +10,7 @@ mod investigator;
 mod judge;
 mod prompt;
 mod questions;
+mod red;
 mod research;
 mod review;
 mod schema;

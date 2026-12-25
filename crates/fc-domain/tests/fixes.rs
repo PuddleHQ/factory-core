@@ -1386,9 +1386,10 @@ struct Walk {
     runs: Vec<AttemptRef>,
     /// The runs whose host said that they are over.
     over: BTreeSet<AttemptRef>,
-    /// The last head that a run of the core named at its end, and how many runs
-    /// there were by then.
+    /// The last head that a run of the core vouched for at its end, whether one ended
+    /// after it on a head of somebody else, and how many runs there were by then.
     attested: String,
+    is_unsure: bool,
     runs_then: usize,
     heads: Vec<String>,
     /// The heads that a review of the core passed.
@@ -1400,11 +1401,13 @@ struct Walk {
     /// it, and until somebody puts it back.
     taken_out: Option<String>,
     pushed: u64,
+    /// Nearly each head fails its check, whatever is pushed.
+    is_stubborn: bool,
     reached: BTreeSet<&'static str>,
 }
 
 impl Walk {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64, is_stubborn: bool) -> Self {
         let is_reviewed = seed.is_multiple_of(2);
         let checks: &[&str] = if is_reviewed {
             &["ci", "review"]
@@ -1437,6 +1440,7 @@ impl Walk {
             runs: Vec::new(),
             over: [].into(),
             attested: HEAD.into(),
+            is_unsure: false,
             runs_then: 0,
             heads: vec![HEAD.into()],
             passed: [].into(),
@@ -1444,6 +1448,7 @@ impl Walk {
             rounds_at_the_drop: None,
             taken_out: None,
             pushed: 0,
+            is_stubborn,
             reached: [].into(),
         }
     }
@@ -1493,6 +1498,7 @@ impl Walk {
         assert!(rearmed.len() <= 2 && words.len() == rearmed.len());
         for sha in arms(decisions) {
             assert_eq!(sha, self.attested, "an arm of a head that is not the last");
+            assert!(!self.is_unsure, "an arm of a head that nobody vouched for");
             assert_ne!(Some(sha), self.taken_out.as_deref(), "a person took it out");
             if !rearmed.is_empty() {
                 self.reached.insert("an arm after a removal");
@@ -1578,10 +1584,13 @@ impl Walk {
         let is_told = state.alerts.iter().any(|told| told.kind == kind);
         if is_kept {
             assert!(owner.prs.ends_with(std::slice::from_ref(&last.pr)));
-            let runs = self.writers().iter().any(|(row, _)| *row == 1);
+            let writers = self.writers();
+            let runs = writers.iter().any(|(row, _)| *row == 1);
             let intent = owner.pr_intent.as_ref();
             let is_to_open = intent.is_some_and(|open| Some(open.at.job_id) == owner.current_job);
-            assert!(!runs && !is_to_open, "{owner:?}");
+            // The run of a fix row ends first (F6-J162), and the pull request leaves then.
+            let is_later = is_to_open && !writers.is_empty();
+            assert!(!runs && (!is_to_open || is_later), "{owner:?}");
             assert_eq!(is_told, state.can_unstick(TaskId(1)).is_ok(), "{owner:?}");
         } else {
             assert!(!is_told, "{owner:?}");
@@ -1599,10 +1608,59 @@ impl Walk {
         }
     }
 
-    /// Three rounds at most, one for a head, one at a time, and none after a
-    /// person dropped one. A row that ended before any run started is no round. No run
-    /// starts on a head that is not red any more.
+    /// Three rounds at most before each of two investigators, one round after the
+    /// last of them, and none once the work needs a redesign. A head gets one round,
+    /// and another one only with a plan. A row that ended before any run started does
+    /// not count. Returns the rounds since the last investigator.
+    fn check_ladder(&mut self) -> usize {
+        let last = self.pr();
+        let jobs = &self.sim.state.jobs;
+        let rows = self.sim.state.tasks.values();
+        let rows: Vec<(&state::Task, &FixOf)> = rows
+            .filter_map(|row| Some((row, row.fix_of.as_ref()?)))
+            .filter(|(_, fix)| fix.pr == last.number)
+            .collect();
+        let has_run = |row: &state::Task| {
+            let mut attempts = row.jobs.iter().flat_map(|id| &jobs[id].attempts);
+            attempts.any(|attempt| attempt.run.is_some())
+        };
+        let looks = |row: &state::Task| row.kind == TaskKind::Investigator;
+        let counted = rows
+            .iter()
+            .filter(|(row, _)| !row.state.is_terminal() || has_run(row));
+        let mut cycles = vec![0];
+        let mut heads = BTreeSet::new();
+        for (row, fix) in counted {
+            if looks(row) {
+                cycles.push(0);
+                continue;
+            }
+            *cycles.last_mut().unwrap() += 1;
+            let is_new = heads.insert(fix.head_sha.as_str());
+            assert!(is_new || fix.plan.is_some(), "two rounds for one head");
+        }
+        assert!(cycles.iter().all(|rounds| *rounds <= 3), "{cycles:?}");
+        assert!(cycles.len() <= 3, "{cycles:?}");
+        if let [_, _, after_the_last] = cycles[..] {
+            assert!(after_the_last <= 1, "{cycles:?}");
+            self.reached.insert("a second investigator");
+        }
+        let needs_redesign = |row: &state::Task| {
+            let found = self.sim.state.found_of_red(row).map(|found| &found.judged);
+            let verdict = InvestigationVerdict::NeedsRedesign;
+            matches!(found, Some(Judged::Investigation { verdict: of, .. }) if *of == verdict)
+        };
+        if let Some(at) = rows.iter().position(|(row, _)| needs_redesign(row)) {
+            assert_eq!(rows.len(), at + 1, "a repair of what needs a redesign");
+            self.reached.insert("a redesign");
+        }
+        cycles.last().copied().unwrap()
+    }
+
+    /// One row at a time, and none after a person dropped one. No run starts on a
+    /// head that is not red any more.
     fn check_rounds(&mut self, decisions: &[EventBody]) {
+        let count = self.check_ladder();
         let tasks = &self.sim.state.tasks;
         let last = self.pr();
         let rounds = || {
@@ -1611,16 +1669,6 @@ impl Walk {
                 .filter_map(|row| Some((row, row.fix_of.as_ref()?)));
             all.filter(|(_, fix)| fix.pr == last.number)
         };
-        let jobs = &self.sim.state.jobs;
-        let has_run = |row: &state::Task| {
-            let mut attempts = row.jobs.iter().flat_map(|id| &jobs[id].attempts);
-            attempts.any(|attempt| attempt.run.is_some())
-        };
-        let counted = || rounds().filter(|(row, _)| !row.state.is_terminal() || has_run(row));
-        let count = counted().count();
-        assert!(count <= 3, "{count} rounds");
-        let heads: BTreeSet<&str> = counted().map(|(_, fix)| fix.head_sha.as_str()).collect();
-        assert_eq!(heads.len(), count, "two rounds for one head");
         let unfinished = rounds().filter(|(row, _)| !row.state.is_terminal());
         assert!(unfinished.count() <= 1, "two rounds at once");
         let by_a_person = TaskState::Dropped {
@@ -1669,13 +1717,20 @@ impl Walk {
                 && owner.unstick.is_none()
                 && !self.writers().iter().any(|(row, _)| *row == 1);
             assert!(is_free, "a round beside a run of T-1: {owner:?}");
-            self.reached
-                .insert(match made.fix_of.as_ref().unwrap().reason {
-                    FixReason::Block { .. } => "a round for a block",
-                    FixReason::Checks => "a round for a check",
-                    FixReason::Conflict => "a round for a conflict",
-                    FixReason::QueueRemoval { .. } => "a round for a queue removal",
-                });
+            let fix = made.fix_of.as_ref().unwrap();
+            if made.kind == TaskKind::Investigator {
+                self.reached.insert("an investigator");
+                continue;
+            }
+            if fix.plan.is_some() {
+                self.reached.insert("a round with a plan");
+            }
+            self.reached.insert(match fix.reason {
+                FixReason::Block { .. } => "a round for a block",
+                FixReason::Checks => "a round for a check",
+                FixReason::Conflict => "a round for a conflict",
+                FixReason::QueueRemoval { .. } => "a round for a queue removal",
+            });
             if count == 3 {
                 self.reached.insert("a third round");
             }
@@ -1938,9 +1993,34 @@ impl Walk {
             let base = self.one_of(&["main", "release", "release"]);
             self.hub.merges(base);
         }
+        let looks = self.sim.state.tasks[&TaskId(row)].kind == TaskKind::Investigator;
+        let found = looks.then(|| self.dice.below(6));
+        if let Some(found) = found.filter(|found| *found > 1) {
+            // It pushes nothing, and leaves the branch where the remote has it.
+            let sha = self.hub.head.clone();
+            let fix = self.sim.state.tasks[&TaskId(row)].fix_of.as_ref();
+            self.is_unsure = fix.unwrap().head_sha != sha;
+            if self.is_unsure {
+                self.reached
+                    .insert("an investigator on a head of somebody else");
+            } else {
+                self.attested.clone_from(&sha);
+            }
+            self.over.insert(at);
+            self.runs_then = self.runs.len();
+            let payload = if found == 2 {
+                red::redesign()
+            } else {
+                red::plan("fixer")
+            };
+            let read = Some(attestation("task/T-1", &sha));
+            self.input(result(at, red::red_finding(&payload, &sha), read));
+            return;
+        }
         let sha = self.new_head();
         self.moves_to(sha.clone());
         self.attested.clone_from(&sha);
+        self.is_unsure = false;
         self.over.insert(at);
         self.runs_then = self.runs.len();
         self.hub.ci = None;
@@ -1957,7 +2037,12 @@ impl Walk {
                 self.an_open(at);
             }
         } else {
-            let decisions = self.sim.input(fixer_pushed(at, "task/T-1", &sha));
+            let read = Some(attestation("task/T-1", &sha));
+            let decisions = self.sim.input(if looks {
+                result(at, red::red_finding(&red::plan("self"), &sha), read)
+            } else {
+                fixer_pushed(at, "task/T-1", &sha)
+            });
             assert!(decisions.contains(&head_attested(self.hub.number, &sha, at)));
             self.check(&decisions);
         }
@@ -2201,6 +2286,17 @@ impl Walk {
     }
 
     fn step(&mut self) {
+        if self.is_stubborn {
+            match self.dice.below(5) {
+                0 | 1 => return self.a_run(),
+                // GitHub queues no head whose check fails.
+                2 if !self.hub.is_queued => {
+                    self.hub.ci = Some(Conclusion::Failure);
+                    return self.poll();
+                }
+                _ => {}
+            }
+        }
         match self.dice.below(16) {
             0 if self.dice.below(3) == 0 => self.a_restart(),
             0 => {
@@ -2239,7 +2335,7 @@ impl Walk {
 fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
     let mut reached = BTreeSet::new();
     for seed in seeds {
-        let mut walk = Walk::new(seed);
+        let mut walk = Walk::new(seed, false);
         for _ in 0..170 {
             walk.step();
         }
@@ -2276,7 +2372,50 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
         "an arm after a removal",
         "an open that the core gave up",
     ];
+    let of_the_ladder = |what: &&str| what.contains("investigator") || what.contains("plan");
+    reached.retain(|what| !of_the_ladder(what) && *what != "a redesign");
     assert_eq!(reached, BTreeSet::from(all));
+}
+
+/// The checks of T-1 fail again and again, so the repairs come to their end.
+fn a_red_pull_request_ends_with_a_person(seeds: Range<u64>) {
+    let mut reached = BTreeSet::new();
+    for seed in seeds {
+        let mut walk = Walk::new(seed, true);
+        for _ in 0..200 {
+            walk.step();
+        }
+        walk.ends_with_a_word();
+        walk.sim.assert_no_launch_under_a_hard_stop();
+        reached.append(&mut walk.reached);
+    }
+    let ladder = [
+        "a redesign",
+        "a round with a plan",
+        "a second investigator",
+        "a third round",
+        "an investigator",
+    ];
+    let missing: Vec<_> = ladder
+        .iter()
+        .filter(|what| !reached.contains(*what))
+        .collect();
+    assert_eq!(missing, Vec::<&&str>::new());
+}
+
+#[test]
+fn a_pull_request_that_stays_red_ends_with_a_person_on_random_boards_1000_to_1009() {
+    a_red_pull_request_ends_with_a_person(1000..1010);
+}
+
+#[test]
+fn a_pull_request_that_stays_red_ends_with_a_person_on_random_boards_1080_to_1089() {
+    a_red_pull_request_ends_with_a_person(1080..1090);
+}
+
+#[test]
+fn a_pull_request_that_stays_red_ends_with_a_person_on_random_boards_1160_to_1169() {
+    a_red_pull_request_ends_with_a_person(1160..1170);
 }
 
 #[test]

@@ -1723,7 +1723,8 @@ fn repairs_that_a_stop_holds(scope: &StopScope) -> Sim {
 
 /// The three rounds of a pull request: for a block, for a conflict, and for a
 /// failed check once `main` is green. The last one is blocked until a person
-/// starts it again, and the head that it pushes is red as well.
+/// starts it again, and the head that it pushes is red as well. So an investigator
+/// looks into it.
 fn three_rounds() -> Sim {
     let on_main = |sim: &mut Sim, sha: &str, run_id, conclusion| {
         sim.input(EventBody::GhBranchRunObserved(BranchRunObserved {
@@ -1762,9 +1763,58 @@ fn three_rounds() -> Sim {
     repair(&mut sim, &head4);
     show(&mut sim, &head4, is_red);
     let rounds = sim.state.tasks.values().filter(|row| row.fix_of.is_some());
-    assert_eq!(rounds.count(), 3);
+    assert_eq!(rounds.count(), 4);
+    assert_eq!(sim.state.alerts, []);
+    sim
+}
+
+/// Both investigators of a pull request. The first one says that it carried its plan
+/// out and did not, and then plans for a fixer. The second one leaves a head that is
+/// red, or finds that the work needs a redesign.
+fn repaired_to_the_end(needs_redesign: bool) -> Sim {
+    let mut sim = three_rounds();
+    let mut heads = (5..).map(|n| format!("{n:040}"));
+    let mut next_red_head = |sim: &mut Sim, pushes: &dyn Fn(&mut Sim, &str)| {
+        let sha = heads.next().unwrap();
+        pushes(sim, &sha);
+        let mut shown = seen(7, &sha);
+        shown.observed_at = sim.clock;
+        shown.checks[0].conclusion = Some(Conclusion::Failure);
+        sim.input(observed(shown));
+        sha
+    };
+    let fourth = "4".repeat(40);
+    red::investigated(&mut sim, &red::plan("self"), &fourth);
+    red::investigated(&mut sim, &red::plan("fixer"), &fourth);
+    for _ in 0..2 {
+        next_red_head(&mut sim, &repair);
+    }
+    let last = next_red_head(&mut sim, &repair);
+    if needs_redesign {
+        red::investigated(&mut sim, &red::redesign(), &last);
+    } else {
+        next_red_head(&mut sim, &|sim, sha| {
+            red::investigated(sim, &red::plan("self"), sha);
+        });
+    }
+    let rounds = sim.state.tasks.values().filter(|row| row.fix_of.is_some());
+    assert_eq!(rounds.count(), 8);
     let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
     assert_eq!(alerts, [AlertKind::PrRed]);
+    sim
+}
+
+/// A person pushes while the investigator works, and the run says that the work needs a
+/// redesign. The head of the person is green, and does not land.
+fn pushed_beside_an_investigator() -> Sim {
+    let mut sim = three_rounds();
+    let sha = "9".repeat(40);
+    red::investigated(&mut sim, &red::redesign(), &sha);
+    let mut shown = seen(7, &sha);
+    shown.observed_at = sim.clock;
+    sim.input(observed(shown));
+    let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(alerts, [AlertKind::PrRefused]);
     sim
 }
 
@@ -2724,6 +2774,8 @@ fn every_run() -> Vec<Sim> {
     runs.push(asked_twice());
     runs.push(asked_in_vain());
     runs.push(three_rounds());
+    runs.extend([true, false].map(repaired_to_the_end));
+    runs.push(pushed_beside_an_investigator());
     runs.push(dropped_round());
     runs.push(looked_into());
     runs.push(looked_into_in_vain());

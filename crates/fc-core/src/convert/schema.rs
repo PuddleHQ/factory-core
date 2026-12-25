@@ -3,7 +3,7 @@
 
 use super::drafter::drafter_payload_schema;
 use super::fixer::fixer_payload_schema;
-use super::investigator::investigator_payload_schema;
+use super::investigator::{investigator_payload_schema, red_payload_schema};
 use super::judge::judge_payload_schema;
 use super::questions::questions_schema;
 use super::research::research_payload_schema;
@@ -68,10 +68,11 @@ pub(super) fn result_schema(kind: JobKind) -> String {
         JobKind::DecisionDrafter => drafter_payload_schema(),
         JobKind::Judge => judge_payload_schema(),
         JobKind::Investigator => investigator_payload_schema(),
+        JobKind::RedInvestigator => red_payload_schema(),
     };
     let fields = json!({
         "schema": {"enum": [kind.schema()]},
-        "kind": {"enum": [wire_name(kind)]},
+        "kind": {"enum": [wire_name(kind.result_kind())]},
         "payload": payload,
         "brief_final": brief_final,
     });

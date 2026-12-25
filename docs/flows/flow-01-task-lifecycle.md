@@ -134,7 +134,8 @@ the row otherwise:
   and never in its prompt (F5-J33). The fixer's job pushes to that
   task's PR branch; the PR stays in the original task's `prs`, and the original
   stays `running` (`waiting-on-pr`). A `red`-mode investigator on the ladder is
-  a `fix_of` row too (**judgment**, J79).
+  a `fix_of` row too (**judgment**, J79). The round that carries out the plan of one names its
+  judgment as `plan` in `fix_of` (**judgment**, F6-J190).
 - `goal` ([§1.19](../05-glossary.md#119-goal)): optional only for maintenance (confirmed 2026-12-19,
   rounds 7 and 9). Feature work links a goal; operations work (CI, flakes, red
   develop, fixers, Dependabot, security findings, factory maintenance) links
@@ -275,10 +276,8 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    **judgment**, F6-J161).
    **Built** [MWE]: the core starts a round by itself for a `block`, a failed required check, a
    conflict, and a head that the merge queue took out again after an arm, in the pass that records it. A head gets one round, and a pull request at most 3
-   (`FIX_ROUNDS_MAX`; with 0 the core starts none). When a round starts, and which reds get none, is
+   (`FIX_ROUNDS_MAX`) before an investigator looks into it (item 3). When a round starts, and which reds get none, is
    in [flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red) (**judgment**, F6-J170 to F6-J183).
-   Not built: the investigator of a red pull request and the redesign escalation. Until they are, the
-   alert `pr-red` asks for a person after the third round.
 2. **Counting** (confirmed 2026-12-19 (defaults review), J11). The core counts the
    fixer rows it created for the PR (`fix_of`, J79) — per PR, across all of
    that PR's heads, not per head — from its own store; a dispatched
@@ -286,12 +285,14 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    string-scanning anywhere", confirmed 2026-12-13). The experiment counted
    distinct `fix round` headings in the brief — a workaround for prose briefs,
    which once counted one round's three headings as three (T-2278). A row that ended before
-   its first run is no round (**judgment**, F6-J175).
+   its first run is no round (**judgment**, F6-J175). An investigator that had a run restarts the
+   count, also when it ended without a verdict (**judgment**, F6-J191).
 3. **The cap: an investigator, not the user.** After **3 fix rounds** since the last
    investigation, a fresh investigator (complex tier) goes first, as a `fix_of` row
    that may push to the PR's branch (**judgment**, J79): it reads every
    earlier round's brief and failing run, finds the root cause, writes the unblock
-   plan in its brief, then fixes or hands a precise fix to the next fixer. The count
+   plan in its brief (built: in its judgment, named by `fix_of.plan`, F6-J190), then fixes or hands
+   a precise fix to the next fixer. The count
    restarts after it. **No round limit asks the user** (user, 2026-11-19): only a
    decision goes under "Blocked on you". (The experiment's
    earlier two-round limit — "set blocked and ask" — was replaced by this ladder;
@@ -310,7 +311,12 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    `needs-redesign` escalates to the redesign decision at once. Otherwise the
    row escalates after **2 investigator cycles on it with no merge** (about 8
    jobs) — a backstop against endless complex-tier spending, never a hard stop.
-   The judgment stays with the agent; the core only reads the verdict.
+   The judgment stays with the agent; the core only reads the verdict. The second cycle ends when its
+   investigator, and the one fix round that it hands its plan to, left the PR red (**judgment**, F6-J192).
+   **Built** [MWE]: the investigator, its plan and the end of the second cycle
+   ([flow 5 §5.3](flow-05-jobs-and-runtimes.md#53-investigator-payload-mwe),
+   [flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red)). Not built: the redesign decision. Until it is, the
+   alert on the PR says that it needs a redesign, with the question of the investigator, and asks for a person.
 4. **Re-arm and re-land limits.** A queue-removed PR whose head is green is re-armed;
    a head is re-landed at most once (one try per head); re-arming stops after **2
    identical queue removals** of one head (T-2870 — fix-unattended once re-armed a

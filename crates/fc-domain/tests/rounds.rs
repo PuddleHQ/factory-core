@@ -19,7 +19,6 @@ const HEAD3: &str = "3333333333333333333333333333333333333333";
 const HEAD4: &str = "4444444444444444444444444444444444444444";
 const HEAD5: &str = "5555555555555555555555555555555555555555";
 const FAILED: Option<Conclusion> = Some(Conclusion::Failure);
-const NO_MORE: &str = "no other one starts by itself";
 
 /// GitHub shows pull request 7 now, with `ci` and `review` green but for
 /// `change`.
@@ -59,13 +58,16 @@ fn next_red_head(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
     show_red(sim, sha)
 }
 
-/// Three rounds pushed a head each, and `ci` failed on the last one as well.
-fn after_three_rounds() -> Sim {
+/// Two rounds pushed a head each. The check of the last one was stopped, so it waits
+/// for a person.
+fn after_two_rounds() -> Sim {
     let mut sim = opened();
     show_red(&mut sim, HEAD);
-    for sha in [HEAD2, HEAD3, HEAD4] {
-        next_red_head(&mut sim, sha);
-    }
+    next_red_head(&mut sim, HEAD2);
+    repair(&mut sim, HEAD3);
+    show(&mut sim, HEAD3, |shown| {
+        shown.checks[0].conclusion = STOPPED;
+    });
     sim
 }
 
@@ -180,6 +182,7 @@ fn a_block_starts_one_round_in_its_own_pass_and_raises_nothing() {
                 judgment_id: JudgmentId(1),
             },
             checks: vec![],
+            plan: None,
         }),
         rulings: vec![],
     });
@@ -403,51 +406,32 @@ fn a_red_head_that_a_round_pushed_starts_the_next_one_which_ends_it() {
     sim.assert_replays();
 }
 
-#[test]
-fn the_third_round_is_the_last_one_and_then_a_person_is_asked() {
-    let mut sim = after_three_rounds();
-    a_hundred_passes(&mut sim);
-
-    assert_eq!(rounds(&sim), [(2, HEAD), (3, HEAD2), (4, HEAD3)]);
-    assert_eq!(
-        alerts(&sim),
-        [(AlertKind::PrRed, left(HEAD4, 3, NO_MORE).as_str())]
-    );
-    let raised = names_of_the_log(&sim, "alert.raised");
-    assert_eq!(raised, 1);
-    sim.assert_replays();
-}
-
-fn names_of_the_log(sim: &Sim, name: &str) -> usize {
-    let events = sim.log.iter();
-    events
-        .filter(|event| event.body.type_name() == name)
-        .count()
-}
-
 /// The count is what the log has of the pull request. Neither a restart nor the
-/// run of a person nor a pull request that opens again starts it anew.
+/// run of a person nor a pull request that opens again starts it anew. Only an
+/// investigator does (`red_investigator.rs`), and it comes after the third round.
 #[test]
-fn nothing_resets_the_count() {
-    let mut restarted = after_three_rounds();
+fn nothing_else_resets_the_count() {
+    let mut restarted = after_two_rounds();
     restarted.state = fold(&restarted.log);
     restarted.boot(config_with_complex(None));
-    let mut by_hand = after_three_rounds();
-    next_red_head(&mut by_hand, HEAD5);
-    let mut reopened = after_three_rounds();
-    show(&mut reopened, HEAD4, |shown| shown.state = PrState::Closed);
+    restarted.input(register("h1", 16, &[]));
+    show_red(&mut restarted, HEAD3);
+    let mut by_hand = after_two_rounds();
+    next_red_head(&mut by_hand, HEAD4);
+    let mut reopened = after_two_rounds();
+    show(&mut reopened, HEAD3, |shown| shown.state = PrState::Closed);
     let at = reopened.current(1);
     reopened.start(at);
-    reopened.input(finish_with_branch(at, HEAD5));
-    reopened.input(pr_opened(7, HEAD5));
-    show_red(&mut reopened, HEAD5);
+    reopened.input(finish_with_branch(at, HEAD4));
+    reopened.input(pr_opened(7, HEAD4));
+    show_red(&mut reopened, HEAD4);
 
-    for (sim, sha) in [(restarted, HEAD4), (by_hand, HEAD5), (reopened, HEAD5)] {
-        assert_eq!(rounds(&sim), [(2, HEAD), (3, HEAD2), (4, HEAD3)]);
-        assert_eq!(
-            alerts(&sim),
-            [(AlertKind::PrRed, left(sha, 3, NO_MORE).as_str())]
-        );
+    for (mut sim, sha) in [(restarted, HEAD3), (by_hand, HEAD4), (reopened, HEAD4)] {
+        assert_eq!(rounds(&sim), [(2, HEAD), (3, HEAD2), (4, sha)]);
+        next_red_head(&mut sim, HEAD5);
+        assert_eq!(rounds(&sim).last(), Some(&(5, HEAD5)));
+        assert_eq!(sim.state.tasks[&TaskId(5)].kind, TaskKind::Investigator);
+        assert_eq!(alerts(&sim), []);
     }
 }
 
@@ -472,11 +456,10 @@ fn rounds_for_different_reasons_share_one_count() {
         FixReason::Checks,
     ];
     assert_eq!(reasons, expected);
-    assert_eq!(rounds(&sim).len(), 3);
-    assert_eq!(
-        alerts(&sim),
-        [(AlertKind::PrConflict, left(HEAD4, 3, NO_MORE).as_str())]
-    );
+    assert_eq!(rounds(&sim).len(), 4);
+    assert_eq!(sim.state.tasks[&TaskId(5)].kind, TaskKind::Investigator);
+    assert_eq!(reason(&sim, 5), &FixReason::Conflict);
+    assert_eq!(alerts(&sim), []);
 }
 
 // ---------- the word of a person ----------

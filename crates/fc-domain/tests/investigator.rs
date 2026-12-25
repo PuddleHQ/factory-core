@@ -231,6 +231,7 @@ fn deaths_of_the_infrastructure_count_no_longer_and_the_task_goes_on() {
                         "J-13/3, host-lost: what the record says of attempt 3".into(),
                     ]),
                     reason: decisions::words("the host went away"),
+                    handoff: None,
                 },
             }),
             released(run, ReleaseCause::Ended),

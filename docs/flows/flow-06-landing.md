@@ -1060,14 +1060,15 @@ point fails the start of the core and of the daemon.
 6. Random runs of one PR with its owner, fix rows, reviews, a person, a landing STOP and a host that
    goes silent: every arm is of the last attested head, with a passing verdict where the repo
    requires one, and never beside a run that can still push. No PR gets more than 3 rounds or two for
-   one head, no two of its fix rows are live, and a PR that nothing works on has an alert.
+   one head, no two of its fix rows are live, and a PR that nothing works on has an alert. An investigator starts the count
+   again, and the round of its plan can be a second one for a head.
 
 **15. Fix rounds** (§9, F6-J170 to F6-J177):
 
 1. A `block` on the head: one fix row with the goal, the footprint and the tags of the owner, P0, one
    job, and no alert. A repeated pass, 100 ticks, a restart and an older poll add no second one.
 2. The round pushes a head that fails: the next round starts, and the first row is `done` with
-   `finished_by` the second. The third round ends red: no fourth, and one `pr-red` that says 3 of 3.
+   `finished_by` the second. The third round ends red: an investigator, and no alert (18).
 3. The core is killed between the verdict and the round: exactly one row.
 4. No round for a PR whose owner runs, waits for its relaunch or has an `unstick` that waits, whose
    row is `blocked`, `paused` or ended, for a head that a person pushed, for a draft, and for a head
@@ -1109,7 +1110,7 @@ point fails the start of the core and of the daemon.
    failed checks. Another word: one more arm. A third removal: a round.
 2. The head is red or blocked after its removal: a round at once, for the check or the `block`.
 3. A new head, and a PR that was closed: the count starts again. A queue that takes every head out: 8 arms
-   and 3 rounds, and then `pr-queue-failed`.
+   and 3 rounds, and then an investigator.
 4. A person takes the head out: no arm and no round, also with a red check, with a conflict and after hours.
    Somebody queues the head again: the core arms it, its queue commit gets `review`, and it merges. Under a landing
    STOP, with a check that still runs, or when the pre-check refuses the head, the core leaves such an entry alone.
@@ -1131,6 +1132,23 @@ point fails the start of the core and of the daemon.
 3. GitHub shows a conflict while the queue holds the head by the core's arm, and `unstick` starts a run: the
    head goes out of the queue in that pass, and is not armed while the run lives.
 4. A required check of an armed head runs again, and a landing STOP starts and ends: no arm before the check passes.
+
+**18. The investigator of a red pull request** (§9, F6-J190 to F6-J192):
+
+1. The PR is stuck after its third round, by a `block`, a check, a conflict or the merge queue: one investigator in that
+   pass, no alert, and none for the deaths of a task. A restart and an older log get one as well, and no second one.
+2. A plan for a fixer: one round that names the judgment. A plan that it carried out: its head is attested and lands. Red
+   again after either: 3 rounds, a second investigator, the round of its plan, and then one alert that says `needs a redesign`.
+3. `needs-redesign`: one alert with the question, and no other row, also after a run of the owner.
+4. `self` on an unmoved head, a head that the daemon did not read, a plan with no step, and a result of the other mode: refused.
+5. A person pushes while it runs: its result names that head with a plan or with `needs-redesign`, and nothing is armed or
+   repaired; it carried its plan out below that push, and is refused; it took the push into its own head, and that lands.
+6. It waits or runs while the PR turns green, merges, merges into another branch or is closed, a person pushes, starts the
+   owner or drops the row, or its host is lost. At its own cap it gets no investigator, and two alerts stand.
+7. A hard STOP holds its launch, and one on the repairs its row. A config with no `tiers.complex` raises `unfittable`.
+8. Random runs of a PR whose checks fail nearly always: at most 7 rounds and 2 investigators, and never silence.
+9. End to end, with the scripted runtime: three rounds, an investigator, a round with its plan, a review that passes, and the
+   merge, with no command of a person.
 
 ## 4. Lander pre-check
 
@@ -1484,8 +1502,8 @@ that has a landing record but no running task.
     out of the queue. So one whose repo starts to require `review` just then waits for a person. A waiting
     `core task unstick` also holds the arm, because its run pushes another head.
   - **How often.** A head goes back once for each of GitHub's words, and at most twice (`QUEUE_REARMS_MAX`).
-    So one head has at most 3 arms that count, and one round. A pull request has at most 3 rounds and so 4 heads:
-    12 counted runs of the queue at most, and 8 when the word is always the same. An arm after a disarm of the
+    So one head has at most 3 arms that count. A pull request has at most 7 rounds and 2 investigators (§9), and so 10 heads:
+    30 counted runs of the queue at most, and 20 when the word is always the same. An arm after a disarm of the
     core, and an entry that a person makes, come on top. An arm costs 3 requests to GitHub
     and one run of the checks on the commit of the queue. A new head starts the count again, and so does a pull
     request that was closed. A restart does not.
@@ -2015,7 +2033,7 @@ word on the head. The row is P0 and has the goal, the footprint and the tags of 
 of the checks that fail on that head when it starts.
 
 - **How often.** A head gets one round. A pull request gets at most 3 (`FIX_ROUNDS_MAX`, one constant
-  in the core), over all its heads and all reasons. The core counts the rows that it made and that had a
+  in the core), over all its heads and all reasons, before an investigator looks into it (below). The core counts the rows that it made and that had a
   run which started (F6-J175), so a restart, an `unstick` or a PR that somebody opens again does not start the count
   again. A new PR of the same task does.
 - **Only when nobody has the PR in hand.** Its row is `running`. The owner has no live attempt and no
@@ -2046,6 +2064,25 @@ of the checks that fail on that head when it starts.
   its row, which waits for the end of the STOP and then reads its PR again (below). So a long STOP uses up no
   round and no head, and nothing starts for a fault that is gone. The PR has no alert meanwhile, and
   `core queue` names the STOP.
+
+**After the third round** [MWE] (**judgment**, F6-J190 to F6-J192, by [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder)).
+When the PR is stuck again, for any of the four reasons, the core starts an investigator in the same pass, and no alert comes.
+It is a `fix_of` row of the kind `investigator`, P0, with the goal, the footprint and the tags of the owner. All that this
+section says of a round holds for its row too: when it starts, what holds it, the STOPs, its turn, its end, and that its
+run keeps the head from an arm. It can look into a head that had its round. How it ends:
+
+| the result ([flow 5 §5.3](flow-05-jobs-and-runtimes.md#53-investigator-payload-mwe)) | what the core does |
+|---|---|
+| `plan`, hand-off `fixer` | the next round carries the plan out. `fix_of` names the judgment as `plan`, and the head can be one that had its round. A round that ended before its first run leaves the plan to the next one. The later rounds of the cycle read the plan as what did not work |
+| `plan`, hand-off `self` | the head that it pushed is attested, checked and reviewed. If it is stuck, a round follows |
+| `needs-redesign` | nothing starts for this PR any more, and the alert has the question |
+| any but `self`, and the branch has another head than the row began with | that head is not attested (F5-J156). P1 refuses it: it is neither armed nor repaired, and the alert names the judgment |
+| it had a run and ended with no verdict, because the owner ran in between | rounds follow, as after a plan |
+| it reached its relaunch cap, or a person dropped it | nothing starts by itself, and the alert says so |
+
+The count then starts again: up to 3 more rounds, and a second investigator (`PR_INVESTIGATORS_MAX` is 2). After that one only the
+round of its plan follows. So a PR has at most 7 rounds and 2 investigators. A PR that had its 3 rounds before the core knew this rule
+gets its investigator once GitHub answered for the first time after the start of the core, and its alert ends then.
 
 **When a fix row waits, and when nobody needs it any more** [MWE] (**judgment**, F6-J174 to F6-J176). A
 row that is `queued` reads its PR again before each launch, the first one and each relaunch:
@@ -2081,7 +2118,9 @@ starts, the alert says how many there were, why there is no other one, and the
 way out:
 
 ```text
-ccc after 3 of 3 fix rounds: no other one starts by itself. `core task unstick T-1 --reason <text>` starts a run of T-1
+ccc after 1 of 3 fix rounds: T-2 was dropped, so no other one starts. `core task unstick T-1 --reason <text>` starts a run of T-1
+ccc after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-4, and no other repair starts by itself. The question to decide, in the words of the run: "Which format stays?". `core judgment show V-4` prints why. `core task unstick T-1 --reason <text>` starts a run of T-1
+ccc after 7 fix rounds and 2 of 2 investigators: it needs a redesign, because what 2 investigators found did not repair it, and no other repair starts by itself. `core judgment show V-9` prints what the last investigator found. `core task unstick T-1 --reason <text>` starts a run of T-1
 ```
 
 `core status` says what a fix row at rest waits for: `waits for the merge of repo#7`, `waits for the
@@ -3122,6 +3161,19 @@ it.
   PRs only when the last run ended well and nothing was left on the branch. Without that check, a row whose earlier PR merged
   was `done` at its relaunch cap, with a head that was on no PR. A request that the core still tries holds the row,
   because its call can be under way. So does one that `core effect retry` or a restart has tried again.
+- **F6-J190** (2026-12-25; hard to reverse: it is stored; extends J79): `fix_of.plan` names the judgment whose plan a round
+  carries out. So the round gets the plan although the head had its round, and a round that ended before its first run
+  leaves the plan open. Rejected: the plan in the brief of the owner, as flow 1 says, because the brief of a task is
+  written by its own runs, and the judgment holds the plan already. Rejected: to find the plan by the order of the rows alone,
+  because the store would not say which round carried it out.
+- **F6-J191** (2026-12-25, reads J11): an investigator counts once a run of it started, with or without a verdict, and
+  the count of rounds starts again after it. One that ended before that does not count, as a round (F6-J175). Rejected: to
+  count only one with a verdict, because runs that end without one could follow each other with no limit.
+- **F6-J192** (2026-12-25, reads G14): the second cycle ends with its investigator, or with the one round that this one hands
+  its plan to. "2 cycles with no merge" can also mean 3 more rounds after the second investigator. Those would be plain rounds
+  after a plan that failed, and the two before them had failed too. The alert keeps the kind of the state (`pr-red`, `pr-conflict` or
+  `pr-queue-failed`), and its text says that the work needs a redesign. Rejected: `pr-red` for all, because an alert
+  of that kind ends when the head is not `red`, and a conflict would have none.
 - **F6-J188** (2026-12-25, narrows F6-J7): after `lander.disarmed` the state is computed from the last observation, as after
   every other input. Before, an `armed` head became `green` without a look at its checks. When a required check ran again,
   the core armed the head at the end of a landing STOP, and `core status` called it `green`. GitHub waits for the check, so nothing merged too

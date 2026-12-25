@@ -568,6 +568,7 @@ fn an_earlier_verdict_on_the_job_is_a_file() {
                 verdict: InvestigationVerdict::Infrastructure,
                 evidence: Bounded::new(vec!["J-5/1, network: FACT".to_owned()]).expect("short"),
                 reason: Bounded::new("the net\nwas down".to_owned()).expect("short"),
+                handoff: None,
             },
         }));
     };

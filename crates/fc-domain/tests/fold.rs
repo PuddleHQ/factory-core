@@ -719,6 +719,7 @@ fn a_new_row_keeps_what_it_repairs_and_its_rulings_and_ran_with_none() {
         head_sha: HEAD.into(),
         reason: FixReason::Conflict,
         checks: Vec::new(),
+        plan: None,
     };
     let rulings = vec![RulingRef {
         decision_id: "D-1".into(),

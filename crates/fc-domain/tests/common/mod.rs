@@ -11,6 +11,7 @@
 pub mod deaths;
 pub mod decisions;
 pub mod drafts;
+pub mod red;
 
 use fc_domain::binding::*;
 use fc_domain::model::*;
@@ -986,6 +987,7 @@ pub fn fix_row(n: u64) -> TaskCreated {
             head_sha: HEAD.into(),
             reason: FixReason::Conflict,
             checks: Vec::new(),
+            plan: None,
         }),
         ..task(n, Priority::P0)
     }

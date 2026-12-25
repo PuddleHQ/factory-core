@@ -658,6 +658,11 @@ pub enum Judged {
     Investigation {
         subject: Investigated,
         verdict: InvestigationVerdict,
+        /// Who carries the plan out. Only a `plan` has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff: Option<Handoff>,
+        /// Of deaths: what shows the class of each one. Of a `plan`: its steps. Of
+        /// `needs-redesign`: the question that somebody has to decide.
         evidence: WordList,
         reason: Words,
     },
@@ -696,6 +701,17 @@ pub enum InvestigationVerdict {
     NeedsRedesign,
     Task,
     Infrastructure,
+}
+
+/// Who carries out the plan for a red pull request (flow 5 §5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Handoff {
+    /// The next fix round.
+    Fixer,
+    /// The investigator did, and pushed it.
+    #[serde(rename = "self")]
+    Itself,
 }
 
 /// What the rules read of a [`Judged::Review`].

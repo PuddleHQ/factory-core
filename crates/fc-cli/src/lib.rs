@@ -825,6 +825,16 @@ fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
         &judgment.irreversible_options,
     ));
     lines.extend(list("looked at", &judgment.evidence));
+    let steps = judgment.plan.iter().zip(1..);
+    lines.extend(steps.map(|(step, n)| format!("step {n} of the plan: {step}")));
+    lines.extend(match judgment.handoff.as_str() {
+        "" => None,
+        "self" => Some("carried out by: the investigator itself".to_owned()),
+        _ => Some("carried out by: the next fix round".to_owned()),
+    });
+    if !judgment.redesign_question.is_empty() {
+        lines.push(format!("to decide: {}", judgment.redesign_question));
+    }
     for f in &judgment.findings {
         let weight = if f.blocking { "blocking" } else { "note" };
         let line = f.line.map_or_else(String::new, |line| format!(":{line}"));

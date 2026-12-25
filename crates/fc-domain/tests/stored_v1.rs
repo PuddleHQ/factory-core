@@ -510,6 +510,7 @@ fn fix_of(reason: FixReason, checks: Vec<FailedCheck>) -> FixOf {
         head_sha: HEAD.into(),
         reason,
         checks,
+        plan: None,
     }
 }
 

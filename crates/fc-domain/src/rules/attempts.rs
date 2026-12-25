@@ -190,6 +190,14 @@ pub(crate) fn results(state: &State) -> Batch {
                     task_id,
                     ..
                 } => research::result(state, state.tasks.get(task_id)?, job, attempt, received),
+                Owner::Task {
+                    kind: TaskKind::Investigator,
+                    task_id,
+                    ..
+                } => {
+                    let row = state.tasks.get(task_id)?;
+                    investigator::red_result(state, row, job, attempt, received)
+                }
                 Owner::Own { job: taskless, .. } => match &taskless.work {
                     TasklessWork::Review { subject } => {
                         match read_review(state, subject, payload) {

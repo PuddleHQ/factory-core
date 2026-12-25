@@ -376,10 +376,11 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 pr: record.pr.clone(),
             },
             detail: format!(
-                "{} refuses {}: {}{way_out}",
+                "{} refuses {}: {}{}{way_out}",
                 name(refusal.rule),
                 record.head_sha,
-                refusal.binding_fact
+                refusal.binding_fact,
+                rounds::found_for_a_person(state, &record.pr)
             ),
         })
     })

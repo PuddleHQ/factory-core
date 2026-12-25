@@ -615,9 +615,12 @@ fn a_pull_request_keeps_its_turn_through_its_rounds() {
     assert_eq!(held(&sim, 5), Some(behind(8)));
 
     show_red(&mut sim, 7, sha);
+    assert_eq!(held(&sim, 5), Some(behind(9)));
+    assert_eq!(alerts(&sim), []);
+    red::investigated(&mut sim, &red::redesign(), sha);
 
-    let detail = left(sha, 3, "no other one starts by itself");
-    assert_eq!(alerts(&sim), [(AlertKind::PrRed, 7, detail.as_str())]);
+    let kinds: Vec<_> = alerts(&sim).iter().map(|told| (told.0, told.1)).collect();
+    assert_eq!(kinds, [(AlertKind::PrRed, 7)]);
     assert!(is_live(&sim, 5));
     assert_eq!(held(&sim, 6), Some(behind(5)));
 }
@@ -1181,7 +1184,7 @@ fn a_stop_on_the_repairs_starts_no_round_and_the_alert_says_so_until_its_end() {
     show_red(&mut sim, 7, HEAD);
 
     let why = format!(
-        "{HEAD} after 0 of 3 fix rounds: the next one starts after the end of the `repairs` STOP. \
+        "{HEAD} after 0 of 3 fix rounds: the next fix round starts after the end of the `repairs` STOP. \
          `core task unstick T-1 --reason <text>` starts a run of T-1"
     );
     assert_eq!(none, (1, vec![(AlertKind::PrRed, why)]));
