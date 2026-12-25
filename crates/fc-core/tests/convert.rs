@@ -3039,6 +3039,37 @@ fn a_long_option_takes_no_other_one_out_of_the_file() {
     );
 }
 
+/// Options that just fit are whole. One byte more, and the long one is cut. An
+/// option that has just its share is whole beside a longer one.
+#[test]
+fn an_option_is_cut_only_when_there_is_no_room_for_it() {
+    // The options of D-1 and D-2, whose summaries have so many bytes.
+    let options = |first: usize, second: usize| {
+        let beyond = beyond_the_text(|state| {
+            with_a_default(state, 1, "which store?", &"x".repeat(first));
+            with_a_default(state, 2, "which colour?", &"y".repeat(second));
+        });
+        let from = beyond.find("### D-1\n").unwrap();
+        beyond[from..].to_owned()
+    };
+    let max = 30 * 1024;
+    let words = options(1, 1).len() - 2;
+    let of_the_second =
+        options(1, 1).split_once("### D-2\n").unwrap().1.len() + "### D-2\n".len() - 1;
+
+    let fits = options(max - 1 - words - 1, 1);
+    let too_long = options(max - words - 1, 1);
+    let share = max / 2 - 1;
+    let beside_a_longer_one = options(100_000, share - of_the_second);
+
+    assert_eq!(fits.len(), max - 1);
+    assert_eq!(fits.matches(" bytes cut]").count(), 0);
+    assert_eq!(too_long.matches(" bytes cut]").count(), 1);
+    assert_eq!(beside_a_longer_one.matches(" bytes cut]").count(), 1);
+    let second = "y".repeat(share - of_the_second);
+    assert!(beside_a_longer_one.contains(&second));
+}
+
 fn raise(state: &mut State, n: u32, text: &str) {
     raise_of(state, n, TaskId(1), text);
 }
