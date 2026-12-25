@@ -93,6 +93,21 @@ impl State {
         true
     }
 
+    /// The task that an edge to `task_id` ends at: `task_id` itself, or the last of
+    /// its successors. When they go round, it is one of the circle, and
+    /// [`State::edge_state`] says `Lost` for each of those.
+    pub(crate) fn last_successor(&self, task_id: TaskId) -> TaskId {
+        let mut seen = BTreeSet::new();
+        let mut last = task_id;
+        while seen.insert(last) {
+            let Some((to, _)) = self.tasks.get(&last).and_then(successor) else {
+                break;
+            };
+            last = to;
+        }
+        last
+    }
+
     /// Whether `to` is `from`, or one of its successors.
     pub(crate) fn is_followed_by(&self, from: TaskId, to: TaskId) -> bool {
         let mut seen = BTreeSet::new();

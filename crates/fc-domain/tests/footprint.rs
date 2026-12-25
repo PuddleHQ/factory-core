@@ -81,6 +81,22 @@ fn a_path_that_git_writes_in_another_way_is_refused_with_the_right_one() {
     }
 }
 
+/// Its text is quoted, so that what follows a line break is no line of its own.
+#[test]
+fn a_path_with_a_line_break_is_refused_and_quoted() {
+    for (file, quoted) in [
+        ("a.rs\nb", "a.rs\\nb"),
+        ("a\tb", "a\\tb"),
+        ("a\u{2029}b", "a\\u{2029}b"),
+        ("\u{202e}sr.a", "\\u{202e}sr.a"),
+    ] {
+        let why = format!(
+            "the footprint file \"{quoted}\" has a line break or another control character"
+        );
+        assert_eq!(of(&["src/b.rs", file]).check(), Err(why));
+    }
+}
+
 #[test]
 fn a_path_as_git_writes_it_is_taken_and_kept() {
     let good = of(&[

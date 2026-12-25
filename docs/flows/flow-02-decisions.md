@@ -144,7 +144,8 @@ Upstream filings are not decisions; they have their own tab [v1].
 
 ### 1.3 Undo plan
 
-A reversible entry is refused without one (confirmed, J15). It covers the
+An entry is refused without one (confirmed, J15), unless the option that it
+recommends has an `irreversible_class` (**judgment**, F2-J71). It covers the
 recommended option: `{files[], config[], knobs[], prs[], rows[]}`, where `rows[]`
 are the tasks that would undo it. An entry about an ingest item has them too,
 although its options have no rows. PRs that do not exist yet cannot be listed at
@@ -399,8 +400,9 @@ One `decision-drafter` job per draft writes the entry and the detail doc
 ```
 
 The core refuses an entry with fewer than two options, an unknown `recommended`
-id, an option without effort, grade or reason, or a reversible entry without an
-undo plan. For the sources `redesign` and `goal-redesign` it also refuses an option
+id, an option without effort, grade or reason, or an entry without an undo plan
+whose recommended option has no `irreversible_class` (F2-J71). For the sources
+`redesign` and `goal-redesign` it also refuses an option
 with no rows. The original task closes `finished_by` one of them, and a goal
 without new tasks would raise the same decision again. A driver who wants to
 abandon the work drops the row or withdraws the goal. A decision that is the user's stays
@@ -420,7 +422,8 @@ goal that would hold the rows does not exist yet. The ruling is carried as
 reads the item again with the answer.
 
 **A new draft keeps option ids.** An option that is still the same keeps its id.
-The option in force must stay in the list, and so must each option that any draft graded
+The option of the ruling must stay in the list, also while the ruling is suspended
+(**judgment**, F2-J78), and so must each option that any draft graded
 `fundamental` (**judgment**, F2-J19). Otherwise a new draft could offer such an option
 again under a new id and a lower grade. The core compares ids to see
 whether the recommendation changed.
@@ -455,13 +458,37 @@ pass that raises it or orders the draft. Nothing raises a decision yet, so no su
 
   A file has at most 512 KiB, and the core cuts what is longer. A list leaves out whole
   entries at its end, and says how many.
-- **Its result.** The core checks the envelope and ends the job. It does not read the draft yet: nothing is
-  posted, and the decision stays `raised` (**judgment**, F2-J41). The refusals above are not built.
+- **Its result** is checked and posted in one pass. A good entry gives `decision.posted` and the
+  `decision-draft` record of [§1.4](#14-judgment-record), and ends the job. The verdict of the record is the
+  grade of the recommended option, or `irreversible` when that option has a class (**judgment**, F2-J74). A good
+  `duplicate_of` closes the decision in favour of the other one, and makes no record (F2-J76).
+- **A bad result** is refused, and one refusal names all that is wrong (**judgment**, F2-J70). The next run of
+  the job reads it. A list that is too long is told as one fault, and what is wrong inside it only comes with the
+  next refusal. Besides the refusals above, the core checks this:
+
+| what | rule | judgment |
+|---|---|---|
+| fields | each is there, and only a list, `area` and `detail_md` can be empty. `kind` can be left out | F2-J72 |
+| size | the entry as JSON has at most DECISION_ENTRY_MAX bytes, and each `why` at most DECISION_TEXT_MAX | F2-J28, F2-J72 |
+| `id` of an option, `key` of a row | one word of at most 40 letters, digits, `.`, `_` and `-`. No two in a list are equal, and a `key` is no task id | F2-J72 |
+| `effort_days` | 0 to 365 | F2-J72 |
+| `priority` | not P0 | F2-J72 |
+| `rows` | at most 20 for each option, and for the undo plan | F2-J72 |
+| `kind` | `worker` | F2-J72 |
+| `name` | one line of at most 200 characters, with one that a person can see | F2-J72 |
+| `area`, `goal`, each tag | one line, and a tag begins and ends with a character that a person can see | F2-J72 |
+| `files` | paths as git writes them, each on one line, as for `core task add` | F2-J72 |
+| `deps` | at most 10. Each is a `key` of the same list or a task. No circle, no task whose work is lost, and in a redesign no task that waits for the one it replaces. For a task that handed its work on, the last one of the chain counts | F2-J72, F2-J77 |
+
+- **A draft that nobody waits for** (**judgment**, F2-J75). When the decision is closed or has this draft
+  already, the job ends and nothing changes. An older draft than the newest one ordered is posted when it is
+  good, and refused without another run when it is not.
 - **At the cap** the alert `decision-draft-failed` comes in place of `subject-job-failed`. It names
   `core decision redraft`, which is not built, and says so (F2-J42). A drafter whose draft nobody waits
   for any more fails without an alert.
 
-Not built: the brief of the trigger row, the steers, and the cancel of an older drafter by a redraft.
+Not built: the brief of the trigger row, the steers, the cancel of an older drafter by a redraft, and the
+checks for the kind `research`, for a `goal-redesign` and for an ingest item. Each check comes with what it is about.
 
 ## 5. The default gate
 
@@ -589,12 +616,16 @@ but `covers[]`. Nothing raises a decision yet, so no log has a carried row. How 
 - **A ruling that is suspended** holds its rows that have not started, through their `needs`. A
   `running` one goes on. An answer that keeps the option makes no new row (F2-J31).
 - **A bad dep or kind stops nothing** (**judgment**, F2-J61). The check of the entry
-  ([§4](#4-drafting)) is to refuse such a row. If one gets through, the core leaves out a dep that
+  ([§4](#4-drafting)) refuses such a row. If one is in the log all the same, the core leaves out a dep that
   names no task and no `key`, and a dep that leads back to its own row, so that no circle stays. A
   `key` goes before a task id. A row of kind `fixer` becomes a `worker`.
-- **Too many deps do stop a ruling.** Each dep can make decisions in the pass, and a pass that
-  makes more than 10,000 is refused whole, each time. That check has to cap rows and deps. It is
-  not built.
+- **Too many deps would stop a ruling.** A dep moves once for each task of a chain that handed its work
+  on, and a pass that makes more than 10,000 decisions is refused whole. So the check of the entry
+  allows 20 rows with 10 deps each (F2-J72). Such an option settles on chains of 49 tasks. On longer ones an
+  answer that chooses it is refused each time, with an `input-refused` alert. The decision stays open for an
+  answer with another option, and the rest of the board goes on. This holds only for a ruling that is an input. A
+  default is made by a rule and has no input of its own, so its pass would fail with whatever input began it.
+  That case belongs to the unit that builds the default gate (D5).
 - **The prompt quotes the question, the option and the note** (**judgment**, F2-J62), under the
   heading "Decisions" before the brief. It holds each ruling in `ran_with[]` that no other option
   replaced, and says whether it was applied by default or chosen by the user or the driver. When a
@@ -1132,8 +1163,8 @@ its first event (J85). A second answer to an `answered` decision is refused.
 2. **Defaulting a `moderate` decision without an `agree` for its current draft** is
    refused (confirmed). A second judging pass on one draft has no code path
    (F2-J6).
-3. **A reversible entry without an undo plan, or an option without effort and
-   reversibility**, is refused (confirmed, J15, §1.8).
+3. **An entry without an undo plan whose recommended option has no class, or an option
+   without effort and reversibility**, is refused (confirmed, J15, §1.8; the class F2-J71).
 4. **An answer by the driver to a `fundamental` or irreversible decision, or one that
    picks an option that any draft graded `fundamental`**, is refused, whether the drafter,
    the judge or the driver found it so (the rule confirmed 2026-12-22, for `fundamental` as
@@ -1153,8 +1184,8 @@ its first event (J85). A second answer to an `answered` decision is refused.
 10. **Withdrawing a decision that an unfinished row needs, or that has a ruling**, is
     refused (F2-J10). **A withdrawal by the driver of a decision that is the user's or
     unrated** is refused too (F2-J19).
-11. **`duplicate_of` for a redesign decision, or naming a closed decision without a
-    ruling**, is refused. A redesign must create its own follow-ups (F2-J10). It is also
+11. **`duplicate_of` for a redesign decision, or naming the decision itself, an unknown one or
+    a closed one without a ruling**, is refused. A redesign must create its own follow-ups (F2-J10). It is also
     refused in any draft but the first, and from a user's decision to one that was answered
     with the driver's token (F2-J19).
 12. **Lowering the grade `fundamental` of an option, by a new draft too, or clearing the
@@ -1352,7 +1383,7 @@ The next seven are of 2026-12-24, for the shapes of decisions, and came after th
   record. Rejected: a new job when the last one failed, because the cap would then end nothing.
   Rejected: the stored priority alone. A row that needs the decision later would wait behind P2 work
   for its drafter.
-- **F2-J41** (2026-12-24): until the core can read a draft, a result with a good envelope ends the job and changes
+- **F2-J41** (2026-12-24, ended by F2-J70): until the core can read a draft, a result with a good envelope ends the job and changes
   no decision (§4). Rejected: to refuse each result, because that pays for three runs and raises an
   alert about a drafter that did its work. Rejected: to read the draft here without its checks,
   because an entry that no rule has checked could then be stored.
@@ -1384,7 +1415,8 @@ after the signoff.
 - **F2-J51**: each command in a refusal works on the state as it is, with the token that the
   refusal names. A test runs each `core decision` and `core task drop` that a refusal names. The id
   of an option comes from a run, and the user pastes the command with the user's own token. So an id
-  that a shell could read as more than one word is written as `<option>`. Rejected: to quote the id
+  that a shell could read as more than one word is written as `<option>`. The check of a draft
+  refuses such an id by the same test (F2-J72). Rejected: to quote the id
   for the shell, because shells differ. Rejected: to send the driver to
   `core decision mark-fundamental` for an option that is graded `fundamental`, because the user can
   answer without the mark. The texts are not recorded, so they can change.
@@ -1416,9 +1448,9 @@ The next five are of 2026-12-24, for the rule that carries a ruling out, and cam
   ruling, because the rows that wait for the decision would then wait for ever, and nobody can
   change a posted draft. Rejected: to keep a dep on an id that no task has, because the core could
   give that id to other work later. Rejected: to leave a circle in, because no row of it would ever
-  start. Row by row, a dep that leads back to its own row is left out, and every other dep stays. This
-  does not cover an entry whose rows and deps make too many decisions for one pass. Its ruling is
-  refused each time, until the check of the entry caps them.
+  start. Row by row, a dep that leads back to its own row is left out, and every other dep stays.
+  The check of a draft refuses all of these (F2-J72, F2-J77). It also caps the rows and the deps, because too many
+  of them would make too many decisions for one pass.
 - **F2-J62**: the prompt itself quotes the question as the draft puts it, the title and the summary
   of the option, and the note, each line marked as a quote. All decisions together get 256 KiB, and one
   always fits. Their ids stand before the texts, so a cut hides none. Rejected: a file beside the
@@ -1435,6 +1467,53 @@ The next five are of 2026-12-24, for the rule that carries a ruling out, and cam
 - **F2-J64**: until goals are built no goal is `open`, so a carried row is in the maintenance lane
   whatever its entry names. The rows of a redesign take the original's goal as it is. Rejected: to
   keep the id that the entry names, because no rule could tell that it is no goal.
+
+The next nine are of 2026-12-24, for the check of a draft, and came after the signoff.
+
+- **F2-J70**: one refusal of a draft names every fault in it, up to 20, and counts the others (§4). A
+  job gets three runs in all. An entry over the size limit is told only that, because nothing else in it is read. More than 20 rows or 10 deps are one fault too, and the faults
+  inside that list stay hidden until it is short enough, because an entry can hold thousands. The refusal says so.
+  What is wrong stands before the names that a run gave, since one fault is cut at 400 characters.
+  Rejected: the first fault only, because an entry with four faults would then fail its job. Rejected: the
+  texts of the JSON reader. They list the values that a field can have, which changes with the code, and a
+  refusal in the log must stay as it is.
+- **F2-J71** (corrects "a reversible entry" in §1.3, §4 and §11): the undo plan can be left out only when the
+  recommended option has a class. Rejected: when any option has one. The recommended option can then be
+  undone, and nobody would have said how.
+- **F2-J72**: the forms and limits in the table of §4. An `id` is typed in a command and stands in
+  tables, so it is one word. The limits of 20 rows and of 10 deps hold the pass that carries an option out: each
+  dep can move along a chain of tasks that handed their work on, and a pass that makes more than 10,000
+  decisions is refused. The largest option settles on chains of 49 tasks (§6). `why` becomes the reason of a record, which has a limit
+  of its own. The name of a row becomes the title of a pull request. A line has no control character, no other line ender
+  such as U+2028, and nothing that changes the direction of text, because the core writes these texts in lines of
+  its own. A path has none of these either, and a refusal quotes it, because the next run reads the refusal. Characters that
+  nobody sees are allowed beside others, since emoji are built with them. Rejected: to mend a path or a name in
+  silence, because the draft would then say something that its run did not. Rejected: a limit on options, and to count the words that
+  the page asks for. Neither does harm.
+- **F2-J73**: what the core takes as the draft says it. P1 while no task waits, because one can start to wait
+  while the run writes. Any goal id, because goals are not built. A tag that no host has, because the alert for a task that fits
+  nowhere tells it. An option that was `fundamental` with a lower grade, because the earlier grade stays (F2-J19).
+  Rejected: to refuse them. Each would cost a run and prevent nothing.
+- **F2-J74**: the `decision-draft` record holds what this draft says of the option that it recommends, and the
+  `why` of that option. Rejected: `irreversible` when another option has a class. That sets the field of the decision
+  already, and the record is there to compare the drafter with the judge. Rejected: the grade of an earlier
+  draft, because this run did not give it.
+- **F2-J75**: a draft that nobody waits for is never written again (§4). A good older one is posted, because
+  its classes and grades count (F2-J29). It need not have the options to keep once a later draft is in, because nobody can
+  answer it. Rejected: to refuse and write it again, because that pays for runs whose draft nobody reads.
+- **F2-J76**: `duplicate_of` works only while no second draft was ordered, also for a late result of the first
+  drafter. Whoever ordered the second one wants an entry. No ring can form: once D-1 closed as a duplicate of D-2,
+  it has no ruling, so D-2 cannot name it. Rejected: a record for a duplicate, because it grades no option.
+- **F2-J77**: a dep on a task that ended without its work, when no other task does that work, is refused, and
+  so is one that waits for the task that a redesign replaces. That task closes when the option is carried out, so
+  the row and the task would wait for each other or for nothing. Both look at the last task of a chain that handed
+  its work on, because the dep of the new row moves there. A dep on an open task that itself waits for lost work
+  is taken: that task has its `dep-dropped` alert, and goes on once a person has dealt with it. The board can also change
+  between the draft and the ruling. The row then gets that alert. Rejected: to drop the dep, because only a run or a
+  person knows whether the row needs that work.
+- **F2-J78** (extends F2-J19): a new draft keeps the option of a suspended ruling. The ruling cannot be replaced yet, so
+  the user can only answer with that option, and in the newest draft. Without it nobody could answer. Rejected: only the
+  option in force.
 
 ## 14. Open questions
 

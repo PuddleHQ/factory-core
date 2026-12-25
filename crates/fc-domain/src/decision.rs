@@ -141,6 +141,28 @@ pub struct DecisionOption {
     pub rows: Vec<OptionRow>,
 }
 
+impl DecisionOption {
+    #[must_use]
+    pub fn rating(&self) -> Rating {
+        match (self.irreversible_class, self.reversibility) {
+            (Some(_), _) => Rating::Irreversible,
+            (None, Grade::Easy) => Rating::Easy,
+            (None, Grade::Moderate) => Rating::Moderate,
+            (None, Grade::Fundamental) => Rating::Fundamental,
+        }
+    }
+}
+
+/// Whether a person can read, type and paste the id of an option or the key of a
+/// row into a shell as one word (F2-J72).
+pub(crate) fn is_word(text: &str) -> bool {
+    text.len() <= knobs::OPTION_ID_MAX
+        && text.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 /// A task that carries an option out, or that undoes one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionRow {
@@ -333,6 +355,17 @@ pub enum RatingJob {
     Judge { draft_no: u32 },
 }
 
+/// Why a decision cannot close as a duplicate of another one (§11, refusal 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoDuplicate {
+    Itself,
+    /// The other one is closed with no option, so it settles nothing. No ring can
+    /// form: the first of two duplicates of each other is closed so.
+    NoAnswer,
+    /// The user's decision would close on the word of the driver (F2-J19).
+    AnsweredByTheDriver,
+}
+
 impl Decision {
     /// F2-J1: the one test for a need.
     #[must_use]
@@ -368,17 +401,39 @@ impl Decision {
         (!self.is_closed() && !self.drafts.contains_key(&newest)).then_some(newest)
     }
 
-    /// The options that every later draft has to offer, under the same id: the
-    /// one in force, and each that a draft graded `fundamental` (§4, F2-J19).
+    /// The options that every later draft has to offer, under the same id: that of
+    /// the ruling, and each that a draft graded `fundamental` (§4, F2-J19). A
+    /// ruling that is suspended counts too. Until another option can replace it, the
+    /// user can only answer with that one, in the newest draft (F2-J78).
     #[must_use]
     pub fn options_to_keep(&self) -> BTreeSet<&OptionId> {
         let options = self.drafts.values().flat_map(|draft| &draft.entry.options);
         let fundamental = options.filter(|option| option.reversibility == Grade::Fundamental);
-        let in_force = self.in_force().map(|ruling| &ruling.option_id);
-        fundamental
-            .map(|option| &option.id)
-            .chain(in_force)
-            .collect()
+        let ruled = self.ruling.as_ref().map(|ruling| &ruling.option_id);
+        fundamental.map(|option| &option.id).chain(ruled).collect()
+    }
+
+    /// Whether it can still close as a duplicate. Only the first draft can say so:
+    /// whoever orders a second one wants an entry. A redesign needs tasks of its own
+    /// (refusal 11).
+    #[must_use]
+    pub fn can_be_a_duplicate(&self) -> bool {
+        self.drafts_ordered == 1 && self.asked.source != DecisionSource::Redesign
+    }
+
+    /// Whether `other` can settle this decision in its place (refusal 11).
+    pub fn check_duplicate_of(&self, other: &Self) -> Result<(), NoDuplicate> {
+        if other.asked.decision_id == self.asked.decision_id {
+            return Err(NoDuplicate::Itself);
+        }
+        let ruling = other.ruling.as_ref();
+        match ruling.map(|ruling| &ruling.source) {
+            None if other.is_closed() => Err(NoDuplicate::NoAnswer),
+            Some(RulingSource::Answer {
+                by: Person::Driver, ..
+            }) if self.whose() == Whose::User => Err(NoDuplicate::AnsweredByTheDriver),
+            None | Some(RulingSource::Answer { .. } | RulingSource::Default { .. }) => Ok(()),
+        }
     }
 
     /// The decision that replaced this one, if it closed as a duplicate.

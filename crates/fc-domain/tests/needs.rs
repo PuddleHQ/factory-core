@@ -302,17 +302,8 @@ fn alerts(sim: &Sim) -> Vec<(AlertKind, String)> {
 /// The decision `id` with the draft that its drafter wrote. No job of it is left.
 fn raised_and_drafted(sim: &mut Sim, id: &str) {
     sim.input(raised(id));
-    let drafter = sim
-        .state
-        .jobs
-        .keys()
-        .next_back()
-        .map_or(0, |job_id| job_id.0);
-    sim.start(at(drafter, 1));
-    let written = json!({"schema": "decision-drafter/1", "kind": "decision-drafter",
-        "payload": {}, "brief_final": brief_final()});
-    sim.input(result(at(drafter, 1), written, None));
-    sim.input(draft(id, "easy"));
+    let options = ["A", "B"].map(|option| full_option(option, "easy", &[]));
+    drafts::draft(sim, id, 1, &json!({"entry": entry_of(&options)}));
 }
 
 /// `idle` alone, since `T0`.

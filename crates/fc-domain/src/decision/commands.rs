@@ -5,6 +5,7 @@
 
 use super::{
     ClosedAs, Decision, DecisionState, Entry, Grade, NoOption, Person, RatingJob, Ruling, Whose,
+    is_word,
 };
 use crate::ids::{DecisionId, OptionId, TaskId};
 use crate::payload::{DecisionAnswered, DecisionWithdrawn};
@@ -312,16 +313,10 @@ fn run_or_ask(may: bool, command: &str) -> String {
     }
 }
 
-/// The id as a word of a command that a person can paste into a shell. A run
-/// wrote it, so one that a shell could read as more than a word gives `None`.
+/// The id as a word of a command that a person can paste into a shell. The check
+/// of a draft refuses an id that is no word, but the fold posts any draft.
 fn word(id: &OptionId) -> Option<&str> {
-    let is_word = id.0.len() <= 40
-        && id.0.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && id
-            .0
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    is_word.then_some(id.0.as_str())
+    Some(id.0.as_str()).filter(|id| is_word(id))
 }
 
 /// The id between quotes, without the rest of a long one. A refusal has its

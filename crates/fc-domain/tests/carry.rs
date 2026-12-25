@@ -455,7 +455,8 @@ fn on_any_list_only_deps_of_a_circle_are_left_out_and_no_circle_stays() {
 }
 
 /// F2-J61. Each dep on a dropped task makes decisions of its own, so rows times
-/// deps can go over the limit of a pass. The check of a draft has to cap them.
+/// deps can go over the limit of a pass. So the check of a draft caps them
+/// (F2-J72), and only the log can hold this one.
 #[test]
 fn a_list_with_too_many_deps_that_move_is_refused_whole() {
     let mut sim = Sim::ready();

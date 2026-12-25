@@ -5,16 +5,20 @@
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::indexing_slicing,
     clippy::panic,
     reason = "test support: a panic is how a test fails"
 )]
 
 mod common;
+#[expect(dead_code, reason = "each test binary uses part of this shared module")]
+#[path = "../../fc-domain/tests/common/decisions.rs"]
+mod decisions;
 
 use common::*;
 use fc_domain::model::{ReviewSubject, Taskless, TasklessWork, Tier, Work};
-use fc_domain::payload::JobCreated;
-use fc_domain::{JobId, knobs};
+use fc_domain::payload::{DecisionRaised, JobCreated};
+use fc_domain::{AttemptRef, JobId, knobs};
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_client::HostLinkClient;
 use pb::core_msg::Body as Cmd;
@@ -2597,4 +2601,128 @@ async fn whatever_a_daemon_sends_is_acked_and_the_core_lives() {
     let mut client = self::client(&h).await;
     link(&mut client, &token, request).await;
     assert!(!h.exited(), "{}", h.log());
+}
+
+fn at(job: u64, attempt: u32) -> AttemptRef {
+    AttemptRef {
+        job_id: JobId(job),
+        attempt,
+    }
+}
+
+/// The next `Assign`, past the acks and the other commands.
+async fn next_assign(session: &mut Session) -> pb::Assign {
+    loop {
+        let msg = session.next().await.unwrap().expect("the session is open");
+        if let Some(Cmd::Assign(assign)) = msg.body {
+            return assign;
+        }
+    }
+}
+
+/// Flow 2 §4, §6 and §8: a drafter writes the entry, the user answers it through
+/// the CLI, and a worker is told of the option. Nothing raises a decision yet, so
+/// the log gets that one event by hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
+    let (mut h, token) = enrolled_with(COMPLEX, &[]).await;
+    h.stop().await;
+    // The script of the fake runtime replaces the prompt.
+    let path = h.dir.path().join("core.toml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        config.replace("\"fake\"\nmodel", "\"claude-cli\"\nmodel"),
+    )
+    .unwrap();
+    let asked = fc_domain::EventBody::DecisionRaised(DecisionRaised {
+        subject: None,
+        raised_by: None,
+        ..decisions::question("D-1")
+    });
+    h.db.append(&[asked]).await;
+    h.start(None).await;
+    let mut request = register_request();
+    request.runtimes[0].runtime = "claude-cli".into();
+    let (_, mut session) = link(&mut client(&h).await, &token, request).await;
+
+    let drafter = next_assign(&mut session).await;
+    assert!(
+        drafter
+            .rendered_prompt
+            .starts_with("# Write draft 1 of decision D-1\n"),
+        "{}",
+        drafter.rendered_prompt
+    );
+    let rows = [
+        decisions::row_of("r1", &[]),
+        decisions::row_of("r2", &["r1"]),
+    ];
+    let entry = decisions::entry_of(&[
+        decisions::full_option("A", "fundamental", &rows),
+        decisions::full_option("B", "easy", &[]),
+    ]);
+    let answer = decisions::drafter_answer(&serde_json::json!({"entry": entry}));
+    let (job_id, attempt) = (drafter.job_id, drafter.attempt);
+    let accept = pb::Accept {
+        job_id: job_id.clone(),
+        attempt,
+    };
+    let started = pb::Started {
+        job_id: job_id.clone(),
+        attempt,
+        pgid: 4242,
+        pid: 4242,
+        worktree_path: "/work/draft/a1".into(),
+        base_sha: BASE.into(),
+        ..pb::Started::default()
+    };
+    let result = pb::Result {
+        job_id,
+        attempt,
+        payload_json: serde_json::to_vec(&answer).unwrap(),
+        ..pb::Result::default()
+    };
+    session.send(1, Some(Body::Accept(accept))).await;
+    session.send(2, Some(Body::Started(started))).await;
+    session.send(3, Some(Body::Result(result))).await;
+    wait_for_event(&h, "decision.posted").await;
+
+    let line = ["decision", "answer", "D-1", "--draft", "1", "--option", "A"];
+    let by_driver = h.cli(&line).await.unwrap_err();
+    assert!(
+        by_driver.contains("so the driver cannot answer it"),
+        "{by_driver}"
+    );
+    let with_note = [&line[..], &["--note", "keep it small"]].concat();
+    h.cli_with("user.token", &with_note).await.unwrap();
+
+    let worker = next_assign(&mut session).await;
+    let prompt = &worker.rendered_prompt;
+    assert!(
+        prompt.contains("T-1") && prompt.contains("Move it."),
+        "{prompt}"
+    );
+    let decided = "### D-1\n\nThe question:\n\n| which store?\n\nThe option, chosen by the user:\n\n\
+                   | A: a title\n| \n| a summary\n";
+    assert!(prompt.contains(decided), "{prompt}");
+    assert!(prompt.contains("| keep it small\n"), "{prompt}");
+    let events = h.events().await;
+    let mut made = types(&events);
+    made.retain(|name| {
+        let (of, _) = name.split_once('.').expect("a type has a dot");
+        ["decision", "judgment"].contains(&of) || *name == "task.created"
+    });
+    assert_eq!(
+        made,
+        [
+            "decision.raised",
+            "decision.posted",
+            "judgment.recorded",
+            "decision.answered",
+            "task.created",
+            "task.created",
+            "decision.carried",
+        ]
+    );
 }

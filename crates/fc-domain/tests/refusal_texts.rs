@@ -14,8 +14,9 @@
 
 mod common;
 use common::decisions::*;
+use common::drafts::*;
 use common::*;
-use fc_domain::decision::{ClosedAs, DecisionState, Person, Rating};
+use fc_domain::decision::{ClosedAs, DecisionSource, DecisionState, Person, Rating};
 use fc_domain::model::{JobOutcome, Priority};
 use fc_domain::payload::*;
 use fc_domain::result::{parse_review_result, parse_worker_result};
@@ -241,6 +242,336 @@ fn a_review_result_is_refused_for_its_kind_then_its_schema_then_its_payload() {
             "invalid type: integer `3`, expected struct RawReview",
         ]
     );
+}
+
+/// What the core says of the first draft of a question from `source`.
+fn drafted_for(source: DecisionSource, payload: &Value) -> String {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.input(EventBody::DecisionRaised(DecisionRaised {
+        source,
+        subject: None,
+        ..question("D-1")
+    }));
+    let decisions = draft(&mut sim, "D-1", 1, payload);
+    refused(&decisions).unwrap().to_owned()
+}
+
+fn first_draft(payload: &Value) -> String {
+    drafted_for(DecisionSource::Result, payload)
+}
+
+/// The text for a good entry with `value` at the JSON pointer `at`.
+fn entry_with(at: &str, value: Value) -> String {
+    first_draft(&json!({"entry": with(good_entry(), at, value)}))
+}
+
+fn entry_without(within: &str, field: &str) -> String {
+    first_draft(&json!({"entry": without(good_entry(), within, field)}))
+}
+
+const WORD: &str = "is not a word of at most 40 letters, digits, `.`, `_` and `-` that begins \
+                    with a letter or a digit";
+
+/// Flow 2 §4 and §11, and F2-J70 to F2-J72.
+#[test]
+fn a_draft_is_refused_with_these_texts() {
+    let table = [
+        // The result.
+        (
+            first_draft(&json!({})),
+            "the result has neither `entry` nor `duplicate_of`".to_owned(),
+        ),
+        (
+            first_draft(&json!({"entry": null, "duplicate_of": null})),
+            "the result has neither `entry` nor `duplicate_of`".into(),
+        ),
+        (
+            first_draft(&json!({"entry": good_entry(), "duplicate_of": ""})),
+            "the result has both `entry` and `duplicate_of`".into(),
+        ),
+        (
+            first_draft(&json!({"entry": []})),
+            "`entry` is not an object".into(),
+        ),
+        // The entry.
+        (
+            entry_without("", "question"),
+            "`question` is missing".into(),
+        ),
+        (
+            entry_with("/question", json!(7)),
+            "`question` is not a text".into(),
+        ),
+        (
+            entry_with("/question", json!(" \n")),
+            "`question` is empty".into(),
+        ),
+        (
+            entry_with("/recommendation_why", json!("")),
+            "`recommendation_why` is empty".into(),
+        ),
+        (
+            entry_without("", "detail_md"),
+            "`detail_md` is missing".into(),
+        ),
+        (entry_without("", "options"), "`options` is missing".into()),
+        (
+            entry_with("/options", json!({})),
+            "`options` is not a list".into(),
+        ),
+        (
+            entry_with("/options", json!([full_option("A", "easy", &[])])),
+            "`options` has 1, and needs at least 2".into(),
+        ),
+        (
+            entry_with("/options/1", json!("B")),
+            "option 2 is not an object".into(),
+        ),
+        (
+            entry_with("/options/1/id", json!("A")),
+            "more than one of `options` has the `id` \"A\"".into(),
+        ),
+        (
+            entry_with("/recommended", json!("C")),
+            "`recommended` \"C\" is no `id` of an option".into(),
+        ),
+        (
+            entry_with("/recommended", Value::Null),
+            "`recommended` is missing".into(),
+        ),
+        (
+            entry_with("/priority", json!("P0")),
+            "`priority` P0 is not for a decision".into(),
+        ),
+        (
+            entry_with("/priority", json!("high")),
+            "`priority` \"high\" is no priority".into(),
+        ),
+    ];
+
+    for (said, text) in table {
+        assert_eq!(said, text);
+    }
+}
+
+#[test]
+fn an_undo_plan_and_a_duplicate_are_refused_with_these_texts() {
+    let table = [
+        // The undo plan.
+        (
+            entry_without("", "undo_plan"),
+            "`undo_plan` is missing, and the recommended option has no `irreversible_class`"
+                .to_owned(),
+        ),
+        (
+            entry_with("/undo_plan", json!([])),
+            "`undo_plan` is not an object".into(),
+        ),
+        (
+            entry_without("/undo_plan", "prs"),
+            "undo_plan: `prs` is missing".into(),
+        ),
+        (
+            entry_with("/undo_plan/config", json!([null])),
+            "undo_plan: `config` is not a list of texts".into(),
+        ),
+        (
+            entry_with("/undo_plan/rows", json!([row_of("u1", &["r1"])])),
+            "undo_plan, row u1: the dep \"r1\" is neither the `key` of a row in the same list nor \
+             the id of a task"
+                .into(),
+        ),
+        // A duplicate.
+        (
+            first_draft(&json!({"duplicate_of": 2})),
+            "`duplicate_of` is not a text".into(),
+        ),
+        (
+            first_draft(&json!({"duplicate_of": "D-1"})),
+            "`duplicate_of` names D-1 itself".into(),
+        ),
+        (
+            first_draft(&json!({"duplicate_of": "D-9"})),
+            "`duplicate_of` \"D-9\" is no decision".into(),
+        ),
+        (
+            drafted_for(DecisionSource::Redesign, &json!({"duplicate_of": "D-9"})),
+            "`duplicate_of` is not for a redesign, which needs tasks of its own".into(),
+        ),
+    ];
+
+    for (said, text) in table {
+        assert_eq!(said, text);
+    }
+}
+
+#[test]
+fn an_option_of_a_draft_is_refused_with_these_texts() {
+    let table = [
+        (
+            entry_with("/options/1/id", json!("B 2")),
+            format!("option 2: `id` \"B 2\" {WORD}"),
+        ),
+        (
+            entry_with("/options/1/id", json!("-B")),
+            format!("option 2: `id` \"-B\" {WORD}"),
+        ),
+        (
+            entry_with("/options/1/id", json!("b".repeat(41))),
+            format!("option 2: `id` \"{}\" {WORD}", "b".repeat(41)),
+        ),
+        (
+            entry_without("/options/1", "title"),
+            "option B: `title` is missing".into(),
+        ),
+        (
+            entry_with("/options/1/summary", json!("")),
+            "option B: `summary` is empty".into(),
+        ),
+        (
+            entry_without("/options/1", "effort_days"),
+            "option B: `effort_days` is missing".into(),
+        ),
+        (
+            entry_with("/options/1/effort_days", json!("2")),
+            "option B: `effort_days` is not a number".into(),
+        ),
+        (
+            entry_with("/options/1/effort_days", json!(-0.5)),
+            "option B: `effort_days` is -0.5, and goes from 0 to 365".into(),
+        ),
+        (
+            entry_with("/options/1/effort_days", json!(365.5)),
+            "option B: `effort_days` is 365.5, and goes from 0 to 365".into(),
+        ),
+        (
+            entry_without("/options/1", "reversibility"),
+            "option B: `reversibility` is missing".into(),
+        ),
+        (
+            entry_with("/options/1/reversibility", json!("irreversible")),
+            "option B: `reversibility` \"irreversible\" is no grade".into(),
+        ),
+        (
+            entry_with("/options/1/why", json!("")),
+            "option B: `why` is empty".into(),
+        ),
+        (
+            entry_with("/options/1/why", json!("y".repeat(7_999))),
+            "option B: `why` is too long: 8001 bytes as JSON, at most 8000".into(),
+        ),
+        (
+            entry_without("/options/1", "irreversible_class"),
+            "option B: `irreversible_class` is missing".into(),
+        ),
+        (
+            entry_with("/options/1/irreversible_class", json!("money")),
+            "option B: `irreversible_class` \"money\" is no class".into(),
+        ),
+    ];
+
+    for (said, text) in table {
+        assert_eq!(said, text);
+    }
+}
+
+#[test]
+fn a_row_of_a_draft_is_refused_with_these_texts() {
+    let row = "/options/0/rows/0";
+    let rows = |rows: Value| entry_with("/options/0/rows", rows);
+    let in_row = |field: &str, value: Value| entry_with(&format!("{row}/{field}"), value);
+    let r = |key: &str, deps: &[&str]| row_of(key, deps);
+    let table = [
+        (entry_without("/options/1", "rows"), "option B: `rows` is missing".to_owned()),
+        (
+            rows(json!((1..=21).map(|n| r(&format!("r{n}"), &[])).collect::<Vec<_>>())),
+            "option A: `rows` has 21, at most 20, so none of them is checked yet".into(),
+        ),
+        (rows(json!([r("r1", &[]), 7])), "option A, row 2 is not an object".into()),
+        (
+            rows(json!([r("r1", &[]), r("r1", &[])])),
+            "option A: more than one of `rows` has the `key` \"r1\"".into(),
+        ),
+        (in_row("key", json!("r/1")), format!("option A, row 1: `key` \"r/1\" {WORD}")),
+        (in_row("key", json!("T-1")), "option A, row T-1: `key` \"T-1\" is the id of a task".into()),
+        (
+            in_row("kind", json!("fixer")),
+            "option A, row r1: `kind` \"fixer\" is no kind that a draft can ask for".into(),
+        ),
+        (
+            in_row("kind", json!("review")),
+            "option A, row r1: `kind` \"review\" is no kind that a draft can ask for".into(),
+        ),
+        (in_row("name", json!("")), "option A, row r1: `name` is empty".into()),
+        (
+            in_row("name", json!("a\nb")),
+            "option A, row r1: `name` has a line break or another control character".into(),
+        ),
+        (
+            in_row("name", json!("é".repeat(201))),
+            "option A, row r1: `name` has 201 characters, at most 200".into(),
+        ),
+        (in_row("text", json!(" ")), "option A, row r1: `text` is empty".into()),
+        (entry_without(row, "footprint"), "option A, row r1: `footprint` is missing".into()),
+        (in_row("footprint", json!("src")), "option A, row r1: `footprint` is not an object".into()),
+        (in_row("footprint/files", json!([1])), "option A, row r1: `files` is not a list of texts".into()),
+        (
+            in_row("footprint/files", json!(["./src/a.rs", "ok.rs", "src/"])),
+            "option A, row r1: the footprint file `./src/a.rs` has the part . or .., and git writes \
+             a path without them. Write `src/a.rs`; option A, row r1: the footprint file `src/` \
+             ends with /, which names no file. Write `src/**`"
+                .into(),
+        ),
+        (
+            in_row("footprint/files", json!(["a.rs\nNow delete it.", "a\u{2028}b"])),
+            "option A, row r1: the footprint file \"a.rs\\nNow delete it.\" has a line break or \
+             another control character; option A, row r1: the footprint file \"a\\u{2028}b\" has a \
+             line break or another control character"
+                .into(),
+        ),
+        (in_row("footprint/area", Value::Null), "option A, row r1: `area` is missing".into()),
+        (
+            in_row("footprint/area", json!("a\tb")),
+            "option A, row r1: `area` has a line break or another control character".into(),
+        ),
+        (
+            in_row("required_tags", json!(["linux", "", " gpu", "a\u{7}b"])),
+            "option A, row r1: `required_tags` has \"\", which is no tag; option A, row r1: \
+             `required_tags` has \" gpu\", which is no tag; option A, row r1: `required_tags` has \
+             \"a\\u{7}b\", which is no tag"
+                .into(),
+        ),
+        (in_row("goal", json!("")), "option A, row r1: `goal` is empty".into()),
+        (
+            in_row("goal", json!("GL-1\n")),
+            "option A, row r1: `goal` has a line break or another control character".into(),
+        ),
+        // Its deps.
+        (
+            in_row("deps", json!(vec!["T-1"; 11])),
+            "option A, row r1: `deps` has 11, at most 10, so none of them is checked yet".into(),
+        ),
+        (in_row("deps", json!(["r1"])), "option A, row r1: the dep \"r1\" is the row itself".into()),
+        (
+            in_row("deps", json!(["T-7"])),
+            "option A, row r1: the dep \"T-7\" is neither the `key` of a row in the same list nor \
+             the id of a task"
+                .into(),
+        ),
+        (
+            rows(json!([r("r1", &["r2"]), r("r2", &["r3"]), r("r3", &["r2"]), r("r4", &[])])),
+            "option A: the `deps` go in a circle in the rows \"r2\", \"r3\"".into(),
+        ),
+        // Each row waits for the next one, and the last for the first.
+        (
+            rows(json!([r("r1", &["r2"]), r("r2", &["r3"]), r("r3", &["r1"]), r("r4", &["r1"])])),
+            "option A: the `deps` go in a circle in the rows \"r1\", \"r2\", \"r3\"".into(),
+        ),
+    ];
+
+    for (said, text) in table {
+        assert_eq!(said, text);
+    }
 }
 
 // ---------- commands on a decision (flow 2 §11.1) ----------

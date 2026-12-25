@@ -326,11 +326,12 @@ pub fn parse_review_result(payload: &Value) -> Result<ReviewResult, String> {
     })
 }
 
-/// Whether the result is one of a drafter (flow 2 §4). What its payload holds is
-/// not read here (F2-J41).
-pub fn parse_drafter_result(payload: &Value) -> Result<(), String> {
+/// The payload of a drafter's result (flow 2 §4), which `entry::read` checks: that
+/// takes the decision that it is for.
+pub fn parse_drafter_result(payload: &Value) -> Result<Value, String> {
     let kind = JobKind::DecisionDrafter;
-    envelope_of::<Value>("decision-drafter", kind.schema(), payload).map(|_| ())
+    let (payload, _) = envelope_of("decision-drafter", kind.schema(), payload)?;
+    Ok(payload)
 }
 
 impl ReviewResult {
@@ -404,15 +405,20 @@ impl ReviewResult {
 /// The most characters of a result's string that a field of the core quotes.
 const QUOTED_MAX: usize = 80;
 
-/// A string of a result as the core quotes it in a field of its own (F5-J46):
-/// cut, then escaped as `{:?}` does, without the outer quotes. A log holds
-/// what this returns, so it never changes.
-fn quoted(text: &str) -> String {
+/// The text, or its first [`QUOTED_MAX`] characters and three dots.
+pub(crate) fn shortened(text: &str) -> String {
     let mut cut: String = text.chars().take(QUOTED_MAX).collect();
     if cut.len() < text.len() {
         cut.push_str("...");
     }
-    let escaped = format!("{cut:?}");
+    cut
+}
+
+/// A string of a result as the core quotes it in a field of its own (F5-J46):
+/// cut, then escaped as `{:?}` does, without the outer quotes. A log holds
+/// what this returns, so it never changes.
+pub(crate) fn quoted(text: &str) -> String {
+    let escaped = format!("{:?}", shortened(text));
     let inner = escaped.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
     inner.unwrap_or_default().to_owned()
 }

@@ -9,6 +9,7 @@
 
 mod common;
 use common::decisions::*;
+use common::drafts::*;
 use common::*;
 use fc_domain::binding::*;
 use fc_domain::brief::LastFailure;
@@ -17,9 +18,9 @@ use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::placement::{Board, Candidate};
 use fc_domain::replay::{Outcome, replay};
-use fc_domain::state::{AttemptState, Wait};
+use fc_domain::state::Wait;
 use fc_domain::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// The first job of a `ready` core whose first event is `decision.raised`.
 const J: u64 = 13;
@@ -65,16 +66,6 @@ fn drafters(sim: &Sim) -> Vec<(u64, String, u32, JobState)> {
 
 fn of(job: u64, id: &str, draft_no: u32, state: JobState) -> (u64, String, u32, JobState) {
     (job, id.to_owned(), draft_no, state)
-}
-
-fn drafter_result(at: AttemptRef, payload: &Value) -> EventBody {
-    let payload = json!({
-        "schema": "decision-drafter/1",
-        "kind": "decision-drafter",
-        "payload": payload,
-        "brief_final": brief_final(),
-    });
-    result(at, payload, None)
 }
 
 fn failed_drafts(sim: &Sim) -> Vec<&str> {
@@ -179,7 +170,7 @@ fn a_draft_never_gets_a_second_job() {
     assert_eq!(drafters(&sim), [of(J, "D-1", 1, JobState::Active)]);
 
     let mut ended = writing();
-    ended.input(drafter_result(at(J, 1), &json!({"duplicate_of": "D-9"})));
+    ended.input(drafter_result(at(J, 1), &json!({"entry": good_entry()})));
     ended.wait(Span::hours(7));
     assert_eq!(drafters(&ended), [of(J, "D-1", 1, JobState::Succeeded)]);
 
@@ -216,7 +207,10 @@ fn a_replay_makes_the_same_drafters() {
     sim.input(redraft("D-1"));
     let second = drafters(&sim)[1].0;
     sim.start(at(second, 1));
-    sim.input(drafter_result(at(second, 1), &json!({})));
+    sim.input(drafter_result(
+        at(second, 1),
+        &json!({"entry": good_entry()}),
+    ));
 
     assert!(names(&decisions).contains(&"job.created"));
     assert_eq!(
@@ -452,43 +446,6 @@ fn a_drafter_waits_for_a_daemon_that_places_a_branch_to_read() {
     let decisions = sim.input(register("h1", 16, &[]));
 
     assert!(names(&decisions).contains(&"attempt.created"));
-}
-
-/// F2-J41: until a draft is read and posted, a result ends its job and no more.
-#[test]
-fn the_result_of_a_drafter_ends_its_job_and_changes_no_decision() {
-    let mut sim = asked();
-    sim.input(EventBody::TaskCreated(needing(1, "D-1")));
-    sim.start(at(J, 1));
-    let before = sim.state.clone();
-    let entry = json!({"entry": {"question": "?", "options": []}, "duplicate_of": "D-7"});
-
-    let decisions = sim.input(drafter_result(at(J, 1), &entry));
-
-    let EventBody::ResultApplied(applied) = &decisions[0] else {
-        panic!("{:?}", names(&decisions));
-    };
-    assert_eq!(
-        serde_json::to_value(applied).ok(),
-        Some(json!({"job_id": "J-13", "attempt": 1, "kind": "decision-drafter"}))
-    );
-    assert_eq!(
-        decisions[1..],
-        [
-            released(at(J, 1), ReleaseCause::Ended),
-            job_finished(J, JobOutcome::Succeeded),
-            EventBody::CleanupRequested(CleanupRequested {
-                of: CleanupOf::Job(JobId(J)),
-                host_id: "h1".into(),
-                paths: vec![],
-            }),
-            revoke_ordered(at(J, 1)),
-        ]
-    );
-    assert_eq!(sim.state.decisions, before.decisions);
-    assert_eq!(sim.state.tasks, before.tasks);
-    assert_eq!(sim.state.alerts, before.alerts);
-    assert_eq!(sim.attempt_state(at(J, 1)), AttemptState::Ended);
 }
 
 fn wait_of(sim: &Sim) -> Wait {

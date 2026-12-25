@@ -3,15 +3,18 @@
 
 use super::attempts::refuse;
 use super::dispatch::job_created;
-use super::{Batch, at, finished, release};
-use crate::decision::{Decision, DraftSubject};
+use super::{Batch, at, death, finished, release};
+use crate::decision::{ClosedAs, Decision, DraftSubject};
+use crate::entry::{self, Draft};
 use crate::event::EventBody;
 use crate::ids::DecisionId;
 use crate::model::{
-    Alert, AlertKind, Applied, JobOutcome, JobState, Priority, ReleaseCause, ResultRefusal,
-    Subject, Taskless, TasklessWork, Work,
+    Alert, AlertKind, Applied, AttestedBy, Cause, JobOutcome, JobState, Priority, ReleaseCause,
+    ResultRefusal, Subject, Taskless, TasklessWork, Work,
 };
-use crate::payload::ResultApplied;
+use crate::payload::{
+    DecisionClosed, DecisionPosted, Judged, JudgmentRecorded, ResultApplied, ResultRefused,
+};
 use crate::result::parse_drafter_result;
 use crate::state::{Attempt, Job, Owner, State, Task};
 use serde_json::Value;
@@ -91,20 +94,72 @@ pub(super) fn failure(state: &State, job: &Job, why: &str) -> Option<Vec<Alert>>
     Some(is_waited_for.then_some(alert).into_iter().collect())
 }
 
-/// Ends the job of a drafter whose result is one of its kind. The core does not
-/// read the draft in it yet, so nothing else changes, and the decision waits on
-/// (F2-J41). Unit D4 posts the draft here, in this batch, or refuses it.
+/// Ends the job of a drafter whose draft passes every check of flow 2 §4, and
+/// posts that draft in the same batch. A bad one is refused, which counts.
 pub(super) fn result(state: &State, job: &Job, attempt: &Attempt, payload: &Value) -> Batch {
-    if let Err(reason) = parse_drafter_result(payload) {
-        return refuse(state, job, attempt, ResultRefusal::Schema, reason);
-    }
+    let drafted = match drafted(state, job, payload) {
+        Ok(drafted) => drafted,
+        // Nobody waits for this draft, so no run writes it again (F2-J75).
+        Err(reason) if is_over(state, job) => {
+            let mut out = vec![EventBody::ResultRefused(ResultRefused {
+                at: at(job, attempt),
+                refusal: ResultRefusal::Schema,
+                reason,
+            })];
+            let (cause, by) = (Cause::Cancelled, AttestedBy::Core);
+            out.extend(death(state, job, attempt, cause, by, None));
+            return out;
+        }
+        Err(reason) => return refuse(state, job, attempt, ResultRefusal::Schema, reason),
+    };
     let mut out = vec![EventBody::ResultApplied(ResultApplied {
         at: at(job, attempt),
         outcome: Applied::DecisionDrafter,
     })];
+    out.extend(drafted);
     out.extend(release(job, attempt, ReleaseCause::Ended));
     out.push(finished(job, JobOutcome::Succeeded));
     out
+}
+
+/// What the result makes of the decision. Nothing when that is closed, or has
+/// this draft already (F2-J75).
+fn drafted(state: &State, job: &Job, payload: &Value) -> Result<Batch, String> {
+    let payload = parse_drafter_result(payload)?;
+    let target = draft_of(job).and_then(|draft| {
+        let decision = state.decisions.get(&draft.decision_id)?;
+        let is_wanted = !decision.is_closed() && !decision.drafts.contains_key(&draft.draft_no);
+        is_wanted.then_some((draft, decision))
+    });
+    let Some((subject, decision)) = target else {
+        return Ok(Batch::new());
+    };
+    let decision_id = subject.decision_id.clone();
+    Ok(
+        match entry::read(state, decision, subject.draft_no, &payload)? {
+            Draft::Entry { entry, rating, why } => vec![
+                EventBody::DecisionPosted(DecisionPosted {
+                    decision_id,
+                    draft_no: subject.draft_no,
+                    job_id: job.job_id,
+                    entry: *entry,
+                }),
+                EventBody::JudgmentRecorded(JudgmentRecorded {
+                    judgment_id: state.next_judgment_id(),
+                    job_id: job.job_id,
+                    judged: Judged::DecisionDraft {
+                        subject: subject.clone(),
+                        verdict: rating,
+                        reason: why,
+                    },
+                }),
+            ],
+            Draft::DuplicateOf(by) => vec![EventBody::DecisionClosed(DecisionClosed {
+                decision_id,
+                closed_as: ClosedAs::Superseded { by },
+            })],
+        },
+    )
 }
 
 impl State {
