@@ -16,17 +16,18 @@ use fc_core::poller::{self, Cadence};
 use fc_core::writer::{Writer, now};
 use fc_domain::model::{
     Alert, AlertKind, BranchAttestation, BranchHead, Cause, Check, Conclusion, CoreConfig,
-    DisarmReason, Effect, Exit, Footprint, HostProperties, JobState, LandingState, LastRemoval,
-    MergeState, Mergeable, PrState, PrecheckRule, Priority, Protocol, QueueEntry, RejectReason,
-    Resources, ReviewSubject, RevokeOutcome, RuntimeChoice, RuntimeInfo, StatusState, StopScope,
-    Subject, TaskKind, TaskSource, TaskState, TasklessWork, Tier, Totals, Work,
+    DisarmReason, Effect, Exit, FailedCheck, FixReason, Footprint, GithubText, HostProperties,
+    JobState, LandingState, LastRemoval, MergeState, Mergeable, PrState, PrecheckRule, Priority,
+    Protocol, QueueEntry, RejectReason, Resources, ReviewSubject, RevokeOutcome, RuntimeChoice,
+    RuntimeInfo, StatusState, StopScope, Subject, TaskKind, TaskSource, TaskState, TasklessWork,
+    Tier, Totals, Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptRejected, AttemptStarted, BranchRead, BranchRunObserved, CoreBooted,
-    DeathReported, EffectFailed, EffectRetried, GhPoll, GhRateLimited, HostEnrolled,
-    HostRegistered, InputRefused, LanderArm, LanderDisarm, PrObserved, PrReadBack, PrUnreadable,
-    RepoEnrolled, RepoSettingsApplied, ResultReceived, RulesObserved, StopCleared, StopSet,
-    TaskCreated, TaskDropRequested, TaskUnstuck, TokenMinted, TokenRevoked,
+    DeathReported, EffectFailed, EffectRetried, EntryAtDisarm, GhPoll, GhRateLimited, HostEnrolled,
+    HostRegistered, InputRefused, LanderArm, LanderDisarm, LanderDisarmed, PrObserved, PrReadBack,
+    PrUnreadable, RepoEnrolled, RepoSettingsApplied, ResultReceived, RulesObserved, StopCleared,
+    StopSet, TaskCreated, TaskDropRequested, TaskUnstuck, TokenMinted, TokenRevoked,
 };
 use fc_domain::state::{Close, FailingEffect, Owner, Revoke};
 use fc_domain::{
@@ -1566,6 +1567,10 @@ async fn observe_and_record(gh: &Scripted, writer: &Writer) {
     input(writer, EventBody::GhPrObserved(seen)).await;
 }
 
+fn read_back(disarm: LanderDisarm, entry: EntryAtDisarm) -> EventBody {
+    EventBody::LanderDisarmed(LanderDisarmed { disarm, entry })
+}
+
 fn landing_of(writer: &Writer) -> fc_domain::state::LandingRecord {
     writer.state().landing(&pr()).unwrap().clone()
 }
@@ -1613,7 +1618,7 @@ async fn a_push_to_an_armed_pr_is_disarmed_and_does_not_merge_unattested() {
         disarms.iter().map(|e| &e.body).collect::<Vec<_>>(),
         [
             &EventBody::LanderDisarmRequested(disarm.clone()),
-            &EventBody::LanderDisarmed(disarm)
+            &read_back(disarm, EntryAtDisarm::NotThere)
         ]
     );
     // Green by its checks, and refused: nobody attested this head.
@@ -1961,6 +1966,123 @@ async fn a_queued_head_does_not_merge_under_a_landing_stop_and_merges_after_it()
     assert_eq!(gh.count("dequeue"), 1);
 }
 
+fn a_person_takes_it_out(gh: &Scripted) {
+    change_the_pr(gh, |pr| {
+        pr.auto_merge = false;
+        pr.queued = false;
+        pr.queue_commit = None;
+        pr.removals.push("manual".into());
+    });
+}
+
+/// The core armed the head, and the queue holds it. Its runner of effects stopped.
+async fn in_the_queue(db: &TestDb, gh: &Arc<Scripted>) -> Writer {
+    gh.before("enable_auto_merge", |gh| set_queue(gh, FakeQueue::Holds));
+    let (writer, runner) = finish(db, gh, serde_json::json!([]), None).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    input(&writer, observed_green(gh).await).await;
+    recorded_once(db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    observe_and_record(gh, &writer).await;
+    assert_eq!(landing_of(&writer).state, LandingState::Queued);
+    runner.abort();
+    writer
+}
+
+/// A person takes the head out, and a landing STOP starts before a poll shows it.
+/// The read-back of the STOP's disarm says that the core took nothing out, so the
+/// head stays out after the STOP.
+#[tokio::test]
+async fn a_disarm_says_whether_the_core_took_the_head_out_of_the_queue() {
+    let by_the_core: fn(&Scripted) = |_| {};
+    let by_a_person_before: fn(&Scripted) = a_person_takes_it_out;
+    // GitHub refuses the core's own call then.
+    let by_a_person_before_the_call: fn(&Scripted) = |gh| {
+        gh.before("dequeue", a_person_takes_it_out);
+    };
+    // The core gets no answer, and the next try finds no entry.
+    let by_nobody_knows_whom: fn(&Scripted) = |gh| {
+        gh.before("dequeue", a_person_takes_it_out);
+        gh.fail("dequeue", GitHubError::Transport("timed out".into()));
+    };
+    // The first read shows the entry, and the one after auto-merge went off does not.
+    let by_nobody_knows_whom_between_two_reads: fn(&Scripted) = |gh| {
+        change_the_pr(gh, |pr| pr.auto_merge = true);
+        gh.before("disable_auto_merge", a_person_takes_it_out);
+    };
+    // The first try fails after it took the entry out.
+    let by_the_core_in_two_tries: fn(&Scripted) = |gh| {
+        gh.before("disable_auto_merge", |gh| queue_the_head(gh, true));
+        change_the_pr(gh, |pr| pr.auto_merge = true);
+        gh.fail("disable_auto_merge", api_error());
+    };
+    for (who, entry, arms) in [
+        (by_the_core, EntryAtDisarm::TakenOut, 2),
+        (by_a_person_before, EntryAtDisarm::NotThere, 1),
+        (by_a_person_before_the_call, EntryAtDisarm::NotThere, 1),
+        (by_nobody_knows_whom, EntryAtDisarm::NotKnown, 1),
+        (by_the_core_in_two_tries, EntryAtDisarm::TakenOut, 2),
+        (
+            by_nobody_knows_whom_between_two_reads,
+            EntryAtDisarm::NotKnown,
+            1,
+        ),
+    ] {
+        let db = fc_testkit::test_db().await;
+        let gh = Scripted::new();
+        let writer = in_the_queue(&db, &gh).await;
+        tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+
+        who(&gh);
+        landing_stop(&writer).await;
+        let disarmed = recorded_nth(&db, &writer, 0, |b| {
+            matches!(b, EventBody::LanderDisarmed(_))
+        })
+        .await;
+        observe_and_record(&gh, &writer).await;
+        landing_stop_ends(&writer).await;
+        until(&writer, |state| state.outbox().is_empty()).await;
+
+        let EventBody::LanderDisarmed(disarmed) = disarmed.body else {
+            unreachable!();
+        };
+        assert_eq!(disarmed.entry, entry);
+        assert_eq!(gh.count("enable_auto_merge"), arms, "{entry:?}");
+        let kinds: Vec<AlertKind> = writer.state().alerts.iter().map(|a| a.kind).collect();
+        let asked: &[AlertKind] = if arms == 1 {
+            &[AlertKind::PrQueueFailed]
+        } else {
+            &[]
+        };
+        assert_eq!(kinds, asked, "{entry:?}");
+    }
+}
+
+/// The earlier core stopped with the disarm open. It can have taken the head out.
+#[tokio::test]
+async fn a_disarm_after_a_restart_that_finds_no_entry_does_not_know_who_took_it_out() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let writer = in_the_queue(&db, &gh).await;
+    landing_stop(&writer).await;
+    // GitHub shows the core's own call in the same way.
+    a_person_takes_it_out(&gh);
+    drop(writer);
+
+    let writer = start_with(&db, standard_tier()).await;
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    let disarmed = recorded_nth(&db, &writer, 0, |b| {
+        matches!(b, EventBody::LanderDisarmed(_))
+    })
+    .await;
+
+    let disarm = LanderDisarm {
+        pr: pr(),
+        head_sha: TASK_HEAD.into(),
+        reason: DisarmReason::LandingStop,
+    };
+    assert_eq!(disarmed.body, read_back(disarm, EntryAtDisarm::NotKnown));
+}
+
 /// GitHub begins to queue the head just as auto-merge goes off, so the entry
 /// shows after the last read of the disarm. The next read of a landing is an
 /// hour away here, and a queue can merge sooner than that (F6-J113).
@@ -2004,11 +2126,14 @@ async fn gaps_after_a_disarm(remaining: u32) -> Vec<u128> {
     recorded_once(&db, &writer, |b| matches!(b, EventBody::TaskPrLinked(_))).await;
     runner.abort();
     landing_stop(&writer).await;
-    let disarmed = EventBody::LanderDisarmed(LanderDisarm {
-        pr: pr(),
-        head_sha: TASK_HEAD.into(),
-        reason: DisarmReason::LandingStop,
-    });
+    let disarmed = read_back(
+        LanderDisarm {
+            pr: pr(),
+            head_sha: TASK_HEAD.into(),
+            reason: DisarmReason::LandingStop,
+        },
+        EntryAtDisarm::TakenOut,
+    );
     input(&writer, disarmed).await;
     *gh.remaining.lock().unwrap() = remaining;
     tokio::time::pause();
@@ -2351,7 +2476,7 @@ async fn a_disarm_waits_while_its_pr_cannot_be_read_and_the_pushed_head_does_not
             .into_iter()
             .map(|e| e.body)
             .collect::<Vec<_>>(),
-        vec![EventBody::LanderDisarmed(disarm)]
+        vec![read_back(disarm, EntryAtDisarm::NotThere)]
     );
     let record = landing_of(&writer);
     assert_eq!(
@@ -2441,7 +2566,7 @@ async fn auto_merge_turned_on_again_before_the_next_poll_is_seen_and_turned_off(
             let EventBody::LanderDisarmed(disarm) = e.body else {
                 return None;
             };
-            Some(disarm.reason)
+            Some(disarm.disarm.reason)
         })
         .collect();
     assert_eq!(reasons, [DisarmReason::HeadMoved, DisarmReason::NotArmed]);
@@ -2493,20 +2618,23 @@ async fn a_pr_closed_before_its_arm_and_opened_again_is_disarmed_and_not_armed()
     });
     tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
     let reopened = poll_once(&db, &gh, &writer).await;
-    let read_back =
+    let is_read_back =
         |b: &EventBody| matches!(b, EventBody::LanderArmed(_) | EventBody::LanderDisarmed(_));
-    let first = recorded_nth(&db, &writer, 0, read_back).await;
+    let first = recorded_nth(&db, &writer, 0, is_read_back).await;
 
     assert!(requested, "the arm was requested before the close");
     assert_eq!((closed, reopened), ("gh.pr_observed", "gh.pr_observed"));
     assert_eq!(unlinked, []);
     assert_eq!(
         first.body,
-        EventBody::LanderDisarmed(LanderDisarm {
-            pr: pr(),
-            head_sha: TASK_HEAD.into(),
-            reason: DisarmReason::NotArmed,
-        })
+        read_back(
+            LanderDisarm {
+                pr: pr(),
+                head_sha: TASK_HEAD.into(),
+                reason: DisarmReason::NotArmed,
+            },
+            EntryAtDisarm::NotThere
+        )
     );
     let refused = recorded(&db, |b| matches!(b, EventBody::LanderPrecheckRefused(_))).await;
     let rules: Vec<PrecheckRule> = refused
@@ -2520,7 +2648,7 @@ async fn a_pr_closed_before_its_arm_and_opened_again_is_disarmed_and_not_armed()
         .collect();
     assert_eq!(rules, [PrecheckRule::P4]);
     assert_eq!(
-        recorded(&db, read_back).await.len(),
+        recorded(&db, is_read_back).await.len(),
         1,
         "one disarm and no arm"
     );
@@ -3648,11 +3776,14 @@ async fn a_push_whose_changed_files_are_unknown_is_seen_and_disarmed() {
         .collect();
     assert_eq!(
         disarms,
-        [EventBody::LanderDisarmed(LanderDisarm {
-            pr: pr(),
-            head_sha: PUSHED_HEAD.into(),
-            reason: DisarmReason::HeadMoved,
-        })]
+        [read_back(
+            LanderDisarm {
+                pr: pr(),
+                head_sha: PUSHED_HEAD.into(),
+                reason: DisarmReason::HeadMoved,
+            },
+            EntryAtDisarm::NotThere
+        )]
     );
     let after = the_pr(&gh);
     assert_eq!(
@@ -3703,11 +3834,14 @@ async fn an_entry_that_only_an_answer_from_before_a_disarm_showed_is_news_once()
         })
         .unwrap();
     poll_once(&db, &gh, &writer).await;
-    let disarmed = EventBody::LanderDisarmed(LanderDisarm {
-        pr: pr(),
-        head_sha: TASK_HEAD.into(),
-        reason: DisarmReason::NotQueued,
-    });
+    let disarmed = read_back(
+        LanderDisarm {
+            pr: pr(),
+            head_sha: TASK_HEAD.into(),
+            reason: DisarmReason::NotQueued,
+        },
+        EntryAtDisarm::NotThere,
+    );
     input(&writer, disarmed).await;
     let before = landing_of(&writer).disarm_requested;
     // Nothing takes the entry out here.
@@ -3973,6 +4107,83 @@ async fn a_verdict_is_posted_on_the_head_and_on_the_queue_commit_and_the_pr_merg
     assert_eq!(on_queue_commit, [status_of(at)]);
     assert_eq!(the_pr(&gh).state, PrState::Merged);
     assert_eq!(posted_on(&db).await, [TASK_HEAD.to_owned(), queue_commit]);
+}
+
+/// A person takes the head out of the queue and adds it again, as the alert asks.
+/// The queue's commit waits for `review`, and only the core reports it.
+#[tokio::test]
+async fn a_head_that_a_person_puts_back_in_the_queue_gets_its_status_there_and_merges() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    gh.before("enable_auto_merge", |gh| set_queue(gh, FakeQueue::Holds));
+    let (writer, _runner) = open_pr_to_review(&db, &gh).await;
+    observe_and_record(&gh, &writer).await;
+    observe_and_record(&gh, &writer).await;
+    let at = start_review(&writer, 1).await;
+    give_notes(&writer, at).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    observe_and_record(&gh, &writer).await;
+
+    a_person_takes_it_out(&gh);
+    observe_and_record(&gh, &writer).await;
+    let out = landing_of(&writer).state;
+    let kinds: Vec<AlertKind> = writer.state().alerts.iter().map(|a| a.kind).collect();
+    queue_the_head(&gh, false);
+    set_queue(&gh, FakeQueue::Runs);
+    observe_and_record(&gh, &writer).await;
+    recorded_nth(&db, &writer, 1, |b| matches!(b, EventBody::LanderArmed(_))).await;
+    until_posted(&writer).await;
+    let queue_commit = the_pr(&gh).queue_commit.unwrap();
+    observe_and_record(&gh, &writer).await;
+
+    assert_eq!(out, LandingState::QueueFailed);
+    assert_eq!(kinds, [AlertKind::PrQueueFailed]);
+    assert_eq!(statuses_on(&gh, &queue_commit), [status_of(at)]);
+    assert_eq!(the_pr(&gh).state, PrState::Merged);
+    assert_eq!(writer.state().alerts, []);
+    // The core made no entry of its own: it found this one.
+    assert_eq!(gh.count("enable_auto_merge"), 1);
+}
+
+/// The person takes the entry out again after the poll that showed it, and before
+/// the core took it over. The core turns nothing on, so GitHub has nothing to merge.
+#[tokio::test]
+async fn an_entry_that_is_gone_before_the_core_takes_it_over_stays_out() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    runner.abort();
+    set_queue(&gh, FakeQueue::Holds);
+    let green = observed_green(&gh).await;
+    queue_the_head(&gh, false);
+    let EventBody::GhPrObserved(mut shown) = green else {
+        unreachable!();
+    };
+    shown.queue_entry = Some(QueueEntry {
+        state: "QUEUED".into(),
+        commit_sha: None,
+    });
+    input(&writer, EventBody::GhPrObserved(shown)).await;
+    assert!(landing_of(&writer).arm_requested);
+    a_person_takes_it_out(&gh);
+
+    tokio::spawn(effects::run(gh.clone(), writer.clone(), vec!["ci".into()]));
+    recorded_nth(&db, &writer, 0, |b| matches!(b, EventBody::EffectFailed(_))).await;
+    observe_and_record(&gh, &writer).await;
+
+    let record = landing_of(&writer);
+    assert_eq!(
+        (record.state, record.arm_requested),
+        (LandingState::QueueFailed, false)
+    );
+    assert_eq!(gh.count("enable_auto_merge"), 0);
+    assert_eq!(writer.state().failing_effects, []);
+    let on_github = the_pr(&gh);
+    assert_eq!(
+        (on_github.state, on_github.auto_merge, on_github.queued),
+        (PrState::Open, false, false)
+    );
 }
 
 #[tokio::test]
@@ -4787,7 +4998,7 @@ async fn an_arm_is_taken_back_once_the_ruleset_requires_review() {
                 head_sha: TASK_HEAD.into(),
             }),
             &EventBody::LanderDisarmRequested(disarm.clone()),
-            &EventBody::LanderDisarmed(disarm),
+            &read_back(disarm, EntryAtDisarm::NotThere),
         ]
     );
     assert_eq!(
@@ -5003,9 +5214,9 @@ async fn a_head_that_github_does_not_queue_after_a_late_scan_is_armed_again_and_
 }
 
 /// Issue 109: the queue fails the head in seconds, so no poll shows its entry.
-/// The core armed it again at every poll, with no end and no alert.
+/// The core once armed it again at every poll, with no end and no alert.
 #[tokio::test]
-async fn a_head_that_the_queue_fails_between_two_polls_is_armed_once_and_alerted() {
+async fn a_head_that_the_queue_fails_between_two_polls_goes_back_once_and_gets_a_repair() {
     let db = fc_testkit::test_db().await;
     let gh = Scripted::new();
     set_queue(&gh, FakeQueue::FailsAtOnce);
@@ -5013,23 +5224,35 @@ async fn a_head_that_the_queue_fails_between_two_polls_is_armed_once_and_alerted
     let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), cadence).await;
 
     recorded_once(&db, &writer, |b| matches!(b, EventBody::LanderArmed(_))).await;
-    until(&writer, |_| !the_pr(&gh).removals.is_empty()).await;
+    until(&writer, |state| {
+        state.tasks.values().any(|row| row.fix_of.is_some())
+    })
+    .await;
     let failed_at = gh.count("observe");
     until(&writer, |_| gh.count("observe") >= failed_at + 8).await;
 
-    assert_eq!(the_pr(&gh).removals, ["failed_checks"]);
-    assert_eq!(gh.count("enable_auto_merge"), 1);
+    assert_eq!(the_pr(&gh).removals, ["failed_checks"; 2]);
+    assert_eq!(gh.count("enable_auto_merge"), 2);
     assert_eq!(landing_of(&writer).state, LandingState::QueueFailed);
-    assert_eq!(
-        writer.state().alerts,
-        [Alert {
-            kind: AlertKind::PrQueueFailed,
-            subject: Subject::Pr { pr: pr() },
-            detail: format!(
-                "{TASK_HEAD} after 0 of 3 fix rounds: the merge queue took the head out, and no \
-                 repair starts for that. `core task unstick T-1 --reason <text>` starts a run of T-1"
-            ),
-        }]
+    let round = &writer.state().tasks[&TaskId(2)];
+    let ci = FailedCheck {
+        name: GithubText::new("ci"),
+        run_id: None,
+    };
+    let reason = FixReason::QueueRemoval {
+        reason: GithubText::new("failed_checks"),
+        checks: vec![ci],
+    };
+    assert_eq!(round.fix_of.as_ref().unwrap().reason, reason);
+    let subjects: Vec<Subject> = writer
+        .state()
+        .alerts
+        .iter()
+        .map(|a| a.subject.clone())
+        .collect();
+    assert!(
+        !subjects.contains(&Subject::Pr { pr: pr() }),
+        "{subjects:?}"
     );
 }
 
@@ -5043,7 +5266,7 @@ async fn an_answer_that_leaves_out_what_github_said_before_is_no_news() {
     let cadence = Some((LANDING_FAST, LANDING_FAST));
     let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), cadence).await;
     until(&writer, |state| {
-        alert_kinds(state) == [AlertKind::PrQueueFailed]
+        state.tasks.values().any(|row| row.fix_of.is_some())
     })
     .await;
     let before = observations_of(&db, 1).await;

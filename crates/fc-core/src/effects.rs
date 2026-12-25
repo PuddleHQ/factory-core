@@ -8,10 +8,10 @@
 use crate::kill;
 use crate::stops::utc;
 use crate::writer::Writer;
-use fc_domain::model::Effect;
+use fc_domain::model::{Effect, LandingState};
 use fc_domain::payload::{
-    BranchRead, EffectFailed, LanderArm, LanderDisarm, PrClose, PrClosed, PrReadBack,
-    RepoSettingsApplied, ReviewStatus, TokenMinted, TokenRevoked,
+    BranchRead, EffectFailed, EntryAtDisarm, LanderArm, LanderDisarm, LanderDisarmed, PrClose,
+    PrClosed, PrReadBack, RepoSettingsApplied, ReviewStatus, TokenMinted, TokenRevoked,
 };
 use fc_domain::result::parse_worker_result;
 use fc_domain::state::{Close, FailingEffect, State};
@@ -49,16 +49,18 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
     let mut watch = writer.watch();
     // A failed effect waits before its next try, doubling to its cap.
     let mut failing: HashMap<Effect, Failing> = HashMap::new();
+    // What the tries of a disarm did so far. An earlier core can have begun one that
+    // is owed now.
+    let mut entries: HashMap<Effect, EntryAtDisarm> = owed(&watch.borrow())
+        .map(|(effect, _)| (effect, EntryAtDisarm::NotKnown))
+        .collect();
     // A disarm failed, and no other effect has had its turn since.
     let mut others_turn = false;
     loop {
         let state = watch.borrow_and_update().clone();
         let now = Instant::now();
-        let owed: Vec<(Effect, Intent)> = state
-            .outbox()
-            .into_iter()
-            .filter_map(|intent| Some((intent.effect()?, intent)))
-            .collect();
+        let owed: Vec<(Effect, Intent)> = owed(&state).collect();
+        entries.retain(|effect, _| owed.iter().any(|(owed, _)| owed == effect));
         failing.retain(|effect, _| owed.iter().any(|(owed, _)| owed == effect));
         // The runner makes one call at a time, and a disarm is what stops a
         // merge: a due disarm goes before every other due effect (F6-J20).
@@ -83,11 +85,15 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
             disarm.or(other)
         };
         if let Some((effect, intent)) = next {
-            let done = execute(&*gh, &state, intent, &required_checks).await;
+            let entry = entries
+                .entry(effect.clone())
+                .or_insert(EntryAtDisarm::NotThere);
+            let done = execute(&*gh, &state, intent, entry, &required_checks).await;
             others_turn = effect.is_disarm() && (others_turn || done.is_err());
             match done {
                 Ok(read_back) => {
                     failing.remove(&effect);
+                    entries.remove(&effect);
                     // submit fails only when the writer stopped, which ends the process.
                     writer
                         .submit(NewEvent::new(Actor::Core, read_back))
@@ -126,6 +132,11 @@ pub async fn run<G: GitHub>(gh: Arc<G>, writer: Writer, required_checks: Vec<Str
         }
     }
 } // the writer stopped
+
+fn owed(state: &State) -> impl Iterator<Item = (Effect, Intent)> + use<> {
+    let intents = state.outbox().into_iter();
+    intents.filter_map(|intent| Some((intent.effect()?, intent)))
+}
 
 fn failed_again(
     state: &State,
@@ -174,6 +185,7 @@ async fn execute<G: GitHub>(
     gh: &G,
     state: &State,
     intent: Intent,
+    entry: &mut EntryAtDisarm,
     required_checks: &[String],
 ) -> Result<EventBody, GitHubError> {
     match intent {
@@ -221,6 +233,15 @@ async fn execute<G: GitHub>(
         } => open_pr(gh, state, task_id, repo, branch).await,
         Intent::Arm { pr, head_sha } => {
             if !armed_on_github(gh, &pr, &head_sha).await? {
+                // The core takes over an entry that GitHub showed. If it is gone by
+                // now, a person can have taken it out (F6-J184). The next poll says it.
+                let record = state.landing(&pr);
+                if record.is_some_and(|record| record.state == LandingState::Queued) {
+                    return Err(GitHubError::Api {
+                        status: 200,
+                        message: "the entry in the merge queue is gone".into(),
+                    });
+                }
                 gh.enable_auto_merge(&pr, &head_sha).await?;
                 kill::at("arm-after-enable");
             }
@@ -231,11 +252,14 @@ async fn execute<G: GitHub>(
             head_sha,
             reason,
         } => {
-            disarm(gh, &pr).await?;
-            Ok(EventBody::LanderDisarmed(LanderDisarm {
-                pr,
-                head_sha,
-                reason,
+            disarm(gh, &pr, entry).await?;
+            Ok(EventBody::LanderDisarmed(LanderDisarmed {
+                disarm: LanderDisarm {
+                    pr,
+                    head_sha,
+                    reason,
+                },
+                entry: *entry,
             }))
         }
         Intent::ClosePr(asked) => close(gh, state, asked).await,
@@ -276,20 +300,41 @@ async fn read_branch<G: GitHub>(
 /// So auto-merge goes off first, and the read after that says whether there is
 /// an entry to take out (F6-J80). A merged PR can show auto-merge on for good,
 /// and nothing is left there to turn off.
-async fn disarm<G: GitHub>(gh: &G, pr: &PrRef) -> Result<(), GitHubError> {
+async fn disarm<G: GitHub>(
+    gh: &G,
+    pr: &PrRef,
+    entry: &mut EntryAtDisarm,
+) -> Result<(), GitHubError> {
     let seen = gh.arm_state(pr).await?;
-    disarm_seen(gh, pr, seen).await
+    disarm_seen(gh, pr, seen, entry).await
 }
 
-/// The disarm of a PR that was read as `seen` just now.
-async fn disarm_seen<G: GitHub>(gh: &G, pr: &PrRef, mut seen: ArmState) -> Result<(), GitHubError> {
+/// The disarm of a PR that was read as `seen` just now. `entry` keeps what it did,
+/// also when it fails: a call without an answer can have taken the entry out.
+async fn disarm_seen<G: GitHub>(
+    gh: &G,
+    pr: &PrRef,
+    mut seen: ArmState,
+    entry: &mut EntryAtDisarm,
+) -> Result<(), GitHubError> {
     let mut off = Ok(());
+    let had_entry = seen.queued;
     if seen.auto_merge && !seen.is_merged() {
         off = gh.disable_auto_merge(pr).await;
         seen = gh.arm_state(pr).await?;
+        // The call, or a person, took it out.
+        if had_entry && !seen.queued {
+            *entry = EntryAtDisarm::NotKnown;
+        }
     }
     if seen.queued {
-        gh.dequeue(pr).await?;
+        let out = gh.dequeue(pr).await;
+        *entry = match &out {
+            Ok(()) => EntryAtDisarm::TakenOut,
+            Err(error) if error.is_refusal() => *entry,
+            Err(_) => EntryAtDisarm::NotKnown,
+        };
+        out?;
     }
     // The read decides, not the answer to the call: the call has nothing to
     // turn off when the queue did it first, or when the PR merged.
@@ -360,7 +405,7 @@ async fn close<G: GitHub>(gh: &G, state: &State, asked: PrClose) -> Result<Event
     };
     let mut seen = gh.arm_state(&pr).await?;
     if !is_reopened(&seen) {
-        disarm_seen(gh, &pr, seen).await?;
+        disarm_seen(gh, &pr, seen, &mut EntryAtDisarm::NotThere).await?;
         seen = gh.arm_state(&pr).await?;
     }
     let closed = if seen.closed || seen.is_merged() || is_reopened(&seen) {

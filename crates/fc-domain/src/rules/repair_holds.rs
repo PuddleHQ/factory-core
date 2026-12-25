@@ -6,8 +6,13 @@ use super::{reviews, rounds};
 use crate::binding::{Binding, RepairHold};
 use crate::ids::{AttemptRef, RepoName, Timestamp};
 use crate::knobs;
-use crate::landing::{OwnVerdict, checks_pass, failed_checks, own_verdict};
-use crate::model::{Conclusion, FixOf, FixReason, LandingState, Mergeable, TaskState};
+use crate::landing::{
+    OwnVerdict, checks_pass, failed_checks, goes_back, is_green_by_itself, own_verdict,
+};
+use crate::model::{
+    Check, Conclusion, FailedCheck, FixOf, FixReason, GithubText, LandingState, Mergeable,
+    TaskState,
+};
 use crate::state::{Attempt, LandingRecord, Repo, State, Task};
 
 /// What a run has to repair, in words too, or why none can.
@@ -18,7 +23,9 @@ use crate::state::{Attempt, LandingRecord, Repo, State, Task};
 /// | it is in conflict | yes |
 /// | a required check found a fault | yes, unless the integration branch is red itself (F6-J172) |
 /// | its checks were stopped or never ran | no: no change of the code helps (F6-J172) |
-/// | the merge queue took the head out | no: not built |
+/// | a person took it out of the merge queue | no, whatever else is wrong with it (F6-J181) |
+/// | the merge queue has not said who took it out | no, whatever else is wrong with it: a person can have |
+/// | the merge queue took its green head out | yes, when an arm again does not help (F6-J180) |
 /// | it is none of these | no: there is nothing to repair now |
 pub(super) fn to_repair(
     state: &State,
@@ -28,8 +35,15 @@ pub(super) fn to_repair(
     if !is_stuck(record) {
         return Err(RepairHold::NotRed);
     }
-    if record.state == LandingState::QueueFailed {
-        return Err(RepairHold::TakenOut);
+    if record.removals.is_by_a_person() {
+        return Err(if record.removals.is_in_doubt {
+            RepairHold::TakenOutInDoubt
+        } else {
+            RepairHold::TakenOut
+        });
+    }
+    if record.left_without_a_word() {
+        return Err(RepairHold::NotNamed);
     }
     let head = &record.head_sha;
     if let OwnVerdict::Blocks(judgment) = own_verdict(state, &record.pr, head) {
@@ -42,18 +56,61 @@ pub(super) fn to_repair(
         return Ok((FixReason::Conflict, why));
     }
     let failed = failed_checks(state, record);
-    let mut conclusions = failed.iter().filter_map(|check| check.conclusion);
-    if !conclusions.any(Conclusion::faults_the_commit) {
+    if failed.is_empty() {
+        return after_a_removal(state, record, repo);
+    }
+    if !finds_a_fault(failed) {
         return Err(RepairHold::Stopped);
     }
-    if let Some(workflow) = red_workflow(repo) {
-        return Err(RepairHold::RedBranch {
-            workflow: workflow.to_owned(),
-            branch: repo.integration_branch.clone(),
-        });
-    }
+    passes_on_its_branch(repo)?;
     let why = format!("required checks failed on {head}");
     Ok((FixReason::Checks, why))
+}
+
+/// The same for a head that is not red by itself, and that the merge queue took
+/// out.
+fn after_a_removal(
+    state: &State,
+    record: &LandingRecord,
+    repo: &Repo,
+) -> Result<(FixReason, String), RepairHold> {
+    let (word, failed) = record.removals.named().ok_or(RepairHold::NotNamed)?;
+    if !is_green_by_itself(state, record) {
+        return Err(RepairHold::NotGreen);
+    }
+    if goes_back(state, record) {
+        return Err(RepairHold::NotRed);
+    }
+    let required = || failed.iter().filter(|check| check.required);
+    if required().next().is_some() && !finds_a_fault(required()) {
+        return Err(RepairHold::StoppedInQueue);
+    }
+    let reason = FixReason::QueueRemoval {
+        reason: GithubText::new(word),
+        checks: FailedCheck::list(failed),
+    };
+    if reason.can_be_of_the_repo() {
+        passes_on_its_branch(repo)?;
+    }
+    let (head, times) = (&record.head_sha, record.removals.rearmed.len() + 1);
+    let why = format!("the merge queue took {head} out {times} times");
+    Ok((reason, why))
+}
+
+/// Whether one of the checks that did not pass ran to its end.
+fn finds_a_fault<'c>(failed: impl IntoIterator<Item = &'c Check>) -> bool {
+    let mut conclusions = failed.into_iter().filter_map(|check| check.conclusion);
+    conclusions.any(Conclusion::faults_the_commit)
+}
+
+/// The fault of a branch that is red itself can be there (F6-J172).
+fn passes_on_its_branch(repo: &Repo) -> Result<(), RepairHold> {
+    red_workflow(repo).map_or(Ok(()), |workflow| {
+        Err(RepairHold::RedBranch {
+            workflow: workflow.to_owned(),
+            branch: repo.integration_branch.clone(),
+        })
+    })
 }
 
 /// Whether the pull request cannot land without a new head or a person.
@@ -176,7 +233,7 @@ impl<'a> Turn<'a> {
         let owner = reviews::row(state, record)?;
         let is_of_checks = |row: &&Task| {
             let fix = row.fix_of.as_ref();
-            fix.is_some_and(|fix| fix.pr_ref() == record.pr && fix.reason == FixReason::Checks)
+            fix.is_some_and(|fix| fix.pr_ref() == record.pr && fix.reason.can_be_of_the_repo())
         };
         let goes_on =
             |row: &&Task| matches!(row.state, TaskState::Queued { .. } | TaskState::Running);
@@ -192,7 +249,9 @@ impl<'a> Turn<'a> {
         };
         let is_over = turn.ends.is_some_and(|end| end <= state.now);
         let goes_on = !is_stuck(record) || rounds::is_in_hand(state, record, owner);
-        let lasts = !is_over && !checks_pass(state, record) && goes_on;
+        // The checks of a head that the queue took out pass all the time.
+        let passes = record.state != LandingState::QueueFailed && checks_pass(state, record);
+        let lasts = !is_over && !passes && goes_on;
         lasts.then_some(turn)
     }
 }
@@ -223,7 +282,7 @@ fn rests_since(state: &State, row: &Task, run: &Attempt) -> Option<Timestamp> {
 /// the row was made for: a conflict can come or go between two of its runs.
 fn behind(state: &State, record: &LandingRecord, fix: &FixOf) -> Option<RepairHold> {
     let (reason, _) = to_repair(state, record, state.repos.get(&fix.repo)?).ok()?;
-    if reason != FixReason::Checks {
+    if !reason.can_be_of_the_repo() {
         return None;
     }
     let holder = Turn::of(state, &fix.repo)?.row;
@@ -250,7 +309,7 @@ pub(super) fn is_not_needed(
     let has_other_head = record.head_sha != fix.head_sha;
     let repo = state.repos.get(&fix.repo);
     let now = repo.and_then(|repo| to_repair(state, record, repo).ok());
-    let has_other_fault = now.is_some_and(|(reason, _)| reason != fix.reason);
+    let has_other_fault = now.is_some_and(|(reason, _)| !reason.is_same_fault(&fix.reason));
     if !had_a_run(state, row) && (has_other_head || has_other_fault) {
         return true;
     }

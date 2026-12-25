@@ -499,7 +499,7 @@ fn disarm_requested(reason: DisarmReason) -> EventBody {
 }
 
 fn disarmed(reason: DisarmReason) -> EventBody {
-    EventBody::LanderDisarmed(disarm(reason))
+    took_out(disarm(reason))
 }
 
 /// The core armed `HEAD`, GitHub did not queue it, and the core takes that arm

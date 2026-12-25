@@ -11,10 +11,10 @@ use crate::ids::{
 use crate::knobs;
 use crate::landing::REVIEW;
 use crate::model::{
-    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Checkout, CleanupOf, Conclusion,
-    CoreConfig, Effect, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties, HostState,
-    JobKind, JobState, KeptPath, KillReason, LandingState, LastRemoval, LimitSource, Limits,
-    MergeState, PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason,
+    Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Check, Checkout, CleanupOf,
+    Conclusion, CoreConfig, Effect, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties,
+    HostState, JobKind, JobState, KeptPath, KillReason, LandingState, LastRemoval, LimitSource,
+    Limits, MergeState, PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason,
     ReleaseCause, Resources, ReviewSubject, RevokeOutcome, RulingRef, RunningAttempt, RuntimeInfo,
     SampleSource, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless,
     Tier, Totals, Until, UsageWindow,
@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 51;
+pub const STATE_VERSION: u32 = 52;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -885,16 +885,88 @@ pub enum AutoMerge {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removals {
     pub latest: LastRemoval,
-    /// GitHub named `latest`, or named it again, since the head came and since
-    /// the last arm ended. So a later removal is about the head, and is not the
-    /// core's own.
-    pub settled: bool,
+    /// Whose the next later removal is.
+    pub next: NextRemoval,
+    /// `latest` is what ended the entry of the head: GitHub named it after the
+    /// queue held that entry. The word can come some answers after the end.
+    pub is_named: bool,
+    /// GitHub named `latest` for the head in an answer that still showed an entry.
+    /// It counts once the entry is gone, if GitHub names no later one.
+    pub came_with_entry: bool,
+    /// The core cannot tell whether its own last disarm took the entry out
+    /// (F6-J185).
+    pub is_in_doubt: bool,
+    /// GitHub's words for the removals after which the core armed the head again,
+    /// oldest first (F6-J180). At most [`knobs::QUEUE_REARMS_MAX`].
+    pub rearmed: Vec<String>,
+}
+
+/// Whose removal it is when GitHub names a later one than `Removals::latest`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum NextRemoval {
+    /// It can be from before the head came: no answer about the head named the
+    /// last removal yet.
+    FromBefore,
+    /// The head's.
+    OfTheHead,
+    /// The core took an entry out itself, and GitHub did not name that yet.
+    TheCores {
+        /// When the core's next arm was read back.
+        armed_at: Option<Timestamp>,
+    },
+    /// A disarm runs, and its read-back says whose it is.
+    Asked {
+        /// GitHub named a later one since the core asked for the disarm.
+        came: bool,
+        /// GitHub did not name the removal by an earlier disarm yet.
+        owed: bool,
+    },
+}
+
+impl Removals {
+    /// Nothing of an earlier head, or of a pull request that closed, counts.
+    pub(crate) fn start_again(&mut self) {
+        self.next = match self.next {
+            NextRemoval::OfTheHead => NextRemoval::FromBefore,
+            NextRemoval::Asked { owed, .. } => NextRemoval::Asked { came: false, owed },
+            other @ (NextRemoval::FromBefore | NextRemoval::TheCores { .. }) => other,
+        };
+        self.came_with_entry = false;
+        self.is_in_doubt = false;
+        self.is_named = false;
+        self.rearmed.clear();
+    }
+
+    /// GitHub's word for the end of the head's last entry, and the checks that
+    /// failed there. `None` while it did not name them.
+    pub(crate) fn named(&self) -> Option<(&str, &[Check])> {
+        match &self.latest {
+            LastRemoval::Removed { reason, failed, .. } if self.is_named => Some((reason, failed)),
+            LastRemoval::Removed { .. } | LastRemoval::Unknown | LastRemoval::Never => None,
+        }
+    }
+
+    /// Whether a person took the head out, or emptied the queue.
+    pub(crate) fn is_by_a_person(&self) -> bool {
+        self.is_named && self.latest.is_by_a_person()
+    }
+
+    /// Whether the core arms the head once more after its last removal: the
+    /// first time for each word, if no person did it.
+    pub(crate) fn allows_an_arm(&self) -> bool {
+        self.named().is_some_and(|(reason, _)| {
+            !self.is_by_a_person()
+                && self.rearmed.len() < knobs::QUEUE_REARMS_MAX
+                && !self.rearmed.iter().any(|before| before == reason)
+        })
+    }
 }
 
 /// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
 /// newest observed head. `arm_requested`, `was_queued`, `was_armed`,
-/// `unqueued`, `unqueued_arms`, `removals.settled` and `refusal` hold for that
-/// head only and reset when it changes; `auto_merge`, `disarm_requested`,
+/// `unqueued`, `unqueued_arms`, `refusal` and all of `removals` but its `latest`
+/// hold for that head only and reset when it changes; `auto_merge`, `disarm_requested`,
 /// `arm_ended`, `removals.latest` and `attested` are about the PR and outlive
 /// a head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1080,6 +1152,15 @@ impl LandingRecord {
                 .flatten()
                 .any(|since| last.observed_at < since && since <= asked_at)
         })
+    }
+
+    /// Whether the head's entry in the merge queue is gone, and GitHub has not
+    /// named the removal. It can have been a person (F6-J181).
+    pub(crate) fn left_without_a_word(&self) -> bool {
+        let last = self.observation.as_ref();
+        self.was_queued
+            && !self.removals.is_named
+            && last.is_some_and(|last| last.queue_entry.is_none())
     }
 
     /// Whether GitHub shows an entry in the merge queue that the arm which

@@ -329,7 +329,7 @@ fn a_disarm_takes_the_queue_commit_back_until_the_core_arms_again() {
     let pending = owed(&sim);
     sim.input(armed(HEAD));
     let rebuilt = sim.input(in_queue(HEAD, Some(Q2)));
-    let on_disarm = sim.input(EventBody::LanderDisarmed(disarm));
+    let on_disarm = sim.input(took_out(disarm));
     let after = sim.input(in_queue(HEAD, Some(Q2)));
     sim.input(observed(seen(7, HEAD)));
     sim.input(arm_requested());
@@ -468,7 +468,7 @@ fn a_landing_stop_holds_the_status_of_a_queue_commit_and_not_that_of_a_head() {
 }
 
 fn taken_out_by_the_stop() -> EventBody {
-    EventBody::LanderDisarmed(LanderDisarm {
+    took_out(LanderDisarm {
         pr: pr(7),
         head_sha: HEAD.into(),
         reason: DisarmReason::LandingStop,
@@ -1003,7 +1003,7 @@ fn a_queued_head_is_taken_out_once_when_its_row_leaves_running() {
     };
 
     let on_death = sim.input(death(at, Cause::Network));
-    sim.input(EventBody::LanderDisarmed(disarm.clone()));
+    sim.input(took_out(disarm.clone()));
     let after = sim.input(observed(seen(7, HEAD)));
 
     assert!(!names(&while_live).contains(&"lander.disarm_requested"));

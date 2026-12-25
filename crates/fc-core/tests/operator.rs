@@ -3188,9 +3188,10 @@ const END: Timestamp = Timestamp(4_101_814_800_000);
 const HARD_EFFECT: &str = "nothing is launched: no task, no repair of a pull request, no review and no `unstick`. \
     Runs that are assigned or running go on until they end, 0 now, and none follows them, also \
     not after a handover. Merging goes on. All of them have ended when `core queue` starts with \
-    `0 running`. What waits starts by itself after the end of the STOP";
+    `0 running`, but a run on a lost host, or one that the alert `kill-unanswered` names, may still \
+    live. What waits starts by itself after the end of the STOP";
 const LANDING_EFFECT: &str = "the core arms nothing, also no repaired pull request, and takes \
-    out the heads that it armed. Jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still \
+    out the heads that it armed, and those ready to land that somebody else queued before the STOP. Jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still \
     merge: look at its merged pull requests in a few minutes";
 
 #[tokio::test]

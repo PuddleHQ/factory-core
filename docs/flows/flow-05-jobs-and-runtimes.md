@@ -1177,6 +1177,7 @@ branch from the owner's on the same host (F5-J110, above).
 |---|---|---|
 | `findings.txt` | the review that blocks the head, as in `previous-verdict.txt` | the reason is `block` |
 | `queue-removal.txt` | GitHub's word for the removal | the reason is `queue-removal` and GitHub gave one |
+| `queue-checks.txt` | the name and the run id of each check that did not pass on the commit of the queue | the reason is `queue-removal` and GitHub named one |
 | `checks.txt` | the name and the run id of each required check that fails on the head when the run starts | a check failed, whatever the reason |
 | `task.txt` | the title and the text of the row in `fix_of` | always |
 | `task-brief.txt` | the brief of that row | always |

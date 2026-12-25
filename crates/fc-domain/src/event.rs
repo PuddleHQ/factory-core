@@ -15,15 +15,16 @@ use crate::payload::{
     DirectiveDelivered, DirectiveIssued, EffectFailed, EffectGivenUp, EffectRetried, FillStopped,
     GhPoll, GhRateLimited, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
     HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
-    JobFinished, JudgmentFlagged, JudgmentRecorded, LanderArm, LanderDisarm, LanderPrecheckRefused,
-    PrClose, PrClosed, PrHeadAttested, PrObserved, PrOpenRequested, PrReadBack, PrUnreadable,
-    QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged, ReservationReleased,
-    ResourceSampled, ResultApplied, ResultReceived, ResultRefused, ReviewStatus, RulesObserved,
-    RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse,
-    RuntimeTurn, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested,
-    TaskPrLinked, TaskPrUnlinked, TaskPriorityChanged, TaskStateChanged, TaskUnstickCancelled,
-    TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered,
-    TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    JobFinished, JudgmentFlagged, JudgmentRecorded, LanderArm, LanderDisarm, LanderDisarmed,
+    LanderPrecheckRefused, PrClose, PrClosed, PrHeadAttested, PrObserved, PrOpenRequested,
+    PrReadBack, PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
+    ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
+    ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
+    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, TaskCreated,
+    TaskDepChanged, TaskDropRequested, TaskPrLinked, TaskPrUnlinked, TaskPriorityChanged,
+    TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted,
+    TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown,
+    UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -162,6 +163,24 @@ const UPCASTERS: &[Upcaster] = &[
         event_type: "gh.pr_observed",
         from_version: 4,
         apply: |old| with_field(old, "last_removal", Value::String("unknown".into())),
+    },
+    // F6-J183: v5 did not record which checks failed in the queue.
+    Upcaster {
+        event_type: "gh.pr_observed",
+        from_version: 5,
+        apply: |mut old| {
+            if let Some(Value::Object(removed)) = old.pointer_mut("/last_removal/removed") {
+                removed.insert("failed".into(), Value::Array(Vec::new()));
+            }
+            old
+        },
+    },
+    // F6-J185: v1 did not say whether the disarm took an entry out. The core
+    // took each removal after it for its own.
+    Upcaster {
+        event_type: "lander.disarmed",
+        from_version: 1,
+        apply: |old| with_field(old, "entry", Value::String("taken-out".into())),
     },
     // A v1 job always linked a task and was a worker; in v2 a job has a
     // task or a subject. Every v1 payload is a v2 payload.
@@ -436,7 +455,7 @@ catalogue! {
     Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
     Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
     Decision "pr.head_attested"        v 1 => PrHeadAttested(PrHeadAttested),
-    Input    "gh.pr_observed"          v 5 => GhPrObserved(PrObserved),
+    Input    "gh.pr_observed"          v 6 => GhPrObserved(PrObserved),
     Input    "gh.pr_unreadable"        v 1 => GhPrUnreadable(PrUnreadable),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
     Input    "gh.rules_observed"       v 1 => GhRulesObserved(RulesObserved),
@@ -446,7 +465,7 @@ catalogue! {
     Decision "lander.arm_requested"    v 1 => LanderArmRequested(LanderArm),
     Input    "lander.armed"            v 1 => LanderArmed(LanderArm),
     Decision "lander.disarm_requested" v 1 => LanderDisarmRequested(LanderDisarm),
-    Input    "lander.disarmed"         v 1 => LanderDisarmed(LanderDisarm),
+    Input    "lander.disarmed"         v 2 => LanderDisarmed(LanderDisarmed),
     Decision "pr.close_requested"      v 1 => PrCloseRequested(PrClose),
     Input    "pr.closed"               v 1 => PrClosed(PrClosed),
     Decision "review.status_requested" v 1 => ReviewStatusRequested(ReviewStatus),
@@ -591,10 +610,47 @@ mod tests {
 
         assert_eq!(
             (&was_on["type"], &was_on["version"]),
-            (&json!("gh.pr_observed"), &json!(5))
+            (&json!("gh.pr_observed"), &json!(6))
         );
         assert_eq!(was_on["payload"]["auto_merge"], json!(true));
         assert_eq!(was_off["payload"]["auto_merge"], json!(false));
+    }
+
+    /// F6-J183: v5 did not say which checks failed in the merge queue.
+    #[test]
+    fn a_v5_observation_keeps_its_last_removal_and_names_no_failed_check() {
+        let shown = |last_removal: Value| {
+            let mut stored = observed_v1(&json!(true));
+            stored.version = 5;
+            stored.payload["merge_state"] = json!("clean");
+            stored.payload["last_removal"] = last_removal;
+            upcast(stored)["payload"]["last_removal"].clone()
+        };
+
+        assert_eq!(
+            shown(json!({"removed": {"at": "t1", "reason": "failed_checks"}})),
+            json!({"removed": {"at": "t1", "reason": "failed_checks", "failed": []}})
+        );
+        for silent in ["never", "unknown"] {
+            assert_eq!(shown(json!(silent)), json!(silent));
+        }
+    }
+
+    /// The core took each removal after a disarm for its own then.
+    #[test]
+    fn a_v1_read_back_of_a_disarm_took_an_entry_out() {
+        let stored = Envelope {
+            event_type: "lander.disarmed".into(),
+            version: 1,
+            payload: json!({"pr": {"repo": "acme/widgets", "number": 7}, "head_sha": "h2",
+                "reason": "landing-stop"}),
+        };
+
+        let now = upcast(stored);
+
+        assert_eq!(now["version"], json!(2));
+        assert_eq!(now["payload"]["entry"], json!("taken-out"));
+        assert_eq!(now["payload"]["reason"], json!("landing-stop"));
     }
 
     #[test]

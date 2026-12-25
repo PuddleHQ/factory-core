@@ -3,7 +3,9 @@
 use super::Batch;
 use crate::event::EventBody;
 use crate::ids::{HostId, PrRef, TaskId};
-use crate::landing::{lacks_only_the_verdict, may_arm, own_verdict, owns};
+use crate::landing::{
+    goes_back, is_queued_by_another, lacks_only_the_verdict, may_arm, own_verdict, owns,
+};
 use crate::model::{
     BlockedReason, CleanupOf, CloseReason, DisarmReason, DropReason, JobState, LandingState,
     PrecheckRule, StopScope, TaskState, TransitionCause, UnlinkReason,
@@ -12,7 +14,7 @@ use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, PrClose, TaskPrLinked,
     TaskPrUnlinked, TaskStateChanged,
 };
-use crate::state::{Attempt, AttemptState, AutoMerge, Owner, State, Task};
+use crate::state::{Attempt, AttemptState, AutoMerge, LandingRecord, Owner, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
@@ -195,6 +197,8 @@ pub(crate) fn disarm(state: &State) -> Batch {
             _ if armed_unreviewed => DisarmReason::Unreviewed,
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
+            // A person took the head out, so the arm of the core is over (F6-J181).
+            AutoMerge::Armed { .. } if record.removals.is_by_a_person() => DisarmReason::NotArmed,
             _ if by_the_core && !owned => DisarmReason::NotArmed,
             _ if by_the_core && state.stop_is_on(&StopScope::Landing) => DisarmReason::LandingStop,
             _ if record.is_passed_over() => DisarmReason::NotQueued,
@@ -222,12 +226,21 @@ pub(crate) fn disarm(state: &State) -> Batch {
 /// A head that lacks only the core's verdict is pre-checked too, and never
 /// armed. One that P1 to P7 refuse gets no review, so it would never be green,
 /// and nothing would name it (F6-J100).
+///
+/// A head that the merge queue took out goes back (F6-J180), also if auto-merge is
+/// still on by the core's own arm: the new request is what counts it.
+///
+/// One that somebody else put in the queue becomes the core's (F6-J184): the
+/// queue's commit gets its `review` only for an arm of the core.
 pub(crate) fn lander(state: &State) -> Batch {
+    let is_off = |l: &LandingRecord| l.auto_merge == AutoMerge::Off;
     for record in state
         .landings
         .iter()
-        .filter(|l| l.state == LandingState::Green || lacks_only_the_verdict(state, l))
-        .filter(|l| l.auto_merge == AutoMerge::Off)
+        .filter(|l| {
+            let is_ready = l.state == LandingState::Green || lacks_only_the_verdict(state, l);
+            is_ready && is_off(l) || goes_back(state, l) || is_queued_by_another(state, l)
+        })
         .filter(|l| l.disarm_requested.is_none() && !l.arm_requested)
         .filter(|l| l.close_requested().is_none())
     {

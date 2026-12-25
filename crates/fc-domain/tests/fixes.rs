@@ -295,10 +295,7 @@ fn an_armed_head_is_disarmed_when_a_fix_row_starts_and_not_armed_while_it_runs()
     });
     let at = sim.current(2);
     sim.start(at);
-    sim.input(EventBody::LanderDisarmed(disarm(
-        HEAD,
-        DisarmReason::LiveAttempt,
-    )));
+    sim.input(took_out(disarm(HEAD, DisarmReason::LiveAttempt)));
     let while_it_runs = show_green(&mut sim, HEAD);
 
     assert_eq!(
@@ -1317,6 +1314,29 @@ struct Hub {
     auto_merge: bool,
     ci: Option<Conclusion>,
     conflicts: bool,
+    is_queued: bool,
+    last_removal: LastRemoval,
+    removals: usize,
+}
+
+impl Hub {
+    fn leaves_the_queue(&mut self, reason: &str) {
+        self.is_queued = false;
+        self.removals += 1;
+        self.last_removal = LastRemoval::Removed {
+            at: format!("{:06}", self.removals),
+            reason: reason.into(),
+            failed: vec![],
+        };
+    }
+
+    /// The branch of T-1 is at `head` now. GitHub merges no other one.
+    fn moves_to(&mut self, head: String) {
+        self.head = head;
+        if self.is_queued {
+            self.leaves_the_queue("manual");
+        }
+    }
 }
 
 /// The core starts the fix rows here, for a block, a red check or a conflict.
@@ -1340,6 +1360,9 @@ struct Walk {
     main_commit: u64,
     /// How many rounds there were when a person dropped one.
     rounds_at_the_drop: Option<usize>,
+    /// The head that a person took out of the merge queue, once the core has read
+    /// it, and until somebody puts it back.
+    taken_out: Option<String>,
     pushed: u64,
     reached: BTreeSet<&'static str>,
 }
@@ -1364,6 +1387,9 @@ impl Walk {
                 auto_merge: false,
                 ci: None,
                 conflicts: false,
+                is_queued: false,
+                last_removal: LastRemoval::Never,
+                removals: 0,
             },
             is_reviewed,
             runs: Vec::new(),
@@ -1374,6 +1400,7 @@ impl Walk {
             passed: [].into(),
             main_commit: 0,
             rounds_at_the_drop: None,
+            taken_out: None,
             pushed: 0,
             reached: [].into(),
         }
@@ -1415,8 +1442,15 @@ impl Walk {
         };
         let later = self.runs.iter().skip(self.runs_then);
         let can_push: Vec<_> = later.filter(|at| !self.over.contains(at)).collect();
+        let rearmed = &record.removals.rearmed;
+        let words: BTreeSet<&String> = rearmed.iter().collect();
+        assert!(rearmed.len() <= 2 && words.len() == rearmed.len());
         for sha in arms(decisions) {
             assert_eq!(sha, self.attested, "an arm of a head that is not the last");
+            assert_ne!(Some(sha), self.taken_out.as_deref(), "a person took it out");
+            if !rearmed.is_empty() {
+                self.reached.insert("an arm after a removal");
+            }
             let is_judged = !self.is_reviewed || self.passed.contains(sha);
             assert!(is_judged, "an arm of an unjudged head");
             assert!(can_push.is_empty(), "an arm while {can_push:?} can push");
@@ -1431,7 +1465,8 @@ impl Walk {
         }
         if let [(row, _)] = writers[..] {
             assert!(!record.arm_requested, "an arm while T-{row} can push");
-            let is_on = record.is_armed() || record.was_armed;
+            // An `unstick` of the owner leaves a head in the queue (F6-J70).
+            let is_on = record.is_armed() || record.was_armed && row > 1;
             let is_off = record.disarm_requested.is_some() || !record.is_open();
             assert!(!is_on || is_off, "{record:?} while T-{row} can push");
             if row > 1 && is_on {
@@ -1522,7 +1557,12 @@ impl Walk {
                     continue;
                 }
                 let record = self.sim.state.landing(&pr(7)).unwrap();
-                let is_red = matches!(record.state, LandingState::Red | LandingState::Conflict);
+                let head = Some(&fix.head_sha);
+                assert_ne!(head, self.taken_out.as_ref(), "a person took it out");
+                let is_red = matches!(
+                    record.state,
+                    LandingState::Red | LandingState::Conflict | LandingState::QueueFailed
+                );
                 assert!(
                     is_red || record.head_sha != fix.head_sha,
                     "{run:?} for {record:?}"
@@ -1584,7 +1624,9 @@ impl Walk {
         // No round starts on what the core knows from before its start.
         let seen = record.observation.as_ref().map(|seen| seen.observed_at);
         let is_unread = seen < state.boot.as_ref().map(|boot| boot.at);
-        let is_awaited = state.awaits_head(record, self.sim.clock) || is_unread;
+        // `core status` says it of a head that a landing STOP keeps from its arm.
+        let is_held = state.landing_stop_of(record).is_some();
+        let is_awaited = state.awaits_head(record, self.sim.clock) || is_unread || is_held;
         assert!(is_moving || is_told || is_awaited, "silence: {record:?}");
         let alerts = &state.alerts;
         if alerts
@@ -1628,7 +1670,8 @@ impl Walk {
     fn ends_with_a_word(&mut self) {
         self.sim.assert_replays();
         self.effects();
-        if self.hub.auto_merge && self.hub.state == PrState::Open {
+        let merges = self.hub.auto_merge || self.hub.is_queued;
+        if merges && self.hub.state == PrState::Open {
             self.hub.state = PrState::Merged;
         }
         self.poll();
@@ -1662,6 +1705,11 @@ impl Walk {
         head
     }
 
+    fn moves_to(&mut self, head: String) {
+        self.hub.moves_to(head);
+        self.taken_out = None;
+    }
+
     fn poll(&mut self) {
         let mut shown = seen(7, &self.hub.head);
         shown.observed_at = self.sim.clock;
@@ -1671,7 +1719,78 @@ impl Walk {
         if self.hub.conflicts {
             shown.mergeable = Mergeable::Conflicting;
         }
+        shown.queue_entry = self.hub.is_queued.then(|| QueueEntry {
+            state: "QUEUED".into(),
+            commit_sha: None,
+        });
+        // GitHub leaves it out of some answers.
+        shown.last_removal = match self.dice.below(8) {
+            0 => LastRemoval::Unknown,
+            _ => self.hub.last_removal.clone(),
+        };
         self.input(observed(shown));
+    }
+
+    /// The merge queue goes on. Now and then it fails whatever the core arms.
+    fn the_queue(&mut self) {
+        if self.dice.below(4) > 0 {
+            let words = [
+                "failed_checks",
+                "checks_timed_out",
+                "merge_conflict",
+                "manual",
+            ];
+            let word = self.one_of(&words);
+            return self.the_queue_acts(word);
+        }
+        for _ in 0..6 {
+            self.effects();
+            self.the_queue_acts("failed_checks");
+        }
+    }
+
+    /// The merge queue takes the pull request, or lets go of it. Now and then a
+    /// person does.
+    fn the_queue_acts(&mut self, word: &str) {
+        let is_green = self.hub.ci == Some(Conclusion::Success) && !self.hub.conflicts;
+        if self.hub.state != PrState::Open {
+            return;
+        }
+        if !self.hub.is_queued {
+            let by_a_person = self.dice.below(6) == 0;
+            if is_green && (self.hub.auto_merge || by_a_person) {
+                self.hub.auto_merge = false;
+                self.hub.is_queued = true;
+                self.taken_out = None;
+                self.poll();
+            }
+            return;
+        }
+        self.hub.leaves_the_queue(word);
+        if word == "manual" {
+            // Of a head that the core never saw, GitHub does not say which head the
+            // removal was of.
+            let record = self.sim.state.landing(&pr(7)).unwrap();
+            let is_known = record.head_sha == self.hub.head;
+            let mut shown = record.observation.clone().unwrap();
+            shown.observed_at = self.sim.clock;
+            shown.queue_entry = None;
+            // GitHub can name the removal some answers after the entry is gone. The
+            // core waits for that only if it saw the entry.
+            let is_late = record.was_queued && self.dice.below(3) == 0;
+            if is_late {
+                self.reached.insert("a removal that GitHub names late");
+            } else {
+                shown.last_removal = self.hub.last_removal.clone();
+            }
+            if is_known {
+                self.taken_out = Some(self.hub.head.clone());
+                self.reached.insert("a head that a person took out");
+                self.input(observed(shown));
+            }
+        } else if self.dice.below(2) == 0 {
+            self.poll();
+        }
     }
 
     /// The run of a row goes on, or ends in one of its ways.
@@ -1698,7 +1817,8 @@ impl Walk {
         let how = self.dice.below(6);
         if how == 0 {
             // It pushed, and says nothing of it.
-            self.hub.head = self.new_head();
+            let head = self.new_head();
+            self.moves_to(head);
         }
         if how < 3 {
             let causes = [Cause::Network, Cause::InvalidResult, Cause::BudgetExceeded];
@@ -1708,7 +1828,8 @@ impl Walk {
             return;
         }
         let sha = self.new_head();
-        (self.hub.head, self.attested) = (sha.clone(), sha.clone());
+        self.moves_to(sha.clone());
+        self.attested.clone_from(&sha);
         self.over.insert(at);
         self.runs_then = self.runs.len();
         self.hub.ci = None;
@@ -1733,7 +1854,8 @@ impl Walk {
         }
         let at = self.one_of(&lost);
         if self.dice.below(2) == 0 {
-            self.hub.head = self.new_head();
+            let head = self.new_head();
+            self.moves_to(head);
         } else {
             self.over.insert(at);
             self.input(death(at, Cause::Cancelled));
@@ -1797,8 +1919,11 @@ impl Walk {
     fn effects(&mut self) {
         for intent in self.sim.state.outbox() {
             if let Intent::Arm { pr, head_sha } = intent {
-                if head_sha == self.hub.head {
-                    self.hub.auto_merge = true;
+                // The core takes over an entry that is there, and makes none.
+                let record = self.sim.state.landing(&pr).unwrap();
+                let takes_over = record.state == LandingState::Queued;
+                if head_sha == self.hub.head && (!takes_over || self.hub.is_queued) {
+                    self.hub.auto_merge = !takes_over;
                     self.input(EventBody::LanderArmed(LanderArm { pr, head_sha }));
                 }
             } else if let Intent::Disarm {
@@ -1808,11 +1933,21 @@ impl Walk {
             } = intent
             {
                 self.hub.auto_merge = false;
-                self.input(EventBody::LanderDisarmed(LanderDisarm {
+                let mut entry = EntryAtDisarm::NotThere;
+                if self.hub.is_queued {
+                    self.hub.leaves_the_queue("manual");
+                    entry = EntryAtDisarm::TakenOut;
+                }
+                // The answer of the first try was lost.
+                if self.dice.below(8) == 0 {
+                    entry = EntryAtDisarm::NotKnown;
+                }
+                let disarm = LanderDisarm {
                     pr,
                     head_sha,
                     reason,
-                }));
+                };
+                self.input(EventBody::LanderDisarmed(LanderDisarmed { disarm, entry }));
             }
         }
     }
@@ -1845,12 +1980,15 @@ impl Walk {
             4 => {
                 let old = self.one_of(&self.heads.clone());
                 let heads = [self.new_head(), self.attested.clone(), old];
-                self.hub.head = self.one_of(&heads);
+                let head = self.one_of(&heads);
+                self.moves_to(head);
             }
             5 => {
                 let scopes = [StopScope::Hard, StopScope::Landing, StopScope::Repairs];
                 let scope = self.one_of(&scopes);
-                self.command(if self.sim.state.stop_is_on(&scope) {
+                let is_on = self.sim.state.stop_is_on(&scope);
+                let is_freeze = scope == StopScope::Landing && !is_on;
+                self.command(if is_on {
                     EventBody::StopCleared(StopCleared { scope })
                 } else {
                     let until = T0 + Span::hours(9);
@@ -1861,6 +1999,10 @@ impl Walk {
                         reason,
                     })
                 });
+                // A person takes the head out before the core does.
+                if is_freeze && self.hub.is_queued {
+                    self.the_queue_acts("manual");
+                }
             }
             6 if self.hub.state != PrState::Merged => {
                 let states = [
@@ -1870,6 +2012,8 @@ impl Walk {
                     PrState::Merged,
                 ];
                 self.hub.state = self.one_of(&states);
+                self.hub.is_queued = false;
+                self.taken_out = None;
             }
             _ => {
                 let ends = [
@@ -1884,10 +2028,13 @@ impl Walk {
     }
 
     fn step(&mut self) {
-        match self.dice.below(14) {
+        match self.dice.below(16) {
             0 if self.dice.below(3) == 0 => self.a_restart(),
             0 => {
                 self.hub.conflicts = !self.hub.conflicts;
+                if self.hub.conflicts && self.hub.is_queued {
+                    self.hub.leaves_the_queue("merge_conflict");
+                }
                 self.poll();
             }
             1..=3 => self.a_run(),
@@ -1906,6 +2053,7 @@ impl Walk {
             10 => self.somebody_acts(),
             11 => self.a_lost_run(),
             12 if self.dice.below(3) == 0 => self.a_new_session(),
+            13 | 14 => self.the_queue(),
             _ => {
                 let mins = self.one_of(&[1, 5, 15]);
                 let decisions = self.sim.wait(Span::mins(mins));
@@ -1919,7 +2067,7 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
     let mut reached = BTreeSet::new();
     for seed in seeds {
         let mut walk = Walk::new(seed);
-        for _ in 0..150 {
+        for _ in 0..170 {
             walk.step();
         }
         walk.ends_with_a_word();
@@ -1937,14 +2085,18 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
         "a fix row that nobody needs any more",
         "a fix row that the next one ended",
         "a fix row that the owner overtook",
+        "a head that a person took out",
         "a lost run that holds a green head",
+        "a removal that GitHub names late",
         "a repair that waits for a hard STOP",
         "a round for a block",
         "a round for a check",
         "a round for a conflict",
+        "a round for a queue removal",
         "a round that waits for the end of a STOP",
         "a third round",
         "an arm",
+        "an arm after a removal",
     ];
     assert_eq!(reached, BTreeSet::from(all));
 }
@@ -1970,8 +2122,8 @@ fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_90_to
 }
 
 #[test]
-fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_120_to_149() {
-    no_head_is_armed_beside_a_run(120..150);
+fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_120_to_155() {
+    no_head_is_armed_beside_a_run(120..156);
 }
 
 // ---------- who makes such a row ----------

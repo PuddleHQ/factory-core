@@ -434,8 +434,8 @@ fn no_repair_goes_on_for_a_head_that_the_merge_queue_took_out() {
     sim.wait(Span::hours(3));
 
     assert_eq!(while_queued, (Some(NOT_RED.to_owned()), 0));
-    assert_eq!((held(&sim, 2), runs(&sim, 2)), (Some(TAKEN_OUT.into()), 1));
-    let detail = left(HEAD, 1, &format!("T-2 does not start: {TAKEN_OUT}"));
+    assert_eq!((held(&sim, 2), runs(&sim, 2)), (Some(NOT_NAMED.into()), 1));
+    let detail = left(HEAD, 1, &format!("T-2 does not start: {NOT_NAMED}"));
     assert_eq!(
         alerts(&sim),
         [(AlertKind::PrQueueFailed, 7, detail.as_str())]

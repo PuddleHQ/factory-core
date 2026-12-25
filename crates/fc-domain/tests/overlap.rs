@@ -478,7 +478,8 @@ fn of_two_rows_that_are_ready_in_one_pass_the_first_launches() {
 #[test]
 fn a_pull_request_that_left_the_merge_queue_keeps_its_files_and_its_place_until_it_merges() {
     let ways = [
-        ("failed_checks", LandingState::QueueFailed),
+        ("failed_checks", LandingState::Green),
+        ("manual", LandingState::QueueFailed),
         ("merged", LandingState::Queued),
     ];
     let lists = [
@@ -503,6 +504,7 @@ fn a_pull_request_that_left_the_merge_queue_keeps_its_files_and_its_place_until_
         seen.last_removal = LastRemoval::Removed {
             at: "2026-12-24T01:19:03Z".into(),
             reason: (*reason).into(),
+            failed: Vec::new(),
         };
         sim.input(observed(seen.clone()));
 
