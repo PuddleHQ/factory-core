@@ -213,7 +213,8 @@ add`, and the driver's `core task unstick` — are specified in
 [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification)
 (**judgment**, J86). The same table has `core task drop`,
 `core task remove-dep`, `core task set-priority`, `core decision answer`, `withdraw`,
-`mark-fundamental`, `mark-irreversible` and `redraft`, and `core judgment flag` of the MWE.
+`mark-fundamental`, `mark-irreversible`, `redraft`, `list`, `next` and `show`, and
+`core judgment flag` of the MWE.
 
 ## Lander
 

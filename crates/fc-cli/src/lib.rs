@@ -289,7 +289,14 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
     )]
     if !matches!(
         cli.command,
-        Command::Status | Command::Queue | Command::Judgment(JudgmentCommand::Show { .. })
+        Command::Status
+            | Command::Queue
+            | Command::Judgment(JudgmentCommand::Show { .. })
+            | Command::Decision(
+                DecisionCommand::List { .. }
+                    | DecisionCommand::Next(_)
+                    | DecisionCommand::Show { .. }
+            )
     ) {
         eprint!(
             "{}",
@@ -862,6 +869,13 @@ fn is_unseen(c: char) -> bool {
 /// come from outside, and a newline in one would forge a line.
 #[must_use]
 pub fn one_line(line: &str) -> String {
+    let mut out = escaped(line);
+    out.push('\n');
+    out
+}
+
+/// The text with what a person would not see escaped.
+fn escaped(line: &str) -> String {
     let mut out = String::new();
     for c in line.chars() {
         if is_unseen(c) {
@@ -870,6 +884,5 @@ pub fn one_line(line: &str) -> String {
             out.push(c);
         }
     }
-    out.push('\n');
     out
 }

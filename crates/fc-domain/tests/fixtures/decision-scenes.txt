@@ -1,0 +1,392 @@
+=== the driver's
+[whose] D-1 is the driver's decision.
+Nobody found that it sets the direction or that it cannot be undone. So the driver can answer it, and the user can too.
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+--- the driver reads
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+=== the user's
+[elsewhere] Not in this list: decision D-1 (the user's).
+[whose] D-1 is the user's decision, because it sets the direction (fundamental).
+The mark `fundamental` comes from the driver, at +1m. The reason:
+| it sets the direction
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+--- the driver reads
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
+
+Only the user can choose these. With the user's own token, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft. It keeps every option of this draft.
+=== the judge of the newest draft runs
+[elsewhere] Not in this list: decision D-1 (draft 1 is not judged yet).
+[whose] D-1 is not rated yet: the judge of draft 1 has not finished, and what it finds can still make this the user's decision.
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: the recommended option can apply by itself if the judge of draft 1 agrees. Otherwise D-1 stays open.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+--- the driver reads
+If nobody answers: the recommended option can apply by itself if the judge of draft 1 agrees. Otherwise D-1 stays open.
+
+Wait for the judge of draft 1. Until it has finished, only the user can answer, with the user's own token:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+=== the judge runs, and B is fundamental
+[elsewhere] Not in this list: decision D-1 (draft 1 is not judged yet).
+[whose] D-1 is not rated yet: the judge of draft 1 has not finished, and what it finds can still make this the user's decision.
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: the recommended option can apply by itself if the judge of draft 1 agrees. Otherwise D-1 stays open.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+--- the driver reads
+If nobody answers: the recommended option can apply by itself if the judge of draft 1 agrees. Otherwise D-1 stays open.
+
+Wait for the judge of draft 1. Until it has finished, only the user can answer, with the user's own token:
+    core decision answer D-1 --draft 1 --option A
+Only the user can choose this one. With the user's own token, run this. An answer is final:
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+=== the judge of an old draft runs
+[elsewhere] Not in this list: decision D-1 (draft 1 is not judged yet).
+[whose] D-1 is not rated yet: the judge of draft 1 has not finished, and what it finds can still make this the user's decision.
+Option B, which is recommended:
+Option A:
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: nothing is chosen before the judge of draft 1 has finished.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 2 --option B
+    core decision answer D-1 --draft 2 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+--- the driver reads
+If nobody answers: nothing is chosen before the judge of draft 1 has finished.
+
+Wait for the judge of draft 1. Until it has finished, only the user can answer, with the user's own token:
+    core decision answer D-1 --draft 2 --option B
+    core decision answer D-1 --draft 2 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+=== draft 2 is being written
+[elsewhere] Not in this list: decision D-1 (draft 2 is not written yet).
+[whose] D-1 is not rated yet: the drafter of draft 2 has not finished, and what it finds can still make this the user's decision.
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: nothing is chosen before draft 2 is written.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 is being written.
+--- the driver reads
+If nobody answers: nothing is chosen before draft 2 is written.
+
+Wait for the drafter of draft 2. Until it is rated, only the user can answer, with the user's own token:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 is being written.
+=== the user's, and draft 2 is being written
+[elsewhere] Not in this list: decision D-1 (the user's).
+[whose] D-1 is the user's decision, because it sets the direction (fundamental).
+The mark `fundamental` comes from the driver, at +1m. The reason:
+| it sets the direction
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 is being written.
+--- the driver reads
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
+
+Only the user can choose these. With the user's own token, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 is being written.
+=== the drafter of draft 2 failed
+[elsewhere] Not in this list: decision D-1 (draft 2 failed, and a new one has to be ordered).
+[whose] D-1 is not rated yet: the drafter of draft 2 failed, and only a new draft can rate it.
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: nothing happens until somebody orders a new draft: `core decision redraft D-1`.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 failed. If no option fits, `core decision redraft D-1` orders a new draft.
+--- the driver reads
+If nobody answers: nothing happens until somebody orders a new draft: `core decision redraft D-1`.
+
+To order a new draft, run `core decision redraft D-1`. Until it is rated, only the user can answer, with the user's own token:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+=== the user's, and the drafter of draft 2 failed
+[elsewhere] Not in this list: decision D-1 (the user's).
+[whose] D-1 is the user's decision, because it sets the direction (fundamental).
+The mark `fundamental` comes from the driver, at +1m. The reason:
+| it sets the direction
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 failed. If no option fits, `core decision redraft D-1` orders a new draft.
+--- the driver reads
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
+
+Only the user can choose these. With the user's own token, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 failed. If no option fits, `core decision redraft D-1` orders a new draft. It keeps every option of this draft.
+=== the user's, and held
+[elsewhere] Not in this list: decision D-1 (the user's, held until T-9 ends).
+[whose] D-1 is the user's decision, because it sets the direction (fundamental).
+It is held until T-9 has ended.
+The mark `fundamental` comes from the driver, at +1m. The reason:
+| it sets the direction
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The task that it waits for:
+  T-9 (queued):
+| task 9
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+--- the driver reads
+If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The task that it waits for:
+  T-9 (queued):
+| task 9
+
+Only the user can choose these. With the user's own token, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+=== not rated, and held
+[elsewhere] Not in this list: decision D-1 (draft 1 is not judged yet, held until T-9 ends).
+[whose] D-1 is not rated yet: the judge of draft 1 has not finished, and what it finds can still make this the user's decision.
+It is held until T-9 has ended.
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The task that it waits for:
+  T-9 (queued):
+| task 9
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+--- the driver reads
+If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The task that it waits for:
+  T-9 (queued):
+| task 9
+
+Wait for the judge of draft 1. Until it has finished, only the user can answer, with the user's own token:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+=== held, and draft 2 is being written
+[elsewhere] Not in this list: decision D-1 (draft 2 is not written yet, held until T-9 ends).
+[whose] D-1 is not rated yet: the drafter of draft 2 has not finished, and what it finds can still make this the user's decision.
+It is held until T-9 has ended.
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The task that it waits for:
+  T-9 (queued):
+| task 9
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+--- the driver reads
+If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The task that it waits for:
+  T-9 (queued):
+| task 9
+
+Wait for the drafter of draft 2. Until it is rated, only the user can answer, with the user's own token:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+=== held, and the drafter of draft 2 failed
+[elsewhere] Not in this list: decision D-1 (draft 2 failed, held until T-9 ends).
+[whose] D-1 is not rated yet: the drafter of draft 2 failed, and only a new draft can rate it.
+It is held until T-9 has ended.
+Option A, which is recommended:
+Option B:
+--- the user reads
+If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The task that it waits for:
+  T-9 (queued):
+| task 9
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+--- the driver reads
+If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The task that it waits for:
+  T-9 (queued):
+| task 9
+
+A new draft is ordered when T-9 is done. Until it is rated, only the user can answer, with the user's own token:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+=== a default that applies
+[elsewhere] The recommended option applies already, and nobody has to answer: D-1.
+[whose] D-1 is the driver's decision.
+Nobody found that it sets the direction or that it cannot be undone. So the driver can answer it, and the user can too.
+Option A, which is recommended and applies now:
+Option B:
+--- the user reads
+If nobody answers: option "A" is the default of D-1 and applies now. It goes on applying.
+
+Only option A can be chosen now. It applies already, and no other option can replace it yet. To choose another one later, do not answer now.
+To answer, run this. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+To stop it until the user answers, run `core decision mark-fundamental D-1 --reason <why>`.
+--- the driver reads
+If nobody answers: option "A" is the default of D-1 and applies now. It goes on applying.
+
+Only option A can be chosen now. It applies already, and no other option can replace it yet. To choose another one later, do not answer now.
+To answer, run this. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+To stop it until the user answers, run `core decision mark-fundamental D-1 --reason <why>`.
+=== a suspended default
+[elsewhere] Not in this list: decision D-1 (the user's).
+[whose] D-1 is the user's decision, because it sets the direction (fundamental).
+The mark `fundamental` comes from the driver, at +1m. The reason:
+| it sets the direction
+Option A, which is recommended and was applied before:
+Option B:
+--- the user reads
+If nobody answers: option "A" was the default of D-1, and it waits for the user's answer. Tasks that have not started stand still, and running ones go on.
+
+Only option A can be chosen now. It was applied before, and no other option can replace it yet. To choose another one later, do not answer now.
+To answer, run this. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+--- the driver reads
+If nobody answers: option "A" was the default of D-1, and it waits for the user's answer. Tasks that have not started stand still, and running ones go on.
+
+Only option A can be chosen now. It was applied before, and no other option can replace it yet. To choose another one later, do not answer now.
+Only the user can choose this one. With the user's own token, run this. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+=== a suspended default, and draft 2 recommends another option
+[elsewhere] Not in this list: decision D-1 (the user's).
+[whose] D-1 is the user's decision, because it sets the direction (fundamental).
+The mark `fundamental` comes from the driver, at +1m. The reason:
+| it sets the direction
+Option B, which is recommended:
+Option A, which was applied before:
+Option A, which is recommended and was applied before:
+Option B:
+--- the user reads
+If nobody answers: option "A" was the default of D-1, and it waits for the user's answer. Tasks that have not started stand still, and running ones go on.
+
+Only option A can be chosen now. It was applied before, and no other option can replace it yet. Draft 2 recommends option B: to choose B later, do not answer now.
+To answer, run this. An answer is final:
+    core decision answer D-1 --draft 2 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+--- the driver reads
+If nobody answers: option "A" was the default of D-1, and it waits for the user's answer. Tasks that have not started stand still, and running ones go on.
+
+Only option A can be chosen now. It was applied before, and no other option can replace it yet. Draft 2 recommends option B: to choose B later, do not answer now.
+Only the user can choose this one. With the user's own token, run this. An answer is final:
+    core decision answer D-1 --draft 2 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+=== a suspended default, and draft 2 is being written
+[elsewhere] Not in this list: decision D-1 (the user's).
+[whose] D-1 is the user's decision, because it sets the direction (fundamental).
+The mark `fundamental` comes from the driver, at +1m. The reason:
+| it sets the direction
+Option A, which is recommended and was applied before:
+Option B:
+--- the user reads
+If nobody answers: option "A" was the default of D-1, and it waits for the user's answer. Tasks that have not started stand still, and running ones go on.
+
+Only option A can be chosen now. It was applied before, and no other option can replace it yet. To choose another one later, do not answer now.
+To answer, run this. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 is being written.
+--- the driver reads
+If nobody answers: option "A" was the default of D-1, and it waits for the user's answer. Tasks that have not started stand still, and running ones go on.
+
+Only option A can be chosen now. It was applied before, and no other option can replace it yet. To choose another one later, do not answer now.
+Only the user can choose this one. With the user's own token, run this. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+Draft 2 is being written.

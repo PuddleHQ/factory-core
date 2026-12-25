@@ -2,8 +2,9 @@
 //! what a person reads back. `fc_domain::decision` holds the refusals, which need the state.
 
 use crate::operator::{OperatorService, invalid, judgment_id};
-use crate::stops::{echoed, echoed_to};
-use fc_domain::decision::{Bounded, Words};
+use crate::stops::{echoed, echoed_to, utc};
+use fc_domain::decision::{Bounded, Person, Words};
+use fc_domain::decision_view::{Line, Reader, Sort, View, Which};
 use fc_domain::model::Work;
 use fc_domain::payload::{
     DecisionAnswered, DecisionMarked, DecisionRedraft, DecisionWithdrawn, JobCreated,
@@ -145,6 +146,98 @@ pub(crate) async fn flag(
         event_seq: input.seq,
         duplicate,
     })
+}
+
+pub(crate) fn list(
+    service: &OperatorService,
+    request: Request<pb::DecisionListRequest>,
+) -> Result<pb::DecisionPage, Status> {
+    let reader = reader(service, &request)?;
+    let r = request.into_inner();
+    let mut view = view(&r.whose, &r.sort)?;
+    if r.all {
+        if !r.whose.is_empty() {
+            return Err(invalid("--all and --for do not go together"));
+        }
+        view.which = Which::All;
+    }
+    let skip = usize::try_from(r.skip).unwrap_or(usize::MAX);
+    Ok(page(service.state().decision_list(view, skip, reader)))
+}
+
+pub(crate) fn next(
+    service: &OperatorService,
+    request: Request<pb::DecisionNextRequest>,
+) -> Result<pb::DecisionPage, Status> {
+    let reader = reader(service, &request)?;
+    let r = request.into_inner();
+    let view = view(&r.whose, &r.sort)?;
+    Ok(page(service.state().next_decision(view, reader)))
+}
+
+pub(crate) fn show(
+    service: &OperatorService,
+    request: &Request<pb::DecisionShowRequest>,
+) -> Result<pb::DecisionPage, Status> {
+    let reader = reader(service, request)?;
+    let r = request.get_ref();
+    let id = id(&r.decision_id)?;
+    let state = service.state();
+    let lines = match r.draft_no {
+        0 => state.decision_page(&id, reader),
+        draft_no => state.draft_page(&id, draft_no, reader),
+    };
+    lines
+        .map(page)
+        .map_err(|refused| Status::not_found(refused.0))
+}
+
+fn reader<T>(service: &OperatorService, request: &Request<T>) -> Result<Reader, Status> {
+    Ok(Reader {
+        person: service.holder(request)?.person(),
+        time: utc,
+    })
+}
+
+fn view(whose: &str, sort: &str) -> Result<View, Status> {
+    let which = match whose {
+        "" => Which::Open,
+        "user" => Which::For(Person::User),
+        "driver" => Which::For(Person::Driver),
+        other => {
+            let other = echoed(other);
+            return Err(invalid(format!("--for {other} is not user or driver")));
+        }
+    };
+    let sort = match sort {
+        "" | "blocking" => Sort::Blocking,
+        "priority" => Sort::Priority,
+        other => {
+            let other = echoed(other);
+            return Err(invalid(format!(
+                "--sort {other} is not blocking or priority"
+            )));
+        }
+    };
+    Ok(View { which, sort })
+}
+
+fn page(lines: Vec<Line>) -> pb::DecisionPage {
+    let line = |line| {
+        let (text, quoted, command) = match line {
+            Line::Core(text) => (text, false, false),
+            Line::Command(text) => (text, false, true),
+            Line::Quote(text) => (text, true, false),
+        };
+        pb::DecisionLine {
+            text,
+            quoted,
+            command,
+        }
+    };
+    pb::DecisionPage {
+        lines: lines.into_iter().map(line).collect(),
+    }
 }
 
 /// The title of the chosen option, from the draft that is carried out: an answer

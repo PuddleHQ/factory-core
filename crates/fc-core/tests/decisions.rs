@@ -627,6 +627,61 @@ async fn what_does_not_fit_is_refused_before_it_is_recorded() {
     core.answer(DRIVER, noted(8_000)).await.unwrap();
 }
 
+/// The CLI sends nothing else. Another client of the API can.
+#[tokio::test]
+async fn a_view_that_does_not_exist_is_refused_and_so_is_a_reader_with_no_token() {
+    let core = Core::on(&easy()).await;
+    let list = |whose: &str, sort: &str| pb::DecisionListRequest {
+        whose: whose.into(),
+        sort: sort.into(),
+        skip: 0,
+        all: false,
+    };
+    let next = |whose: &str, sort: &str| pb::DecisionNextRequest {
+        whose: whose.into(),
+        sort: sort.into(),
+    };
+    for (whose, sort, why) in [
+        ("me", "", "--for \"me\" is not user or driver"),
+        ("user", "age", "--sort \"age\" is not blocking or priority"),
+    ] {
+        let refused = (Code::InvalidArgument, why.to_owned());
+        let listed = core
+            .service
+            .decision_list(request(DRIVER, list(whose, sort)));
+        assert_eq!(refusal(listed.await), refused);
+        let first = core
+            .service
+            .decision_next(request(DRIVER, next(whose, sort)));
+        assert_eq!(refusal(first.await), refused);
+    }
+    let both = pb::DecisionListRequest {
+        all: true,
+        ..list("user", "")
+    };
+    let refused = refusal(core.service.decision_list(request(DRIVER, both)).await);
+    let why = "--all and --for do not go together";
+    assert_eq!(refused, (Code::InvalidArgument, why.into()));
+    let service = &core.service;
+    assert!(
+        service
+            .decision_list(request(USER, list("", "")))
+            .await
+            .is_ok()
+    );
+    let show = pb::DecisionShowRequest {
+        decision_id: "D-1".into(),
+        draft_no: 0,
+    };
+    for (code, _) in [
+        refusal(service.decision_list(request("no", list("", ""))).await),
+        refusal(service.decision_next(request("no", next("", ""))).await),
+        refusal(service.decision_show(request("no", show)).await),
+    ] {
+        assert_eq!(code, Code::Unauthenticated);
+    }
+}
+
 #[tokio::test]
 async fn a_note_of_spaces_is_no_note() {
     let core = Core::on(&easy()).await;

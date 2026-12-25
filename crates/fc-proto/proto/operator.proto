@@ -39,10 +39,15 @@ service Operator {
   rpc DecisionWithdraw(DecisionWithdrawRequest) returns (DecisionWithdrawReply);
   // Both tokens. It changes nothing but what JudgmentShow says of the judgment.
   rpc JudgmentFlag(JudgmentFlagRequest) returns (JudgmentFlagReply);
-  // The three reads. They record nothing and carry no key.
+  // The reads. They record nothing and carry no key.
   rpc Status(StatusRequest) returns (StatusReply);
   rpc Queue(QueueRequest) returns (QueueReply);
   rpc JudgmentShow(JudgmentShowRequest) returns (JudgmentShowReply);
+  // Both tokens. The page is for the person of the token: it names only commands
+  // that this person can give, and says when to ask the user.
+  rpc DecisionList(DecisionListRequest) returns (DecisionPage);
+  rpc DecisionNext(DecisionNextRequest) returns (DecisionPage);
+  rpc DecisionShow(DecisionShowRequest) returns (DecisionPage);
 }
 
 message RepoAddRequest {
@@ -189,6 +194,30 @@ message DecisionWithdrawRequest {
   string reason = 3;
 }
 message DecisionWithdrawReply { uint64 event_seq = 1; bool duplicate = 2; }
+
+// The reads of decisions. `whose` is user, driver or empty for every question, and
+// `sort` is blocking, priority or empty for blocking.
+message DecisionListRequest {
+  string whose = 1;
+  string sort = 2;
+  uint32 skip = 3;                     // leaves out the first ones
+  bool all = 4;                        // every decision that is not closed; whose is empty
+}
+message DecisionNextRequest { string whose = 1; string sort = 2; }
+message DecisionShowRequest {
+  string decision_id = 1;              // D-1
+  uint32 draft_no = 2;                 // one draft with nothing left out; 0 for the decision
+}
+message DecisionPage { repeated DecisionLine lines = 1; }
+message DecisionLine {
+  // Not escaped: whoever prints it escapes it.
+  string text = 1;
+  // A run or a person wrote the line. It has to look different from the core's
+  // words.
+  bool quoted = 2;
+  // A command to copy. It must not be broken over two lines.
+  bool command = 3;
+}
 
 message StatusRequest {}
 message StatusReply {

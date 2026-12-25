@@ -3,8 +3,8 @@
 //! id that no decision has.
 
 use crate::decision::{
-    ClosedAs, Decision, DecisionState, Draft, Flag, Mark, MarkedBy, NoOption, Person, Rating,
-    RulingSource, Whose,
+    ClosedAs, Dates, Decision, DecisionState, Draft, Flag, Mark, MarkedBy, NoOption, Person,
+    Rating, RulingSource, Whose,
 };
 use crate::ids::{DecisionId, JobId};
 use crate::model::RulingRef;
@@ -22,6 +22,7 @@ impl State {
     }
 
     pub(super) fn decision_raised(&mut self, seq: u64, e: &DecisionRaised) {
+        let now = self.now;
         let raised = || Decision {
             asked: e.clone(),
             raised_seq: seq,
@@ -32,6 +33,14 @@ impl State {
             fundamental: None,
             irreversible: None,
             ruling: None,
+            dates: Dates {
+                raised: now,
+                ordered: [].into(),
+                fundamental: None,
+                irreversible: None,
+                defaulted: None,
+                closed: None,
+            },
         };
         self.decisions
             .entry(e.decision_id.clone())
@@ -39,15 +48,18 @@ impl State {
     }
 
     pub(super) fn decision_redraft(&mut self, e: &DecisionRedraft) {
+        let now = self.now;
         if let Some(decision) = self.unclosed(&e.decision_id)
             && matches!(decision.state, DecisionState::Raised | DecisionState::Open)
         {
             decision.drafts_ordered += 1;
             decision.ordered_by.insert(decision.drafts_ordered, e.by);
+            decision.dates.ordered.insert(decision.drafts_ordered, now);
         }
     }
 
     pub(super) fn decision_posted(&mut self, e: &DecisionPosted) {
+        let now = self.now;
         let Some(decision) = self.unclosed(&e.decision_id) else {
             return;
         };
@@ -56,16 +68,19 @@ impl State {
         }
         decision.drafts.entry(e.draft_no).or_insert_with(|| Draft {
             job_id: e.job_id,
+            posted_at: now,
             entry: e.entry.clone(),
             verdict: None,
+            judged_at: None,
         });
         if decision.state == DecisionState::Raised {
             decision.state = DecisionState::Open;
         }
-        decision.mark_as_drafted();
+        decision.mark_as_drafted(now);
     }
 
     pub(super) fn decision_defaulted(&mut self, e: &DecisionDefaulted) {
+        let now = self.now;
         if let Some(decision) = self.unclosed(&e.decision_id)
             && decision.state == DecisionState::Open
             && decision.whose() == Whose::Driver
@@ -75,10 +90,12 @@ impl State {
             let source = RulingSource::Default { judgment_id };
             decision.rule(e.draft_no, &e.option_id, source);
             decision.state = DecisionState::Defaulted;
+            decision.dates.defaulted = Some(now);
         }
     }
 
     pub(super) fn decision_answered(&mut self, e: &DecisionAnswered) {
+        let now = self.now;
         if let Some(decision) = self.unclosed(&e.decision_id)
             && decision.offers(e.draft_no, &e.option_id)
         {
@@ -87,7 +104,7 @@ impl State {
                 note: e.note.clone(),
             };
             decision.rule(e.draft_no, &e.option_id, source);
-            decision.state = DecisionState::Answered { no_option: None };
+            decision.close(None, now);
         }
     }
 
@@ -123,14 +140,16 @@ impl State {
     }
 
     pub(super) fn marked_fundamental(&mut self, e: &DecisionMarked) {
+        let now = self.now;
         if let Some(decision) = self.unclosed(&e.decision_id) {
-            decision.mark(Some(e.into()), None);
+            decision.mark(Some(e.into()), None, now);
         }
     }
 
     pub(super) fn marked_irreversible(&mut self, e: &DecisionMarked) {
+        let now = self.now;
         if let Some(decision) = self.unclosed(&e.decision_id) {
-            decision.mark(None, Some(e.into()));
+            decision.mark(None, Some(e.into()), now);
         }
     }
 
@@ -164,16 +183,15 @@ impl State {
     /// Closes a decision with no option. What needed it needs `by` from now on,
     /// or nothing (F2-J10).
     fn close(&mut self, id: &DecisionId, how: NoOption, by: Option<&DecisionId>) {
+        let now = self.now;
         let Some(decision) = self.unclosed(id) else {
             return;
         };
-        decision.state = DecisionState::Answered {
-            no_option: Some(how),
-        };
+        decision.close(Some(how), now);
         decision.ruling = None;
         let marks = (decision.fundamental.clone(), decision.irreversible.clone());
         if let Some(by) = by.and_then(|by| self.decisions.get_mut(by)) {
-            by.mark(marks.0, marks.1);
+            by.mark(marks.0, marks.1, now);
         }
         for task in self.tasks.values_mut() {
             let before = task.needs.len();
@@ -196,6 +214,7 @@ impl State {
         else {
             return;
         };
+        let now = self.now;
         let Some(decision) = self.unclosed(&subject.decision_id) else {
             return;
         };
@@ -203,6 +222,7 @@ impl State {
             return;
         };
         draft.verdict.get_or_insert(e.judgment_id);
+        draft.judged_at.get_or_insert(now);
         let mark = Some(Mark {
             by: MarkedBy::Judge {
                 draft_no: subject.draft_no,
@@ -211,8 +231,8 @@ impl State {
             reason: reason.to_string(),
         });
         match rated {
-            Some(Rating::Fundamental) => decision.mark(mark, None),
-            Some(Rating::Irreversible) => decision.mark(None, mark),
+            Some(Rating::Fundamental) => decision.mark(mark, None, now),
+            Some(Rating::Irreversible) => decision.mark(None, mark, now),
             Some(Rating::Easy | Rating::Moderate) | None => {}
         }
     }

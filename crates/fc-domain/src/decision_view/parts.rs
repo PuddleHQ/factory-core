@@ -1,0 +1,714 @@
+//! The parts of the page of one decision, and the words for people in them.
+
+use super::TASKS_NAMED;
+use super::page::{IN_STATUS, Page, TEXT_MAX, TITLE_MAX};
+use crate::decision::{
+    CarriedBy, Decision, DecisionOption, DecisionSource, DecisionState, DecisionSubject, Draft,
+    Entry, Grade, IrreversibleClass, Mark, NoOption, OptionRow, Person, Rating, RowGoal,
+    RulingSource, UndoPlan, Whose, listed, quoted, word,
+};
+use crate::ids::{JudgmentId, OptionId, Timestamp};
+use crate::model::{BlockedReason, DropReason, TaskState};
+use crate::needs::Awaited;
+use crate::payload::{Agreement, Judged};
+use crate::state::{Job, State};
+use serde_json::Number;
+
+impl Page<'_> {
+    /// The question and all that a person needs to answer it, the command last.
+    pub(super) fn body(&mut self, decision: &Decision, in_full: bool) {
+        let newest = decision.newest_draft();
+        if let Some((draft_no, _)) = newest {
+            self.rest = to_print_whole(decision, draft_no);
+        }
+        self.quote(newest.map_or(&decision.asked.question, |(_, entry)| &entry.question));
+        self.whose(decision);
+        self.blank();
+        if decision.is_closed() {
+            self.how_it_closed(decision);
+        }
+        self.subject(decision);
+        if !decision.is_closed() {
+            self.holds_up(decision);
+        }
+        let is_reworded = newest
+            .is_some_and(|(_, entry)| entry.question.trim() != decision.asked.question.trim());
+        if in_full && is_reworded {
+            self.blank();
+            self.say("The run that asked put the question so:");
+            self.quote(&decision.asked.question);
+        }
+        self.context(decision);
+        if let Some((&draft_no, draft)) = decision.drafts.last_key_value() {
+            self.draft(decision, draft_no, draft, in_full);
+        }
+        if !decision.is_closed() {
+            self.without_an_answer(decision);
+            self.how_to_answer(decision);
+        }
+    }
+
+    fn subject(&mut self, decision: &Decision) {
+        let Some(DecisionSubject::Task { task_id }) = decision.asked.subject else {
+            return;
+        };
+        self.say(match decision.asked.source {
+            DecisionSource::Result => "The question came up in this task:",
+            DecisionSource::Redesign => {
+                "The factory could not finish this task as it was planned, and asks how to go on:"
+            }
+        });
+        self.task(task_id);
+        let task = self.state.tasks.get(&task_id);
+        if let Some(reason) = task.and_then(|task| task.drop.as_ref()) {
+            self.say("Whoever dropped the task gave this reason:");
+            self.quote_up_to(TEXT_MAX, reason, IN_STATUS);
+        }
+    }
+
+    fn holds_up(&mut self, decision: &Decision) {
+        if let Some(ruling) = decision.in_force() {
+            let applies = ruling.in_words(&decision.asked.decision_id);
+            self.say(format!("No task waits for an answer: {applies}."));
+            return;
+        }
+        let held_up = self.state.holds().of(decision);
+        let them = if held_up.waiting.len() == 1 {
+            "it"
+        } else {
+            "them"
+        };
+        let behind = match held_up.behind.len() {
+            0 => String::new(),
+            1 => format!(", and 1 more waits for {them}"),
+            n => format!(", and {n} more wait for {them}"),
+        };
+        match held_up.waiting.len() {
+            0 => self.say("No task waits for the answer."),
+            1 => self.say(format!("1 task waits for the answer{behind}:")),
+            n => self.say(format!("{n} tasks wait for the answer{behind}:")),
+        }
+        for task in held_up.waiting.iter().take(TASKS_NAMED) {
+            self.task(task.task_id);
+        }
+        self.and_more(held_up.waiting.len(), TASKS_NAMED);
+        if !held_up.running.is_empty() {
+            let running = listed(held_up.running.iter());
+            self.say(format!("Running already, and not stopped: {running}."));
+        }
+    }
+
+    pub(super) fn context(&mut self, decision: &Decision) {
+        if !decision.asked.context.trim().is_empty() {
+            self.blank();
+            self.say("What the run that asked says about it:");
+            self.quote(&decision.asked.context);
+        }
+    }
+
+    pub(super) fn draft(
+        &mut self,
+        decision: &Decision,
+        draft_no: u32,
+        draft: &Draft,
+        in_full: bool,
+    ) {
+        let entry: &Entry = &draft.entry;
+        self.rest = to_print_whole(decision, draft_no);
+        for option in &entry.options {
+            self.option(decision, draft_no, option, option.id == entry.recommended);
+        }
+        let recommended = named(&entry.recommended);
+        self.blank();
+        self.say(format!(
+            "Why draft {draft_no} recommends option {recommended}:"
+        ));
+        self.quote(&entry.recommendation_why);
+        if let Some(judgment_id) = draft.verdict {
+            self.verdict(judgment_id, in_full);
+        }
+        if !in_full {
+            return;
+        }
+        if let Some(plan) = &entry.undo_plan {
+            self.undo_plan(&recommended, plan);
+        }
+        if !entry.detail_md.trim().is_empty() {
+            self.blank();
+            self.say("Details for a programmer:");
+            self.quote(&entry.detail_md);
+        }
+    }
+
+    fn option(
+        &mut self,
+        decision: &Decision,
+        draft_no: u32,
+        option: &DecisionOption,
+        is_recommended: bool,
+    ) {
+        let id = named(&option.id);
+        // Each later draft repeats the title, the summary and the rows of this option
+        // (F2-J88), so they are the ones that were applied.
+        let ruling = decision.ruling.as_ref();
+        let ruling = ruling.filter(|ruling| ruling.option_id == option.id && !self.whole);
+        let applied = match ruling {
+            Some(_) if decision.is_closed() => Some("is the answer"),
+            Some(ruling) if ruling.suspended => Some("was applied before"),
+            Some(_) => Some("applies now"),
+            None => None,
+        };
+        let what = [is_recommended.then_some("is recommended"), applied];
+        let what: Vec<&str> = what.into_iter().flatten().collect();
+        self.blank();
+        self.say(if what.is_empty() {
+            format!("Option {id}:")
+        } else {
+            format!("Option {id}, which {}:", what.join(" and "))
+        });
+        self.quote(&option.title);
+        self.quote(&option.summary);
+        self.say(format!("  {}.", effort_in_words(&option.effort_days)));
+        match ruling.and_then(|ruling| ruling.carried_by.as_ref()) {
+            Some(CarriedBy::Tasks { tasks }) => {
+                self.say("  Tasks that it started already:");
+                for task_id in tasks.iter().take(TASKS_NAMED) {
+                    self.task(*task_id);
+                }
+                self.and_more(tasks.len(), TASKS_NAMED);
+            }
+            Some(CarriedBy::WorkOnly) => self.say("  It started no new task."),
+            None => self.new_tasks(&option.rows),
+        }
+        let earlier = decision.class_before(draft_no, &option.id);
+        let earlier = earlier.filter(|_| option.irreversible_class.is_none());
+        if let Some(class) = option.irreversible_class {
+            self.say(format!(
+                "  It cannot be undone, because {}.",
+                class_in_words(class)
+            ));
+        }
+        if let Some((no, class)) = earlier {
+            self.say(format!(
+                "  Draft {no} found that it cannot be undone, because {}. This draft does not say so.",
+                class_in_words(class)
+            ));
+        }
+        let grade = decision.grade(draft_no, &option.id);
+        let grade = grade.unwrap_or(option.reversibility);
+        let has_class = option.irreversible_class.is_some() || earlier.is_some();
+        if !has_class || grade == Grade::Fundamental {
+            self.say(format!("  It is {}.", grade_in_words(grade)));
+        }
+        let is_regraded = grade != option.reversibility;
+        if is_regraded {
+            self.say("  An earlier draft found that, and no later one can take it back.");
+        }
+        self.say(if is_regraded || earlier.is_some() {
+            "  What this draft says about it:"
+        } else {
+            "  The reason:"
+        });
+        self.quote(&option.why);
+    }
+
+    fn new_tasks(&mut self, rows: &[OptionRow]) {
+        if rows.is_empty() {
+            self.say("  It starts no new task.");
+            return;
+        }
+        self.say("  New tasks that it starts:");
+        if self.whole {
+            self.rows_in_full(rows);
+            return;
+        }
+        let rest = self.rest.clone();
+        for row in rows.iter().take(TASKS_NAMED) {
+            self.quote_up_to(TITLE_MAX, &row.name, &rest);
+        }
+        self.and_more(rows.len(), TASKS_NAMED);
+    }
+
+    fn rows_in_full(&mut self, rows: &[OptionRow]) {
+        for row in rows {
+            self.quote(&row.name);
+            let goal = match &row.goal {
+                RowGoal::Maintenance => "maintenance".to_owned(),
+                RowGoal::Goal(goal) => goal.to_string(),
+            };
+            let tags = row.required_tags.iter().map(ToString::to_string).collect();
+            for (what, list) in [
+                ("Its key in this draft", vec![row.key.clone()]),
+                ("What it does", vec![row.text.clone()]),
+                ("Files that it changes", row.footprint.files.clone()),
+                ("Its area", vec![row.footprint.area.clone()]),
+                ("What its host needs", tags),
+                ("Tasks and keys that it waits for", row.deps.clone()),
+                ("Its goal", vec![goal]),
+            ] {
+                self.quoted_list(&format!("    {what}"), &list);
+            }
+        }
+    }
+
+    /// Nothing when the list has no text.
+    fn quoted_list(&mut self, what: &str, list: &[String]) {
+        if list.iter().any(|item| !item.trim().is_empty()) {
+            self.say(format!("{what}:"));
+            for item in list {
+                self.quote(item);
+            }
+        }
+    }
+
+    /// The judging pass of a draft, if the core has its record.
+    fn verdict(&mut self, judgment_id: JudgmentId, in_full: bool) {
+        let judgment = self.state.judgments.get(&judgment_id);
+        let Some(Judged::DecisionDefault {
+            subject,
+            verdict,
+            rated,
+            evidence,
+            reason,
+        }) = judgment.map(|judgment| &judgment.judged)
+        else {
+            return;
+        };
+        let found = match verdict {
+            Agreement::Agree => "agrees with the recommendation",
+            Agreement::Disagree => "does not agree with the recommendation",
+            Agreement::Unsure => "is not sure about the recommendation",
+            Agreement::Failed => "did not finish, so nobody checked the recommendation",
+        };
+        self.blank();
+        self.say(format!(
+            "The judge of draft {} {found} (judgment {judgment_id}). The reason:",
+            subject.draft_no
+        ));
+        self.quote(reason);
+        if let Some(rated) = rated {
+            self.say(format!(
+                "  It rates the recommended option as {}.",
+                rating_in_words(*rated)
+            ));
+        }
+        if in_full && !evidence.is_empty() {
+            self.say("  What it looked at:");
+            for item in evidence.iter() {
+                self.quote(item);
+            }
+        }
+        if let Some(flag) = self.state.judgment_flags.get(&judgment_id) {
+            self.say(format!(
+                "  The {} flagged this judgment as wrong. The reason:",
+                flag.by.name()
+            ));
+            self.quote(&flag.reason);
+        }
+    }
+
+    fn undo_plan(&mut self, recommended: &str, plan: &UndoPlan) {
+        self.blank();
+        self.say(format!("How option {recommended} would be undone:"));
+        for (what, list) in [
+            ("files to change back", &plan.files),
+            ("configuration to change back", &plan.config),
+            ("settings of the factory to change back", &plan.knobs),
+            ("pull requests to revert", &plan.prs),
+        ] {
+            self.quoted_list(&format!("  {what}"), list);
+        }
+        if self.whole && !plan.rows.is_empty() {
+            self.say("  tasks that do it:");
+            self.rows_in_full(&plan.rows);
+        } else {
+            let names: Vec<String> = plan.rows.iter().map(|row| row.name.clone()).collect();
+            self.quoted_list("  tasks that do it", &names);
+        }
+    }
+
+    /// Nothing for a duplicate: the one that replaced it is somebody's now.
+    fn whose(&mut self, decision: &Decision) {
+        if decision.superseded_by().is_some() {
+            return;
+        }
+        self.blank();
+        self.say(format!("{}.", self.state.whose_in_words(decision)));
+        if matches!(decision.state, DecisionState::Held { .. }) {
+            self.say(format!("{}.", decision.state_in_words()));
+        }
+        for (what, Mark { by, reason }, at) in marks(decision) {
+            self.say(format!(
+                "The mark `{what}` comes from {}, at {}. The reason:",
+                by.in_words(),
+                self.time(at)
+            ));
+            self.quote(reason);
+        }
+        if decision.whose() == Whose::Driver && !decision.is_closed() {
+            self.say(
+                "Nobody found that it sets the direction or that it cannot be undone. So the \
+                 driver can answer it, and the user can too.",
+            );
+        }
+    }
+
+    fn without_an_answer(&mut self, decision: &Decision) {
+        let nothing = self.if_nobody_answers(decision);
+        self.blank();
+        self.say(format!("If nobody answers: {nothing}."));
+        if let DecisionState::Held { until } = decision.state {
+            self.say("The task that it waits for:");
+            self.task(until);
+        }
+    }
+
+    fn if_nobody_answers(&self, decision: &Decision) -> String {
+        let id = &decision.asked.decision_id;
+        if let Some(ruling) = &decision.ruling {
+            let applies = ruling.in_words(id);
+            return if ruling.suspended {
+                format!(
+                    "{applies}. Tasks that have not started stand still, and running ones go on"
+                )
+            } else {
+                format!("{applies}. It goes on applying")
+            };
+        }
+        if let DecisionState::Held { until } = decision.state {
+            return format!(
+                "it is held until {until} has ended. {}. Nothing is chosen before that",
+                decision.to_get_a_draft()
+            );
+        }
+        let newest = decision.newest_draft().map(|(draft_no, _)| draft_no);
+        let is_the_users = decision.whose() == Whose::User && newest.is_some();
+        match self.state.awaited(decision) {
+            Awaited::Draft(draft_no) if !is_the_users => {
+                format!("nothing is chosen before draft {draft_no} is written")
+            }
+            Awaited::NewDraft { .. } if !is_the_users => format!(
+                "nothing happens until somebody orders a new draft: `core decision redraft {id}`"
+            ),
+            Awaited::Verdict(draft_no) if newest == Some(draft_no) => format!(
+                "the recommended option can apply by itself if the judge of draft {draft_no} agrees. \
+                 Otherwise {id} stays open"
+            ),
+            Awaited::Verdict(draft_no) => {
+                format!("nothing is chosen before the judge of draft {draft_no} has finished")
+            }
+            Awaited::Draft(_) | Awaited::NewDraft { .. } | Awaited::Answer => format!(
+                "nothing is chosen, and {id} stays open for as long as it takes. Only the tasks \
+                 that wait for it stand still"
+            ),
+        }
+    }
+
+    /// The command for each option, on a line of its own to copy.
+    fn how_to_answer(&mut self, decision: &Decision) {
+        let by = self.reader.person;
+        let id = &decision.asked.decision_id;
+        self.blank();
+        let Some((newest, entry)) = decision.newest_draft() else {
+            self.say(format!("{}.", self.state.how_to_go_on(decision, by)));
+            return;
+        };
+        let ruled = decision.ruling.as_ref().map(|ruling| &ruling.option_id);
+        if let Some(ruling) = &decision.ruling {
+            let ruled = &ruling.option_id;
+            let applies = if ruling.suspended {
+                "was applied before"
+            } else {
+                "applies already"
+            };
+            let ruled_id = named(ruled);
+            let recommended = named(&entry.recommended);
+            let later = if entry.recommended == *ruled {
+                "To choose another one later, do not answer now".to_owned()
+            } else {
+                format!(
+                    "Draft {newest} recommends option {recommended}: to choose {recommended} \
+                     later, do not answer now"
+                )
+            };
+            self.say(format!(
+                "Only option {ruled_id} can be chosen now. It {applies}, and no other option can \
+                 replace it yet. {later}."
+            ));
+        }
+        let options = entry.options.iter().map(|option| &option.id);
+        let options = options.filter(|id| ruled.is_none_or(|ruled| ruled == *id));
+        let (own, others): (Vec<&OptionId>, Vec<&OptionId>) =
+            options.partition(|id| decision.takes_answer(by, Some(id)));
+        let is_unrated = matches!(decision.whose(), Whose::Unrated(_));
+        let (of_the_user, unrated): (Vec<&OptionId>, Vec<&OptionId>) = others
+            .into_iter()
+            .partition(|id| !is_unrated || decision.is_fundamental(id));
+        self.commands(decision, &own, |which| {
+            format!("To answer, run {which}. An answer is final:")
+        });
+        let wait = self.until_it_is_rated(decision);
+        self.commands(decision, &unrated, |_| {
+            format!("{wait}, only the user can answer, with the user's own token:")
+        });
+        self.commands(decision, &of_the_user, |which| {
+            format!(
+                "Only the user can choose {}. With the user's own token, run {which}. An answer is \
+                 final:",
+                if which == "this" { "this one" } else { "these" }
+            )
+        });
+        self.say("  Add `--note <text>` to tell something to the tasks that carry it out.");
+        self.or_a_new_draft(decision, !unrated.is_empty());
+        if decision.state == DecisionState::Defaulted {
+            self.say(format!(
+                "To stop it until the user answers, run `core decision mark-fundamental {id} \
+                 --reason <why>`."
+            ));
+        }
+    }
+
+    /// What the driver does first about a decision that nobody has rated.
+    fn until_it_is_rated(&self, decision: &Decision) -> String {
+        match self.state.awaited(decision) {
+            Awaited::Draft(draft_no) => {
+                format!("Wait for the drafter of draft {draft_no}. Until it is rated")
+            }
+            Awaited::Verdict(draft_no) => {
+                format!("Wait for the judge of draft {draft_no}. Until it has finished")
+            }
+            Awaited::NewDraft { .. } | Awaited::Answer => {
+                format!("{}. Until it is rated", decision.to_get_a_draft())
+            }
+        }
+    }
+
+    fn commands(
+        &mut self,
+        decision: &Decision,
+        options: &[&OptionId],
+        lead: impl FnOnce(&str) -> String,
+    ) {
+        if options.is_empty() {
+            return;
+        }
+        self.say(lead(if options.len() == 1 {
+            "this"
+        } else {
+            "one of these"
+        }));
+        for id in options {
+            self.command(&decision.answer_command(Some(id)));
+            if word(id).is_none() {
+                self.say(format!(
+                    "  <option> is {} here: quote it as your shell needs.",
+                    quoted(id)
+                ));
+            }
+        }
+    }
+
+    /// Whether a new draft is on its way or can be ordered. `is_said`: the lines
+    /// above name the command already.
+    fn or_a_new_draft(&mut self, decision: &Decision, is_said: bool) {
+        let id = &decision.asked.decision_id;
+        let failed = match self.state.awaited(decision) {
+            _ if decision.state != DecisionState::Open => return,
+            Awaited::Draft(draft_no) => {
+                self.say(format!("Draft {draft_no} is being written."));
+                return;
+            }
+            Awaited::NewDraft { failed } => format!("Draft {failed} failed. "),
+            Awaited::Verdict(_) | Awaited::Answer => String::new(),
+        };
+        // Every draft has to offer the option of a ruling, and no other can be
+        // chosen yet.
+        if decision.ruling.is_some() || (is_said && !failed.is_empty()) {
+            return;
+        }
+        let keeps = if self.reader.person == Person::Driver && decision.whose() == Whose::User {
+            " It keeps every option of this draft."
+        } else {
+            ""
+        };
+        self.say(format!(
+            "{failed}If no option fits, `core decision redraft {id}` orders a new draft.{keeps}"
+        ));
+    }
+
+    // ---------- what happened ----------
+
+    fn how_it_closed(&mut self, decision: &Decision) {
+        self.say(format!(
+            "{} is closed: {}.",
+            decision.asked.decision_id,
+            decision.how_it_closed()
+        ));
+        if let Some(by) = decision.superseded_by() {
+            self.say(format!("`core decision show {by}` prints that one."));
+        }
+        if let DecisionState::Answered {
+            no_option: Some(NoOption::Withdrawn { reason, .. }),
+        } = &decision.state
+        {
+            self.say("The reason:");
+            self.quote(reason);
+        }
+        if let Some(RulingSource::Answer {
+            note: Some(note), ..
+        }) = decision.ruling.as_ref().map(|ruling| &ruling.source)
+        {
+            self.say("The note with the answer:");
+            self.quote(note);
+        }
+    }
+
+    pub(super) fn history(&mut self, decision: &Decision) {
+        let dates = &decision.dates;
+        let mut happened = vec![(dates.raised, raised(self.state, decision))];
+        for (draft_no, by) in &decision.ordered_by {
+            let at = dates.ordered.get(draft_no).copied();
+            let ordered = format!("the {} ordered draft {draft_no}", by.name());
+            happened.extend(at.map(|at| (at, ordered)));
+        }
+        for (draft_no, draft) in &decision.drafts {
+            let written = format!("draft {draft_no} was written by job {}", draft.job_id);
+            happened.push((draft.posted_at, written));
+            let judged = format!("the judge of draft {draft_no} ended");
+            happened.extend(draft.judged_at.map(|at| (at, judged)));
+        }
+        for (what, mark, at) in marks(decision) {
+            happened.push((at, format!("{} marked it as {what}", mark.by.in_words())));
+        }
+        if let Some(at) = dates.defaulted {
+            happened.push((at, "the recommended option applied by default".to_owned()));
+        }
+        if let Some(at) = dates.closed {
+            let source = decision.ruling.as_ref().map(|ruling| &ruling.source);
+            happened.push((
+                at,
+                match source {
+                    Some(RulingSource::Answer { by, .. }) => {
+                        format!(
+                            "the {} answered, and {}",
+                            by.name(),
+                            decision.how_it_closed()
+                        )
+                    }
+                    Some(RulingSource::Default { .. }) | None => {
+                        format!("it was closed: {}", decision.how_it_closed())
+                    }
+                },
+            ));
+        }
+        happened.sort_by_key(|(at, _)| *at);
+        self.blank();
+        self.say("What happened:");
+        for (at, what) in happened {
+            self.say(format!("  {} {what}", self.time(at)));
+        }
+    }
+}
+
+fn marks(decision: &Decision) -> impl Iterator<Item = (&'static str, &Mark, Timestamp)> {
+    let dates = &decision.dates;
+    let marks = [
+        ("fundamental", &decision.fundamental, dates.fundamental),
+        ("irreversible", &decision.irreversible, dates.irreversible),
+    ];
+    let marks = marks.into_iter();
+    marks.filter_map(|(what, mark, at)| Some((what, mark.as_ref()?, at?)))
+}
+
+fn raised(state: &State, decision: &Decision) -> String {
+    let Some(raised_by) = decision.asked.raised_by else {
+        return "the core asked the question".to_owned();
+    };
+    let job = state.jobs.get(&raised_by.job_id);
+    let of = job.and_then(Job::task_id);
+    let of = of.map_or_else(String::new, |task_id| format!(" of {task_id}"));
+    format!("a run{of} asked the question (job {})", raised_by.job_id)
+}
+
+fn to_print_whole(decision: &Decision, draft_no: u32) -> String {
+    let id = &decision.asked.decision_id;
+    format!("`core decision show {id} --draft {draft_no}` prints the whole text")
+}
+
+/// An option in a sentence of the core. An id that is no plain word is a text of
+/// a run.
+fn named(id: &OptionId) -> String {
+    word(id).map_or_else(|| quoted(id), str::to_owned)
+}
+
+pub(super) fn state_in_words(state: &TaskState) -> String {
+    match state {
+        TaskState::Queued { .. } => "queued".to_owned(),
+        TaskState::Running => "running".to_owned(),
+        TaskState::Paused { .. } => "paused".to_owned(),
+        TaskState::Blocked {
+            reason: BlockedReason::Redesign,
+        } => "blocked until it has a new plan".to_owned(),
+        TaskState::Blocked {
+            reason:
+                BlockedReason::RelaunchCap
+                | BlockedReason::NotReproducible { .. }
+                | BlockedReason::Duplicate { .. },
+        } => "blocked".to_owned(),
+        TaskState::Done { finished_by: None } => "done".to_owned(),
+        TaskState::Done {
+            finished_by: Some(by),
+        } => format!("ended, and {by} goes on with its work"),
+        TaskState::Dropped {
+            reason: DropReason::User,
+        } => "dropped by a person".to_owned(),
+        TaskState::Dropped {
+            reason: DropReason::DuplicateOf { task_id },
+        } => format!("dropped, because {task_id} does the same"),
+        TaskState::Dropped {
+            reason: DropReason::PrClosed,
+        } => "dropped, because its pull request was closed".to_owned(),
+    }
+}
+
+fn effort_in_words(days: &Number) -> String {
+    let days = days.as_f64().unwrap_or_default().to_string();
+    match days.as_str() {
+        "0" => "It takes no work".to_owned(),
+        "1" => "It takes about 1 day of work".to_owned(),
+        _ => format!("It takes about {days} days of work"),
+    }
+}
+
+fn grade_in_words(grade: Grade) -> &'static str {
+    match grade {
+        Grade::Easy => "easy to undo later: one small change takes it back",
+        Grade::Moderate => {
+            "some work to undo later: it takes several changes, or work that was built on it \
+             has to be done again"
+        }
+        Grade::Fundamental => {
+            "hard to undo later: it sets the direction, so to undo it is to start that part \
+             over"
+        }
+    }
+}
+
+fn rating_in_words(rating: Rating) -> &'static str {
+    match rating {
+        Rating::Easy => grade_in_words(Grade::Easy),
+        Rating::Moderate => grade_in_words(Grade::Moderate),
+        Rating::Fundamental => grade_in_words(Grade::Fundamental),
+        Rating::Irreversible => "something that cannot be undone",
+    }
+}
+
+fn class_in_words(class: IrreversibleClass) -> &'static str {
+    match class {
+        IrreversibleClass::Outward => "it reaches people outside the factory",
+        IrreversibleClass::Paid => "it spends money",
+        IrreversibleClass::UserData => "it can delete or change what users have stored",
+        IrreversibleClass::SecurityModel => "it changes how the product is protected",
+        IrreversibleClass::Credentials => "it uses or changes passwords, keys or other secrets",
+    }
+}

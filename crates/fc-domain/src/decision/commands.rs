@@ -4,11 +4,12 @@
 //! whose the decision is, and names only commands that this core has.
 
 use super::{
-    ClosedAs, Decision, DecisionState, Entry, Grade, Mark, MarkedBy, NoOption, Person, RatingJob,
-    Ruling, Whose, is_word,
+    ClosedAs, Decision, DecisionState, Entry, Grade, Mark, MarkedBy, NoOption, Person, Ruling,
+    Whose, is_word,
 };
 use crate::ids::{DecisionId, OptionId, TaskId};
 use crate::model::TaskState;
+use crate::needs::Awaited;
 use crate::payload::{
     DecisionAnswered, DecisionMarked, DecisionRedraft, DecisionWithdrawn, JudgmentFlagged,
 };
@@ -240,12 +241,7 @@ impl State {
         if let Some(ruling) = &decision.ruling {
             out.push(ruling.in_words(id).replacen("option", "Option", 1));
         }
-        out.push(match &decision.state {
-            DecisionState::Held { until } => format!("It is held until {until} has ended"),
-            DecisionState::Raised => "It is raised, with no draft yet".to_owned(),
-            DecisionState::Defaulted => "It is defaulted".to_owned(),
-            DecisionState::Open | DecisionState::Answered { .. } => "It is open".to_owned(),
-        });
+        out.push(decision.state_in_words());
         if decision.in_force().is_none() {
             let (running, waiting): (Vec<_>, Vec<_>) = self
                 .rows_that_need(id)
@@ -259,8 +255,15 @@ impl State {
                 out.push(format!("Running already, and not stopped: {rows}"));
             }
         }
+        out.push(self.how_to_go_on(decision, by));
+        out.join(". ")
+    }
+
+    /// What the person can do now about a decision that is not closed.
+    pub(crate) fn how_to_go_on(&self, decision: &Decision, by: Person) -> String {
+        let id = &decision.asked.decision_id;
         let answer = decision.to_answer(by, None);
-        out.push(if let Some(ruling) = &decision.ruling {
+        if let Some(ruling) = &decision.ruling {
             format!(
                 "To keep option {}, {answer}. To choose another one later, leave {id} open",
                 quoted(&ruling.option_id)
@@ -271,8 +274,7 @@ impl State {
             decision.to_get_a_draft()
         } else {
             "It can be answered once its draft is written".to_owned()
-        });
-        out.join(". ")
+        }
     }
 
     /// The decision that a command names, unless it is closed.
@@ -305,7 +307,7 @@ impl State {
         )))
     }
 
-    fn whose_in_words(&self, decision: &Decision) -> String {
+    pub(crate) fn whose_in_words(&self, decision: &Decision) -> String {
         let id = &decision.asked.decision_id;
         let unrated = |why: String| {
             format!(
@@ -313,27 +315,25 @@ impl State {
                  decision"
             )
         };
-        match decision.whose() {
-            Whose::User if decision.fundamental.is_some() => {
+        match (decision.whose(), self.awaited(decision)) {
+            (Whose::User, _) if decision.fundamental.is_some() => {
                 format!("{id} is the user's decision, because it sets the direction (fundamental)")
             }
-            Whose::User => format!(
+            (Whose::User, _) => format!(
                 "{id} is the user's decision, because it can lead to something that cannot be \
                  undone (irreversible)"
             ),
-            Whose::Driver => format!("{id} is the driver's decision"),
-            Whose::Unrated(RatingJob::Drafter { draft_no }) if drafts::has_failed(self, id) => {
-                format!(
-                    "{id} is not rated yet: the drafter of draft {draft_no} failed, and only a new \
-                     draft can rate it"
-                )
-            }
-            Whose::Unrated(RatingJob::Drafter { draft_no }) => {
+            (_, Awaited::NewDraft { failed }) => format!(
+                "{id} is not rated yet: the drafter of draft {failed} failed, and only a new draft \
+                 can rate it"
+            ),
+            (_, Awaited::Draft(draft_no)) => {
                 unrated(format!("the drafter of draft {draft_no} has not finished"))
             }
-            Whose::Unrated(RatingJob::Judge { draft_no }) => {
+            (_, Awaited::Verdict(draft_no)) => {
                 unrated(format!("the judge of draft {draft_no} has not finished"))
             }
+            (_, Awaited::Answer) => format!("{id} is the driver's decision"),
         }
     }
 }
@@ -354,7 +354,7 @@ impl Decision {
 
     /// Whether any draft graded the option `fundamental`. The option is one of
     /// the newest draft.
-    fn is_fundamental(&self, option_id: &OptionId) -> bool {
+    pub(crate) fn is_fundamental(&self, option_id: &OptionId) -> bool {
         let newest = self.newest_draft();
         let grade = newest.and_then(|(draft_no, _)| self.grade(draft_no, option_id));
         grade == Some(Grade::Fundamental)
@@ -362,7 +362,7 @@ impl Decision {
 
     /// Whether the person may answer it now, with `option_id` if one is named
     /// (refusal 4).
-    fn takes_answer(&self, by: Person, option_id: Option<&OptionId>) -> bool {
+    pub(crate) fn takes_answer(&self, by: Person, option_id: Option<&OptionId>) -> bool {
         let is_fundamental = option_id.is_some_and(|option_id| self.is_fundamental(option_id));
         self.is_settled_by(by) && (by == Person::User || !is_fundamental)
     }
@@ -370,13 +370,29 @@ impl Decision {
     /// The answer that the user or the driver can give now, as a command. Only
     /// the option of the ruling can be chosen when there is one.
     fn to_answer(&self, by: Person, option_id: Option<&OptionId>) -> String {
-        let id = &self.asked.decision_id;
         let ruling = self.ruling.as_ref().map(|ruling| &ruling.option_id);
         let option_id = ruling.or(option_id);
+        run_or_ask(
+            self.takes_answer(by, option_id),
+            &self.answer_command(option_id),
+        )
+    }
+
+    /// The command that answers with the option, for the newest draft.
+    pub(crate) fn answer_command(&self, option_id: Option<&OptionId>) -> String {
+        let id = &self.asked.decision_id;
         let draft = self.newest_draft().map_or(1, |(draft_no, _)| draft_no);
         let option = option_id.and_then(word).unwrap_or("<option>");
-        let command = format!("core decision answer {id} --draft {draft} --option {option}");
-        run_or_ask(self.takes_answer(by, option_id), &command)
+        format!("core decision answer {id} --draft {draft} --option {option}")
+    }
+
+    pub(crate) fn state_in_words(&self) -> String {
+        match &self.state {
+            DecisionState::Held { until } => format!("It is held until {until} has ended"),
+            DecisionState::Raised => "It is raised, with no draft yet".to_owned(),
+            DecisionState::Defaulted => "It is defaulted".to_owned(),
+            DecisionState::Open | DecisionState::Answered { .. } => "It is open".to_owned(),
+        }
     }
 
     fn to_withdraw(&self, by: Person) -> String {
@@ -404,7 +420,7 @@ impl Decision {
     }
 
     /// How a closed decision closed.
-    fn how_it_closed(&self) -> String {
+    pub(crate) fn how_it_closed(&self) -> String {
         let DecisionState::Answered {
             no_option: Some(how),
         } = &self.state
@@ -428,7 +444,7 @@ impl Decision {
 }
 
 impl MarkedBy {
-    fn in_words(&self) -> String {
+    pub(crate) fn in_words(&self) -> String {
         match self {
             Self::Drafter { draft_no } => format!("draft {draft_no}"),
             Self::Judge { draft_no, .. } => format!("the judge of draft {draft_no}"),
@@ -439,7 +455,7 @@ impl MarkedBy {
 }
 
 impl Ruling {
-    fn in_words(&self, id: &DecisionId) -> String {
+    pub(crate) fn in_words(&self, id: &DecisionId) -> String {
         let option = quoted(&self.option_id);
         if self.suspended {
             format!("option {option} was the default of {id}, and it waits for the user's answer")
@@ -473,20 +489,20 @@ fn run_or_ask(may: bool, command: &str) -> String {
 
 /// The id as a word of a command that a person can paste into a shell. The check
 /// of a draft refuses an id that is no word, but the fold posts any draft.
-fn word(id: &OptionId) -> Option<&str> {
+pub(crate) fn word(id: &OptionId) -> Option<&str> {
     Some(id.0.as_str()).filter(|id| is_word(id))
 }
 
 /// The id between quotes, without the rest of a long one. A refusal has its
 /// commands between backticks, so an id shows none.
-fn quoted(id: &OptionId) -> String {
+pub(crate) fn quoted(id: &OptionId) -> String {
     let start: String = id.0.chars().take(40).collect();
     let rest = if start == id.0 { "" } else { "..." };
     let start = format!("{start:?}").replace('`', "\\u{60}");
     format!("{start}{rest}")
 }
 
-fn listed<T: Display>(ids: impl ExactSizeIterator<Item = T>) -> String {
+pub(crate) fn listed<T: Display>(ids: impl ExactSizeIterator<Item = T>) -> String {
     let more = ids.len().saturating_sub(LISTED);
     let shown: Vec<String> = ids.take(LISTED).map(|id| id.to_string()).collect();
     let shown = shown.join(", ");

@@ -2,7 +2,7 @@
 //! for it, and the option that applies. `apply/decisions.rs` is the only
 //! writer.
 
-use crate::ids::{DecisionId, GoalId, JobId, JudgmentId, OptionId, Tags, TaskId};
+use crate::ids::{DecisionId, GoalId, JobId, JudgmentId, OptionId, Tags, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{Footprint, Priority, TaskKind};
 use crate::payload::DecisionRaised;
@@ -13,6 +13,7 @@ use std::fmt;
 use std::ops::Deref;
 
 mod commands;
+pub(crate) use commands::{listed, quoted, word};
 
 /// What a run or a person wrote, of at most `MAX` bytes as JSON (F2-J28).
 /// [`Bounded::new`] is the check, for a result or a command that comes in.
@@ -246,6 +247,20 @@ pub struct Decision {
     pub fundamental: Option<Mark>,
     pub irreversible: Option<Mark>,
     pub ruling: Option<Ruling>,
+    pub dates: Dates,
+}
+
+/// When each part of a decision came, for people to read. No rule asks it. What
+/// sets a part takes its time, so none can be forgotten (F2-J115).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dates {
+    pub raised: Timestamp,
+    /// By the number of the draft. Nobody ordered the first one.
+    pub ordered: BTreeMap<u32, Timestamp>,
+    pub fundamental: Option<Timestamp>,
+    pub irreversible: Option<Timestamp>,
+    pub defaulted: Option<Timestamp>,
+    pub closed: Option<Timestamp>,
 }
 
 /// §2.
@@ -286,9 +301,11 @@ pub enum ClosedAs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub job_id: JobId,
+    pub posted_at: Timestamp,
     pub entry: BoundedEntry,
     /// The judging pass of this draft, once it has ended.
     pub verdict: Option<JudgmentId>,
+    pub judged_at: Option<Timestamp>,
 }
 
 /// What made a decision fundamental or irreversible.
@@ -502,9 +519,22 @@ impl Decision {
             })
     }
 
+    /// The first draft before `draft_no` that found that the option cannot be
+    /// undone, and why.
+    pub(crate) fn class_before(
+        &self,
+        draft_no: u32,
+        option_id: &OptionId,
+    ) -> Option<(u32, IrreversibleClass)> {
+        self.drafts.range(..draft_no).find_map(|(&no, draft)| {
+            let class = draft.entry.option(option_id)?.irreversible_class?;
+            Some((no, class))
+        })
+    }
+
     /// Sets the fields that the posted drafts ask for (§1.2). A draft can come
     /// after a later one, so all of them are read.
-    pub(crate) fn mark_as_drafted(&mut self) {
+    pub(crate) fn mark_as_drafted(&mut self, now: Timestamp) {
         let mut drafts = self.drafts.iter();
         let fundamental =
             drafts.find_map(|(&no, draft)| self.graded_fundamental(no, &draft.entry.recommended));
@@ -513,15 +543,32 @@ impl Decision {
             let option = options.find(|option| option.irreversible_class.is_some())?;
             Some(Mark::of_draft(no, option))
         });
-        self.mark(fundamental, irreversible);
+        self.mark(fundamental, irreversible, now);
     }
 
     /// The one way to set the two fields. The first mark of each stays. A
     /// default of the user's decision is suspended, and is never `defaulted`
     /// (F2-J15, F2-J18, F2-J19).
-    pub(crate) fn mark(&mut self, fundamental: Option<Mark>, irreversible: Option<Mark>) {
-        self.fundamental = self.fundamental.take().or(fundamental);
-        self.irreversible = self.irreversible.take().or(irreversible);
+    pub(crate) fn mark(
+        &mut self,
+        fundamental: Option<Mark>,
+        irreversible: Option<Mark>,
+        now: Timestamp,
+    ) {
+        let dates = &mut self.dates;
+        for (field, date, mark) in [
+            (&mut self.fundamental, &mut dates.fundamental, fundamental),
+            (
+                &mut self.irreversible,
+                &mut dates.irreversible,
+                irreversible,
+            ),
+        ] {
+            if field.is_none() && mark.is_some() {
+                *field = mark;
+                *date = Some(now);
+            }
+        }
         if self.whose() != Whose::User || self.is_closed() {
             return;
         }
@@ -552,6 +599,12 @@ impl Decision {
                 });
             }
         }
+    }
+
+    /// The one way to close a decision.
+    pub(crate) fn close(&mut self, no_option: Option<NoOption>, now: Timestamp) {
+        self.state = DecisionState::Answered { no_option };
+        self.dates.closed = Some(now);
     }
 
     pub(crate) fn offers(&self, draft_no: u32, option_id: &OptionId) -> bool {

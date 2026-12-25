@@ -1,0 +1,100 @@
+Decision D-3 asks:
+  | Who gets the monthly report by mail?
+
+D-3 is the user's decision, because it can lead to something that cannot be
+undone (irreversible).
+The mark `irreversible` comes from the driver, at 2026-12-24T10:15:00Z. The
+reason:
+  | A mail that was sent cannot be taken back.
+
+The question came up in this task:
+  T-1 (queued):
+  | Export the monthly report
+1 task waits for the answer:
+  T-6 (queued):
+  | Send the monthly report
+
+The run that asked put the question so:
+  | Who gets the monthly report?
+
+Option B, which is recommended:
+  | Everybody
+  | Every member gets one mail a month.
+  It takes about 0.5 days of work.
+  It starts no new task.
+  It is easy to undo later: one small change takes it back.
+  The reason:
+  | It is one setting.
+
+Option A, which was applied before:
+  | Only the owners
+  | Each owner gets one mail a month.
+  It takes about 0.5 days of work.
+  Tasks that it started already:
+  T-7 (queued):
+  | Send each owner one mail a month
+  It is easy to undo later: one small change takes it back.
+  The reason:
+  | It is one setting.
+
+Why draft 2 recommends option B:
+  | The members asked for it too.
+
+How option B would be undone:
+  files to change back:
+  | src/export.rs
+
+Details for a programmer:
+  | ## Where
+  | The writer is in `src/export.rs`.
+
+If nobody answers: option "A" was the default of D-3, and it waits for the
+user's answer. Tasks that have not started stand still, and running ones go on.
+
+Only option A can be chosen now. It was applied before, and no other option can
+replace it yet. Draft 2 recommends option B: to choose B later, do not answer
+now.
+To answer, run this. An answer is final:
+    core decision answer D-3 --draft 2 --option A
+  Add `--note <text>` to tell something to the tasks that carry it out.
+
+What happened:
+  2026-12-24T09:50:00Z a run asked the question (job J-12)
+  2026-12-24T09:55:00Z draft 1 was written by job J-22
+  2026-12-24T09:55:00Z the recommended option applied by default
+  2026-12-24T10:15:00Z the driver marked it as irreversible
+  2026-12-24T10:20:00Z the driver ordered draft 2
+  2026-12-24T10:30:00Z draft 2 was written by job J-23
+
+Draft 1. Draft 2 replaced it.
+
+Option A, which is recommended and was applied before:
+  | Only the owners
+  | Each owner gets one mail a month.
+  It takes about 0.5 days of work.
+  Tasks that it started already:
+  T-7 (queued):
+  | Send each owner one mail a month
+  It is easy to undo later: one small change takes it back.
+  The reason:
+  | It is one setting.
+
+Option B:
+  | Everybody
+  | Every member gets one mail a month.
+  It takes about 0.5 days of work.
+  It starts no new task.
+  It is easy to undo later: one small change takes it back.
+  The reason:
+  | It is one setting.
+
+Why draft 1 recommends option A:
+  | They asked for it.
+
+How option A would be undone:
+  files to change back:
+  | src/export.rs
+
+Details for a programmer:
+  | ## Where
+  | The writer is in `src/export.rs`.
