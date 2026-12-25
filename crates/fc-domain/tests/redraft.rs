@@ -47,10 +47,30 @@ fn give(sim: &mut Sim, command: EventBody) -> Vec<EventBody> {
     sim.input(command)
 }
 
-/// The result of a drafter that offers these options, all of them easy.
+/// The result of a drafter that offers these options, all of them easy. So the first
+/// one applies by itself when the decision is the driver's.
 fn offers(ids: &[&str]) -> Value {
     let options: Vec<Value> = ids.iter().map(|id| full_option(id, "easy", &[])).collect();
     json!({"entry": entry_of(&options)})
+}
+
+/// The same with a moderate first option, which waits for the word of a judge.
+fn offers_moderate(ids: &[&str]) -> Value {
+    with(
+        offers(ids),
+        "/entry/options/0/reversibility",
+        json!("moderate"),
+    )
+}
+
+/// Draft `draft_no` of these options, and a judge that does not agree with it: so the
+/// decision is open, and the driver's unless it is marked.
+fn draft_left_open(sim: &mut Sim, draft_no: u32, ids: &[&str]) {
+    draft(sim, "D-1", draft_no, &offers_moderate(ids));
+    if decision(sim).whose() != Whose::User {
+        judge_draft(sim, "D-1", draft_no, &verdict("disagree", "moderate"));
+    }
+    assert_eq!(decision(sim).state, DecisionState::Open);
 }
 
 fn offered(sim: &Sim) -> Vec<&str> {
@@ -59,10 +79,18 @@ fn offered(sim: &Sim) -> Vec<&str> {
     ids.collect()
 }
 
-/// D-1 with a draft of A and B.
+/// D-1 with a draft of A and B, which waits for the driver.
 fn drafted_once() -> Sim {
     let mut sim = asked();
+    draft_left_open(&mut sim, 1, &["A", "B"]);
+    sim
+}
+
+/// D-1 with a draft of A and B, of which A applies by default.
+fn defaulted_once() -> Sim {
+    let mut sim = asked();
     draft(&mut sim, "D-1", 1, &offers(&["A", "B"]));
+    assert_eq!(decision(&sim).state, DecisionState::Defaulted);
     sim
 }
 
@@ -253,7 +281,6 @@ fn a_new_draft_keeps_the_option_of_a_ruling_as_it_is_carried_out() {
         let mut sim = asked();
         sim.input(EventBody::TaskCreated(task(5, Priority::P2)));
         draft(&mut sim, "D-1", 1, &first);
-        sim.input(defaulted("D-1", 1, "A"));
         give(&mut sim, fundamental_by(Person::Driver));
         give(&mut sim, redraft_by(Person::User));
         // A new row could not name it any more.
@@ -322,7 +349,6 @@ fn a_new_draft_can_say_that_the_default_is_irreversible() {
     let first = json!({"entry": entry_of(&first)});
     let mut sim = asked();
     draft(&mut sim, "D-1", 1, &first);
-    sim.input(defaulted("D-1", 1, "A"));
     let mut jobs = sim.state.jobs.values();
     let of_task = jobs.find(|job| matches!(job.owner, Owner::Task { .. }));
     let job = of_task.expect("the job of T-1").job_id.0;
@@ -347,8 +373,7 @@ fn a_new_draft_can_say_that_the_default_is_irreversible() {
 /// likes of the option of the ruling.
 #[test]
 fn a_late_draft_can_change_the_option_of_a_ruling() {
-    let mut sim = drafted_once();
-    sim.input(defaulted("D-1", 1, "A"));
+    let mut sim = defaulted_once();
     give(&mut sim, fundamental_by(Person::Driver));
     give(&mut sim, redraft_by(Person::User));
     let late = start_drafter(&mut sim, "D-1", 2);
@@ -371,8 +396,7 @@ fn a_late_draft_can_change_the_option_of_a_ruling() {
 #[test]
 fn the_user_can_answer_after_a_default_a_mark_and_a_redraft() {
     for by in PEOPLE {
-        let mut sim = drafted_once();
-        sim.input(defaulted("D-1", 1, "A"));
+        let mut sim = defaulted_once();
         give(&mut sim, fundamental_by(Person::Driver));
         give(&mut sim, redraft_by(by));
 
@@ -418,7 +442,14 @@ fn some_entry(dice: &mut Dice) -> Value {
     let options: Vec<Value> = ids
         .iter()
         .map(|id| {
-            let grade = ["easy", "easy", "easy", "easy", "moderate", "fundamental"];
+            let grade = [
+                "easy",
+                "easy",
+                "easy",
+                "moderate",
+                "moderate",
+                "fundamental",
+            ];
             let mut option = full_option(id, pick(dice, &grade), &[]);
             if dice.below(24) == 0 {
                 option["irreversible_class"] = json!("paid");
@@ -465,16 +496,28 @@ impl Walk {
         match self.dice.below(10) {
             0 => self.mark(),
             1..=3 => self.order(&before, tally),
-            4..=7 if before.state == DecisionState::Open && before.whose() == Whose::Driver => {
-                let (draft_no, entry) = before.newest_draft().expect("an open one has a draft");
-                let default = defaulted("D-1", draft_no, &entry.recommended.0);
-                self.sim.input(default);
-                self.ruling = Some(entry.recommended.clone());
-                *tally.entry("defaulted").or_default() += 1;
+            4..=7 if matches!(before.whose(), Whose::Unrated(RatingJob::Judge { .. })) => {
+                self.judge(&before, tally);
             }
             _ => self.drafter(&before, tally),
         }
+        let after = decision(&self.sim);
+        if after.state == DecisionState::Defaulted && before.state != DecisionState::Defaulted {
+            let (_, entry) = after.newest_draft().expect("a default has a draft");
+            self.ruling = Some(entry.recommended.clone());
+            *tally.entry("defaulted").or_default() += 1;
+        }
         self.check(&before, tally);
+    }
+
+    /// The judge of the draft that is judged now ends.
+    fn judge(&mut self, before: &Decision, tally: &mut Tally) {
+        let Whose::Unrated(RatingJob::Judge { draft_no }) = before.whose() else {
+            return;
+        };
+        let word = pick(&mut self.dice, &["agree", "agree", "disagree"]);
+        judge_draft(&mut self.sim, "D-1", draft_no, &verdict(word, "moderate"));
+        *tally.entry("judged").or_default() += 1;
     }
 
     fn mark(&mut self) {
@@ -595,8 +638,8 @@ impl Walk {
         let jobs = drafters(&self.sim);
         assert_eq!(jobs.len(), 1 + self.ordered_by.len());
         for job in jobs.range(..after.drafts_ordered).map(|(_, job)| job) {
-            let last = job.attempts.last().expect("a run");
-            let is_told_to_end = last.kill_ordered.is_some();
+            let last = job.attempts.last();
+            let is_told_to_end = last.is_some_and(|last| last.kill_ordered.is_some());
             assert!(job.state != JobState::Active || is_told_to_end, "{seed}");
         }
         // The user can answer the newest draft, whichever it is.
@@ -632,6 +675,7 @@ fn whatever_the_drafters_bring_no_order_of_the_driver_takes_an_option_or_a_mark(
         [
             "an option was missing",
             "defaulted",
+            "judged",
             "late",
             "order refused",
             "ordered",

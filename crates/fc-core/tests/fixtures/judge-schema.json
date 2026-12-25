@@ -1,0 +1,181 @@
+{
+  "properties": {
+    "brief_final": {
+      "properties": {
+        "assumed": {
+          "items": {
+            "properties": {
+              "claim": {
+                "type": "string"
+              },
+              "command": {
+                "description": "The command you ran that shows the claim.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "claim",
+              "command"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "dead_ends": {
+          "items": {
+            "properties": {
+              "evidence": {
+                "type": "string"
+              },
+              "tried": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tried",
+              "evidence"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "decisions": {
+          "items": {
+            "properties": {
+              "chose": {
+                "type": "string"
+              },
+              "rejected": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "chose",
+              "rejected",
+              "why"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "done": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "finished": {
+          "description": "What is finished, in one or two sentences.",
+          "maxLength": 400,
+          "type": "string"
+        },
+        "next_step": {
+          "description": "What a successor would do next; `none` when the task is finished.",
+          "type": "string"
+        },
+        "open_questions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verified": {
+          "items": {
+            "properties": {
+              "claim": {
+                "type": "string"
+              },
+              "command": {
+                "description": "The command you ran that shows the claim.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "claim",
+              "command"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "finished",
+        "done",
+        "verified",
+        "decisions",
+        "dead_ends",
+        "next_step"
+      ],
+      "type": "object"
+    },
+    "kind": {
+      "enum": [
+        "judge"
+      ]
+    },
+    "payload": {
+      "properties": {
+        "evidence": {
+          "description": "What you looked at: files, tests, commits or ids of decisions. At most 8000 bytes as JSON.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "irreversible_options": {
+          "description": "The `id` of each option of the draft, recommended or not, that does something that no later work can undo. Empty when there is none.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rated": {
+          "description": "How hard the recommended option is to undo.",
+          "enum": [
+            "easy",
+            "moderate",
+            "fundamental",
+            "irreversible"
+          ]
+        },
+        "reason": {
+          "description": "Why, in plain words. At most 8000 bytes as JSON.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "verdict": {
+          "description": "Whether the recommendation is sound.",
+          "enum": [
+            "agree",
+            "disagree",
+            "unsure"
+          ]
+        }
+      },
+      "required": [
+        "verdict",
+        "rated",
+        "irreversible_options",
+        "reason",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "schema": {
+      "enum": [
+        "judge/1"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "kind",
+    "payload",
+    "brief_final"
+  ],
+  "type": "object"
+}

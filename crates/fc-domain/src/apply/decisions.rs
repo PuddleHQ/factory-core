@@ -4,7 +4,7 @@
 
 use crate::decision::{
     ClosedAs, Dates, Decision, DecisionState, Draft, Flag, Mark, MarkedBy, NoOption, Person,
-    Rating, RulingSource, Whose,
+    Rating, RulingSource,
 };
 use crate::ids::{DecisionId, JobId};
 use crate::model::RulingRef;
@@ -82,9 +82,7 @@ impl State {
     pub(super) fn decision_defaulted(&mut self, e: &DecisionDefaulted) {
         let now = self.now;
         if let Some(decision) = self.unclosed(&e.decision_id)
-            && decision.state == DecisionState::Open
-            && decision.whose() == Whose::Driver
-            && decision.offers(e.draft_no, &e.option_id)
+            && decision.takes_default(e.draft_no, &e.option_id)
         {
             let judgment_id = e.judgment_id;
             let source = RulingSource::Default { judgment_id };
@@ -208,6 +206,7 @@ impl State {
         let Judged::DecisionDefault {
             subject,
             rated,
+            irreversible_options,
             reason,
             ..
         } = &e.judged
@@ -230,11 +229,14 @@ impl State {
             },
             reason: reason.to_string(),
         });
-        match rated {
-            Some(Rating::Fundamental) => decision.mark(mark, None, now),
-            Some(Rating::Irreversible) => decision.mark(None, mark, now),
-            Some(Rating::Easy | Rating::Moderate) | None => {}
-        }
+        let is_fundamental = *rated == Some(Rating::Fundamental);
+        let is_irreversible =
+            *rated == Some(Rating::Irreversible) || !irreversible_options.is_empty();
+        decision.mark(
+            mark.clone().filter(|_| is_fundamental),
+            mark.filter(|_| is_irreversible),
+            now,
+        );
     }
 
     pub(super) fn judgment_flagged(&mut self, e: &JudgmentFlagged) {

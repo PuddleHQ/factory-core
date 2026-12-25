@@ -531,6 +531,7 @@ impl Walk {
     fn assert_the_page_has_every_answer(&self, id: &str, by: Person) {
         let reader = Reader {
             person: by,
+            defaults_apply: true,
             time: |_| String::new(),
         };
         let page = self.state.decision_page(&id.into(), reader).unwrap();

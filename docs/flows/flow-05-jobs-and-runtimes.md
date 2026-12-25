@@ -1112,7 +1112,7 @@ job needs, or a later one:
 | 3 | also places the head of a branch to read, with files (F5-J111, below) |
 | 4 | also writes files beside a worktree (F5-J122, below). Minor 3 rejects them, and an older one ignores them |
 
-The core asks for minor 2 for a judged head, 3 for a drafter and 4 for a fixer. A job with no such
+The core asks for minor 2 for a judged head, 3 for a drafter and a judge, and 4 for a fixer. A job with no such
 host waits with the binding `runtime` and raises `unfittable`, which names the minor. `core status` shows both, and the review of the PR as
 the waiting job. In the other direction nothing waits: a daemon of minor 2 under an older core
 gets two empty fields and writes no file.
@@ -1130,8 +1130,9 @@ Flow 6 §8 removes the directory once the job has finished
 
 **A job that judges no head** reads the head of the integration branch, or of the row's branch
 [MWE] (**judgment**, F5-J111). The drafter and the judge of a decision and the investigator of
-deaths are such jobs, and nobody has a commit id for them. The drafter is built
-([flow 2 §4](flow-02-decisions.md#4-drafting)), and the other two are not. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
+deaths are such jobs, and nobody has a commit id for them. The drafter
+([flow 2 §4](flow-02-decisions.md#4-drafting)) and the judge ([flow 2 §5](flow-02-decisions.md#the-judging-pass))
+are built, and the investigator is not. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
 `start_from_sha`, `previous_verdict` and `task_text` empty. The directory is made as for a judged head,
 with these differences:
 
@@ -1343,13 +1344,13 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   2026-12-20). `worker`/`fixer`: `--tools "Read Edit Write Glob Grep Bash"`;
   pre-approved: those tools and `mcp__factory__brief_update`; denied:
   `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
-  `curl *`. `investigator`/`exit-check`/`judge`: `--tools "Read Glob Grep
+  `curl *`. `investigator`/`exit-check`: `--tools "Read Glob Grep
   Bash"`, pre-approved `Bash` patterns for the repo's test and inspection
-  commands, and `brief_update`. `decision-drafter`: `--tools "Read Glob Grep"`, with nothing
+  commands, and `brief_update`. `decision-drafter`/`judge`: `--tools "Read Glob Grep"`, with nothing
   pre-approved, as for `review`. The code names every kind, so a new one has no tools until somebody
   chooses them (**judgment**, F5-J130). A kind that judges a head somebody else wrote
   runs no shell (F5-J33); `review` is built that way, and F5-J33 says what is
-  open for the other three. **Consequence of the read-only `Bash`
+  open for the other two. **Consequence of the read-only `Bash`
   auto-approval:** a profile cannot forbid `cat` or `ls` by leaving them out
   of the allow list, so no profile is a read boundary. A job can read
   whatever the daemon's user can read; the boundary is the host account and
@@ -1757,8 +1758,8 @@ a death `invalid-result` (§7). What the check asks, and what may be a fault, is
 ### 5.5 `judge` payloads [MWE]
 
 The modes are defined in
-[flow 2 §1.4](flow-02-decisions.md#14-judgment-record). `decision-default` has the
-payload of [flow 2 §5](flow-02-decisions.md#the-judging-pass), and `duplicate` that
+[flow 2 §1.4](flow-02-decisions.md#14-judgment-record). `decision-default` is built, with the
+payload of [flow 2 §5](flow-02-decisions.md#the-judging-pass), and `duplicate` has that
 of [flow 11 §4](flow-11-generators-goals.md#4-duplicates). `comparison` [v1] is
 the one defined here:
 
@@ -2735,8 +2736,8 @@ Reversible defaults, for the register in
 - **F5-J33** (2026-12-22, replaces the first read-only profile; revised the same
   day after its second review) — a kind that judges a head somebody else wrote
   runs under one rule, `JobKind::judges_a_head`. `review` is the first such kind.
-  `exit-check`, `judge` and `investigator` take the same property when they are
-  built.
+  `exit-check` and `investigator` take the same property when they are built. The
+  `judge` of a draft judges no head (F5-J111), and has the same tools.
   - **Tools.** `Read`, `Glob` and `Grep`. No shell, and nothing pre-approved. A
     prefix rule on a shell command is no boundary: `git log --output=<file>` passed
     the first profile and wrote files. Under `dontAsk` a read inside the working
@@ -2809,7 +2810,7 @@ Reversible defaults, for the register in
     limits the time. In the `dev` credential mode the token the daemon
     fetches with has full rights. A kind that must run the head's tests
     (`exit-check`) needs a sandbox, which this rule does not give, and §4.1 still
-    lists a read-only `Bash` for `investigator`, `exit-check` and `judge`. The unit
+    lists a read-only `Bash` for `investigator` and `exit-check`. The unit
     that builds each of them settles that. What an attack on a review can still do is
     listed in one place,
     [flow 6 §3.4](flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe).
@@ -3360,6 +3361,7 @@ The next eight are of 2026-12-23, for the `review` job.
 - **F5-J130** (2026-12-24): the tool profile is chosen for each kind by name (§4.1). A kind that is not
   named does not compile, and a test over all kinds fails until it says which tools the new one has. A
   drafter gets the tools of a review: it reads a repo and texts of others, and it has nothing to run.
+  A judge of a draft gets the same (2026-12-25).
   Rejected: worker tools for each kind that judges no head, as before, because the drafter
   would then have a shell. Rejected: `Bash` with patterns for a drafter, because a pattern
   is no boundary (F5-J33).

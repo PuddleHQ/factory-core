@@ -12,6 +12,7 @@ use crate::ids::{
 };
 use crate::knobs;
 use crate::line::is_control;
+use crate::payload::Agreement;
 use crate::result::{quoted, shortened};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -461,6 +462,7 @@ pub enum JobKind {
     Fixer,
     Review,
     DecisionDrafter,
+    Judge,
 }
 
 impl fmt::Display for JobKind {
@@ -470,6 +472,7 @@ impl fmt::Display for JobKind {
             Self::Fixer => "fixer",
             Self::Review => "review",
             Self::DecisionDrafter => "decision-drafter",
+            Self::Judge => "judge",
         })
     }
 }
@@ -502,8 +505,8 @@ pub enum Checkout {
     WorktreeWithFiles,
     /// A commit somebody else wrote, with its diff.
     JudgedHead,
-    /// The head of a branch, to read. The judge of a decision and the
-    /// investigator of deaths will have it too.
+    /// The head of a branch, to read. The investigator of deaths will have it
+    /// too.
     ReadBranch,
 }
 
@@ -530,12 +533,12 @@ impl JobKind {
             Self::Worker => Checkout::Worktree,
             Self::Fixer => Checkout::WorktreeWithFiles,
             Self::Review => Checkout::JudgedHead,
-            Self::DecisionDrafter => Checkout::ReadBranch,
+            Self::DecisionDrafter | Self::Judge => Checkout::ReadBranch,
         }
     }
 
     /// Whether a run of this kind judges a head somebody else wrote (a
-    /// review, and later an exit check, a judge and an investigator). The
+    /// review, and later an exit check and an investigator). The
     /// author of that head must not reach anything through the run, so it
     /// gets a checkout of the commit, no shell, no settings, hooks or
     /// instructions from the checkout, and no credential helper
@@ -552,7 +555,7 @@ impl JobKind {
     pub fn hands_over(self) -> bool {
         match self {
             Self::Worker | Self::Fixer => true,
-            Self::Review | Self::DecisionDrafter => false,
+            Self::Review | Self::DecisionDrafter | Self::Judge => false,
         }
     }
 
@@ -561,7 +564,7 @@ impl JobKind {
     pub fn limits(self) -> Limits {
         match self {
             Self::Worker | Self::Fixer => knobs::WORKER_LIMITS,
-            Self::Review | Self::DecisionDrafter => knobs::READER_LIMITS,
+            Self::Review | Self::DecisionDrafter | Self::Judge => knobs::READER_LIMITS,
         }
     }
 
@@ -573,6 +576,7 @@ impl JobKind {
             Self::Fixer => knobs::FIXER_SCHEMA,
             Self::Review => knobs::REVIEW_SCHEMA,
             Self::DecisionDrafter => knobs::DRAFTER_SCHEMA,
+            Self::Judge => knobs::JUDGE_SCHEMA,
         }
     }
 }
@@ -610,6 +614,12 @@ pub enum TasklessWork {
         subject: DraftSubject,
         repo: RepoName,
     },
+    /// The judging pass of one draft (flow 2 §5). Its subject says which mode of a
+    /// judge this is (F2-J91).
+    Judge {
+        subject: DraftSubject,
+        repo: RepoName,
+    },
 }
 
 impl TasklessWork {
@@ -618,6 +628,7 @@ impl TasklessWork {
         match self {
             Self::Review { .. } => JobKind::Review,
             Self::DecisionDrafter { .. } => JobKind::DecisionDrafter,
+            Self::Judge { .. } => JobKind::Judge,
         }
     }
 
@@ -626,7 +637,7 @@ impl TasklessWork {
     pub fn review(&self) -> Option<&ReviewSubject> {
         match self {
             Self::Review { subject } => Some(subject),
-            Self::DecisionDrafter { .. } => None,
+            Self::DecisionDrafter { .. } | Self::Judge { .. } => None,
         }
     }
 
@@ -635,7 +646,16 @@ impl TasklessWork {
     pub fn draft(&self) -> Option<&DraftSubject> {
         match self {
             Self::DecisionDrafter { subject, .. } => Some(subject),
-            Self::Review { .. } => None,
+            Self::Review { .. } | Self::Judge { .. } => None,
+        }
+    }
+
+    /// The draft that a judge judges. `None` for work of another kind.
+    #[must_use]
+    pub fn judged_draft(&self) -> Option<&DraftSubject> {
+        match self {
+            Self::Judge { subject, .. } => Some(subject),
+            Self::Review { .. } | Self::DecisionDrafter { .. } => None,
         }
     }
 
@@ -645,7 +665,7 @@ impl TasklessWork {
     pub fn repo(&self) -> Option<&RepoName> {
         match self {
             Self::Review { subject } => Some(&subject.repo),
-            Self::DecisionDrafter { repo, .. } => Some(repo),
+            Self::DecisionDrafter { repo, .. } | Self::Judge { repo, .. } => Some(repo),
         }
     }
 
@@ -653,7 +673,9 @@ impl TasklessWork {
     #[must_use]
     pub fn tier(&self) -> Tier {
         match self {
-            Self::Review { .. } | Self::DecisionDrafter { .. } => Tier::Complex,
+            Self::Review { .. } | Self::DecisionDrafter { .. } | Self::Judge { .. } => {
+                Tier::Complex
+            }
         }
     }
 }
@@ -987,6 +1009,7 @@ pub enum Applied {
     Fixer { outcome: FixerOutcome },
     Review { verdict: ReviewVerdict },
     DecisionDrafter,
+    Judge { verdict: Agreement },
 }
 
 impl Applied {
@@ -998,7 +1021,7 @@ impl Applied {
                 FixerOutcome::Finish => WorkerOutcome::Finish,
                 FixerOutcome::Checkpoint => WorkerOutcome::Checkpoint,
             }),
-            Self::Review { .. } | Self::DecisionDrafter => None,
+            Self::Review { .. } | Self::DecisionDrafter | Self::Judge { .. } => None,
         }
     }
 }
@@ -1571,6 +1594,10 @@ pub enum AlertKind {
     /// A task runs on with a default that cannot be undone and that waits for
     /// the user (flow 2 §1.2).
     IrreversibleInForce,
+    /// The same of a judge: its draft does not apply by itself (flow 2 §8.1).
+    DecisionJudgeFailed,
+    /// The tasks of a default are more than one pass can decide (F2-J94).
+    DecisionDefaultTooLarge,
     /// An effect on GitHub keeps failing (F6-J36).
     EffectFailing,
     /// Auto-merge cannot be turned off, so GitHub may merge a head nobody
@@ -1621,6 +1648,7 @@ impl AlertKind {
             | Self::KillUnanswered
             | Self::HostReconnects
             | Self::IrreversibleInForce
+            | Self::DecisionJudgeFailed
             | Self::EffectFailing
             | Self::DisarmFailing => true,
             Self::InfraRequeues
@@ -1630,7 +1658,8 @@ impl AlertKind {
             | Self::StartDeadline
             | Self::InputRefused
             | Self::SubjectJobFailed
-            | Self::DecisionDraftFailed => false,
+            | Self::DecisionDraftFailed
+            | Self::DecisionDefaultTooLarge => false,
         }
     }
 }

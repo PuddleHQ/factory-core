@@ -16,7 +16,8 @@ use crate::decision::{
 use crate::edges::EdgeState;
 use crate::ids::{DecisionId, GoalId, OptionId, TaskId};
 use crate::knobs::{
-    DECISION_ENTRY_MAX, EFFORT_DAYS_MAX, MAX_FOLLOW_UPS, OPTION_ID_MAX, ROW_DEPS_MAX, ROW_NAME_MAX,
+    DECISION_ENTRY_MAX, EFFORT_DAYS_MAX, MAX_FOLLOW_UPS, OPTION_ID_MAX, ROW_DEPS_MAX,
+    ROW_FILES_MAX, ROW_NAME_MAX, ROW_TAGS_MAX,
 };
 use crate::line::{is_control, is_visible};
 use crate::model::{Footprint, Priority, TaskKind, Until};
@@ -207,6 +208,20 @@ impl<'s> Check<'s> {
             let texts = value.as_array()?.iter();
             texts.map(|text| text.as_str().map(str::to_owned)).collect()
         })
+    }
+
+    /// The texts of a list of a row, unless it has more than `max`.
+    fn at_most(&mut self, part: &Part<'_>, name: &str, max: usize) -> Option<Vec<String>> {
+        let texts = self.texts(part, name)?;
+        if texts.len() > max {
+            let what = format!(
+                "`{name}` has {}, at most {max}, so none of them is checked yet",
+                texts.len()
+            );
+            self.fault(&part.place, what);
+            return None;
+        }
+        Some(texts)
     }
 
     /// The `n`th object of a list. Its place is the name it gives itself, or
@@ -558,7 +573,7 @@ impl<'s> Check<'s> {
         }
         let text = self.text(&part, "text");
         let footprint = self.footprint(&part);
-        let required_tags = self.texts(&part, "required_tags");
+        let required_tags = self.at_most(&part, "required_tags", ROW_TAGS_MAX);
         for tag in required_tags.iter().flatten() {
             let ends_are_visible = tag.starts_with(is_visible) && tag.ends_with(is_visible);
             if !ends_are_visible || tag.contains(is_control) {
@@ -606,7 +621,7 @@ impl<'s> Check<'s> {
             json,
             place: row.place.clone(),
         };
-        let files = self.texts(&part, "files");
+        let files = self.at_most(&part, "files", ROW_FILES_MAX);
         let area = self.any_text(&part, "area");
         self.one_line(&part, "area", area.as_ref());
         let footprint = Footprint {
@@ -620,15 +635,7 @@ impl<'s> Check<'s> {
     }
 
     fn deps(&mut self, row: &Part<'_>, keys: &[&str]) -> Option<Vec<String>> {
-        let deps = self.texts(row, "deps")?;
-        if deps.len() > ROW_DEPS_MAX {
-            let what = format!(
-                "`deps` has {}, at most {ROW_DEPS_MAX}, so none of them is checked yet",
-                deps.len()
-            );
-            self.fault(&row.place, what);
-            return None;
-        }
+        let deps = self.at_most(row, "deps", ROW_DEPS_MAX)?;
         let own = row.json.get("key").and_then(Value::as_str);
         let distinct: BTreeSet<&String> = deps.iter().collect();
         for dep in distinct {

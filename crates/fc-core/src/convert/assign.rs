@@ -2,7 +2,8 @@
 
 use super::prompt::render_prompt;
 use super::schema::result_schema;
-use super::{drafter, fixer, review, wire_name};
+use super::{drafter, fixer, judge, review, wire_name};
+use fc_domain::decision::{BoundedEntry, DraftSubject};
 use fc_domain::model::{FixReason, JobKind, ReviewSubject, TaskKind, TasklessWork};
 use fc_domain::payload::JudgmentRecorded;
 use fc_domain::state::{Attempt, Job, Owner, State, Task, Wait};
@@ -26,6 +27,8 @@ pub enum Assigned<'a> {
         last_verdict: Option<&'a JudgmentRecorded>,
     },
     Draft(drafter::Order<'a>),
+    /// With the entry of the draft that it judges.
+    Judge(drafter::Order<'a>, &'a BoundedEntry),
 }
 
 impl<'a> Assigned<'a> {
@@ -52,22 +55,34 @@ impl<'a> Assigned<'a> {
                     })
                 }))
             }
-            Owner::Own { job, wait, .. } => Some(match &job.work {
-                TasklessWork::Review { subject } => Self::Review {
-                    subject,
-                    wait,
-                    row: state.row_of(&subject.pr_ref()),
-                    last_verdict: state.last_verdict(subject),
-                },
-                TasklessWork::DecisionDrafter { subject, repo } => Self::Draft(drafter::Order {
-                    state,
-                    decision: state.decisions.get(&subject.decision_id)?,
-                    draft: subject,
-                    repo,
-                    priority: state.priority_of(job),
-                    wait,
-                }),
-            }),
+            Owner::Own { job, wait, .. } => {
+                let of_the_draft = |subject: &'a DraftSubject, repo| {
+                    Some(drafter::Order {
+                        state,
+                        decision: state.decisions.get(&subject.decision_id)?,
+                        draft: subject,
+                        repo,
+                        priority: state.priority_of(job),
+                        wait,
+                    })
+                };
+                Some(match &job.work {
+                    TasklessWork::Review { subject } => Self::Review {
+                        subject,
+                        wait,
+                        row: state.row_of(&subject.pr_ref()),
+                        last_verdict: state.last_verdict(subject),
+                    },
+                    TasklessWork::DecisionDrafter { subject, repo } => {
+                        Self::Draft(of_the_draft(subject, repo)?)
+                    }
+                    TasklessWork::Judge { subject, repo } => {
+                        let order = of_the_draft(subject, repo)?;
+                        let draft = order.decision.drafts.get(&subject.draft_no)?;
+                        Self::Judge(order, &draft.entry)
+                    }
+                })
+            }
         }
     }
 
@@ -79,7 +94,7 @@ impl<'a> Assigned<'a> {
             Self::Task(task, _) => Some(&task.repo),
             Self::Fix(round) => Some(&round.fix.repo),
             Self::Review { subject, .. } => Some(&subject.repo),
-            Self::Draft(order) => Some(order.repo),
+            Self::Draft(order) | Self::Judge(order, _) => Some(order.repo),
         }
     }
 }
@@ -137,6 +152,10 @@ pub fn assign(
         Assigned::Draft(order) => {
             let (prompt, worktree) = drafter::run(at.job_id, order, &base_branch);
             (JobKind::DecisionDrafter, prompt, worktree)
+        }
+        Assigned::Judge(order, entry) => {
+            let (prompt, worktree) = judge::run(at.job_id, order, entry, &base_branch);
+            (JobKind::Judge, prompt, worktree)
         }
     };
     // `judged_head` is one property of the kind, so that every kind that
@@ -199,7 +218,7 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
         // under `dontAsk` a read inside the working directory needs no
         // approval, and one outside it is denied. A job without a task has
         // no brief to update.
-        JobKind::Review | JobKind::DecisionDrafter => pb::ToolProfile {
+        JobKind::Review | JobKind::DecisionDrafter | JobKind::Judge => pb::ToolProfile {
             tools: list(&["Read", "Glob", "Grep"]),
             allow: Vec::new(),
             deny: Vec::new(),

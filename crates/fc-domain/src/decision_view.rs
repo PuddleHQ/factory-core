@@ -56,11 +56,13 @@ pub struct View {
     pub sort: Sort,
 }
 
-/// Who reads the page, and how a time is written for them.
+/// Who reads the page, and how a time is written for them. The caller also says
+/// whether the default gate is open, which is `knobs::DEFAULTS_APPLY` in the core.
 #[derive(Debug, Clone, Copy)]
 pub struct Reader {
     pub person: Person,
     pub time: fn(Timestamp) -> String,
+    pub defaults_apply: bool,
 }
 
 /// The most questions in one list.

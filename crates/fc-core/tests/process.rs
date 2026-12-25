@@ -117,7 +117,8 @@ fn an_unknown_kill_point_fails_the_start() {
         let points: Vec<String> = points.split(' ').map(|p| format!("{kind}:{p}")).collect();
         points.join(", ")
     };
-    let [worker, review, drafter] = ["worker", "review", "decision-drafter"].map(of);
+    let kinds = ["worker", "review", "decision-drafter", "judge"];
+    let [worker, review, drafter, judge] = kinds.map(of);
     for unknown in ["nowhere", "assign-before-send"] {
         let out = factory_core()
             .args(["run", "--config"])
@@ -131,7 +132,8 @@ fn an_unknown_kill_point_fails_the_start() {
                 Some(1),
                 format!(
                     "factory-core: FC_KILL_AT={unknown} is not a kill point; known: \
-                     {worker}, {review}, {drafter}, pr-before-create, pr-after-create, arm-after-enable, \
+                     {worker}, {review}, {drafter}, {judge}, pr-before-create, pr-after-create, \
+                     arm-after-enable, \
                      status-before-post, status-after-post, queue-status-before-post, \
                      queue-status-after-post, close-before, close-after\n"
                 )

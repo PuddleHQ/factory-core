@@ -242,7 +242,7 @@ decision waits for:
 | `the user's, once draft 1 is written` | is marked fundamental or irreversible, and has no draft to answer yet |
 | `draft 2 is not written yet` | waits for its drafter |
 | `draft 2 failed, and a new one has to be ordered` | waits until somebody runs `core decision redraft`. One of the user's with no draft to answer has `the user's, ` before it. With an older draft it says only `the user's`, because that draft can be answered now |
-| `draft 2 failed, held until T-9 ends` | the core orders the next draft when T-9 is done, and nobody else can |
+| `draft 2 failed, held until T-9 ends` | the core orders the next draft when T-9 is done. Until then `core decision redraft` is refused, and the user can still answer the older draft |
 | `draft 1 is not judged yet` | waits for the judging pass |
 | `…, held until T-9 ends` | is `held`. The words before it say whose it is |
 | `closed with no option` | can never come into force. Refusing such a need is part of raising questions |
@@ -492,6 +492,8 @@ as under a hard STOP ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)).
 **A drafter** ([flow 2 §4](flow-02-decisions.md#4-drafting)) is held in the same way: by a hard STOP and a
 STOP on a host tag, and by no STOP on an area, a class or the landing. It repairs nothing, so usage and pace
 hold it too. It is a candidate with the priority of its decision, P1 while a row that has not ended needs it, else P2.
+The judge of a draft ([flow 2 §5](flow-02-decisions.md#the-judging-pass)) is held in the same way and has the
+same priority.
 
 **The pace holds a review as it holds its row** (**judgment**, F4-J59). A review is a candidate
 (§1), and over the line nothing launches that is not P0 (§5, confirmed). So the review of a P0 row
@@ -1421,7 +1423,7 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   [§6](#6-the-pass-the-fill-mandate-and-dry-queues) and can also be `stop` for the rest of the queue.
 - **F4-J93** (2026-12-24, adds to F4-J57): a decision that is not in force has no end ahead, whoever is
   next. Known gap: while its drafter or its judge only waits for a backoff or the pace, `idle` can come
-  too early. It hides nothing. The job has no kind yet, so the unit that creates it can add the end.
+  too early. It hides nothing. Both jobs are built, and neither has added the end yet.
   Rejected: an end ahead for a decision that is not rated yet, because a drafter that failed never ends it.
 
 All are reversible defaults.

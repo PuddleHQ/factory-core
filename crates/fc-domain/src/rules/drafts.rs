@@ -1,20 +1,18 @@
 //! The drafter of a decision (flow 2 §4): one job for each draft that was
 //! ordered, and how that job ends.
 
-use super::attempts::refuse;
+use super::attempts::{refuse, refuse_unwanted};
 use super::dispatch::job_created;
-use super::{Batch, at, cancel_first, death, finished, release};
+use super::{Batch, at, cancel_first, finished, release};
 use crate::decision::{ClosedAs, Decision, DraftSubject};
 use crate::entry::{self, Draft};
 use crate::event::EventBody;
 use crate::ids::DecisionId;
 use crate::model::{
-    Alert, AlertKind, Applied, AttestedBy, Cause, JobOutcome, JobState, KillReason, Priority,
-    ReleaseCause, ResultRefusal, Subject, Taskless, TasklessWork, Work,
+    Alert, AlertKind, Applied, JobOutcome, JobState, KillReason, Priority, ReleaseCause,
+    ResultRefusal, Subject, Taskless, TasklessWork, Work,
 };
-use crate::payload::{
-    DecisionClosed, DecisionPosted, Judged, JudgmentRecorded, ResultApplied, ResultRefused,
-};
+use crate::payload::{DecisionClosed, DecisionPosted, Judged, JudgmentRecorded, ResultApplied};
 use crate::result::parse_drafter_result;
 use crate::state::{Attempt, Job, Owner, State, Task};
 use serde_json::Value;
@@ -104,17 +102,7 @@ pub(super) fn failure(state: &State, job: &Job, why: &str) -> Option<Alert> {
 pub(super) fn result(state: &State, job: &Job, attempt: &Attempt, payload: &Value) -> Batch {
     let drafted = match drafted(state, job, payload) {
         Ok(drafted) => drafted,
-        // Nobody waits for this draft, so no run writes it again (F2-J75).
-        Err(reason) if is_over(state, job) => {
-            let mut out = vec![EventBody::ResultRefused(ResultRefused {
-                at: at(job, attempt),
-                refusal: ResultRefusal::Schema,
-                reason,
-            })];
-            let (cause, by) = (Cause::Cancelled, AttestedBy::Core);
-            out.extend(death(state, job, attempt, cause, by, None));
-            return out;
-        }
+        Err(reason) if is_over(state, job) => return refuse_unwanted(state, job, attempt, reason),
         Err(reason) => return refuse(state, job, attempt, ResultRefusal::Schema, reason),
     };
     let mut out = vec![EventBody::ResultApplied(ResultApplied {

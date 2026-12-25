@@ -187,6 +187,7 @@ fn a_draft_never_gets_a_second_job() {
 #[test]
 fn a_replay_makes_the_same_drafters() {
     let mut sim = ready();
+    sim.defaults_apply = knobs::DEFAULTS_APPLY;
     let before = sim.log.len();
     sim.input(raised("D-1"));
     sim.log.truncate(before + 2);
@@ -412,14 +413,14 @@ fn a_reject_ends_a_drafter_that_nobody_waits_for() {
 /// F2-J83: the answer, the withdrawal and a close of the core end it alike.
 #[test]
 fn the_end_of_a_decision_cancels_its_drafter() {
-    let easy = [option("A", "easy"), option("B", "easy")];
+    let options = [option("A", "fundamental"), option("B", "easy")];
     for close in [
         answered("D-1", 1, "A", Person::User),
         withdrawn("D-1"),
         closed("D-1", ClosedAs::OriginalDropped),
     ] {
         let mut sim = asked();
-        sim.input(drafted("D-1", 1, &easy));
+        sim.input(drafted("D-1", 1, &options));
         sim.input(redraft("D-1"));
         let second = drafters(&sim)[1].0;
         sim.start(at(second, 1));
@@ -436,9 +437,9 @@ fn the_end_of_a_decision_cancels_its_drafter() {
 /// F2-J19: the option in force, and each that any draft graded `fundamental`.
 #[test]
 fn a_new_draft_keeps_the_option_in_force_and_the_fundamental_ones() {
-    let first = [option("A", "easy"), option("B", "fundamental")];
-    let with_a_draft = || {
+    let with_a_draft = |grade| {
         let mut sim = asked();
+        let first = [option("A", grade), option("B", "fundamental")];
         sim.input(drafted("D-1", 1, &first));
         sim
     };
@@ -450,12 +451,10 @@ fn a_new_draft_keeps_the_option_in_force_and_the_fundamental_ones() {
         kept.map(|id| id.0.clone()).collect()
     };
 
-    let mut ruled = with_a_draft();
-    assert_eq!(keeps(&ruled), ["B"]);
-    ruled.input(defaulted("D-1", 1, "A"));
-    assert_eq!(keeps(&ruled), ["A", "B"]);
+    assert_eq!(keeps(&with_a_draft("easy")), ["A", "B"]);
 
-    let mut sim = with_a_draft();
+    let mut sim = with_a_draft("moderate");
+    assert_eq!(keeps(&sim), ["B"]);
     sim.input(redraft("D-1"));
     let second = [option("C", "moderate"), option("D", "fundamental")];
     sim.input(drafted("D-1", 2, &second));
