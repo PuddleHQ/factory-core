@@ -2246,11 +2246,19 @@ fn handed_over() -> Sim {
     sim
 }
 
-/// An answer and a withdrawal as a person gives them. Nothing raises a decision
-/// yet, so they change nothing, and `State::admit` refuses them.
+/// The commands on a decision and on a judgment as a person gives them. Nothing
+/// raises a decision yet, and there is no judgment, so they change nothing, and
+/// `State::admit` refuses them.
 fn commands_on_no_decision() -> Sim {
     let mut sim = Sim::ready();
-    for command in [answered("D-1", 1, "B", Person::Driver), withdrawn("D-1")] {
+    for command in [
+        answered("D-1", 1, "B", Person::Driver),
+        withdrawn("D-1"),
+        redraft("D-1"),
+        EventBody::DecisionMarkedFundamental(marked("D-1", "x", Person::Driver)),
+        EventBody::DecisionMarkedIrreversible(marked("D-1", "x", Person::User)),
+        flagged(1, "x"),
+    ] {
         assert!(sim.state.admit(&command).is_err());
         assert_eq!(sim.input(command), []);
     }
@@ -2440,14 +2448,10 @@ fn a_gap_in_the_sequence_fails_the_replay() {
 fn not_recorded_yet() -> Vec<EventBody> {
     let options = [option("A", "moderate"), option("B", "easy")];
     vec![
-        flagged(1, "wrong"),
         raised("D-1"),
-        redraft("D-1"),
         drafted("D-1", 1, &options),
         defaulted("D-1", 1, "A"),
         carried("D-1", 1, "A", CarriedBy::WorkOnly),
-        EventBody::DecisionMarkedFundamental(marked("D-1", "x", Person::Driver)),
-        EventBody::DecisionMarkedIrreversible(marked("D-1", "x", Person::Driver)),
         superseded("D-1", "D-2"),
     ]
 }

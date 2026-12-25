@@ -1,5 +1,5 @@
-//! Flow 2 §8.1: who may answer or withdraw a decision, in every state that the
-//! events of a decision can bring it to. The texts of the refusals are in
+//! Flow 2 §8.1: who may answer, withdraw, mark or redraft a decision, in every
+//! state that the events of a decision can bring it to. The texts of the refusals are in
 //! `refusal_texts.rs`.
 
 #![expect(
@@ -51,6 +51,13 @@ fn withdrawn_by(id: &str, by: Person) -> EventBody {
     EventBody::DecisionWithdrawn(DecisionWithdrawn {
         decision_id: id.into(),
         reason: words("no longer asked"),
+        by,
+    })
+}
+
+fn redraft_by(id: &str, by: Person) -> EventBody {
+    EventBody::DecisionRedraftRequested(DecisionRedraft {
+        decision_id: id.into(),
         by,
     })
 }
@@ -136,10 +143,13 @@ fn a_task_that_needs_a_replaced_decision_keeps_the_one_that_replaced_it() {
 #[derive(Default, Clone)]
 struct Known {
     ordered: u32,
+    /// Who ordered the last of them. Nobody ordered the first draft.
+    last_order: Option<Person>,
     /// The options of each draft with their grades. The first is recommended.
     drafts: BTreeMap<u32, Vec<(&'static str, &'static str)>>,
     judged: BTreeSet<u32>,
-    is_the_users: bool,
+    is_fundamental: bool,
+    is_irreversible: bool,
     default: Option<&'static str>,
     is_closed: bool,
 }
@@ -150,8 +160,12 @@ impl Known {
         newest.map(|(no, options)| (*no, options.as_slice()))
     }
 
+    fn is_the_users(&self) -> bool {
+        self.is_fundamental || self.is_irreversible
+    }
+
     /// Whether a draft up to `last` grades the option fundamental.
-    fn is_fundamental(&self, option: &str, last: u32) -> bool {
+    fn is_graded_fundamental(&self, option: &str, last: u32) -> bool {
         let mut graded = self.drafts.range(..=last).flat_map(|(_, options)| options);
         graded.any(|(id, grade)| *id == option && *grade == "fundamental")
     }
@@ -160,12 +174,12 @@ impl Known {
         let mut drafts = self.drafts.iter();
         let waits_for_judge =
             drafts.any(|(no, options)| options[0].1 == "moderate" && !self.judged.contains(no));
-        !self.is_the_users && self.drafts.contains_key(&self.ordered) && !waits_for_judge
+        !self.is_the_users() && self.drafts.contains_key(&self.ordered) && !waits_for_judge
     }
 
     /// Why the driver may not close it.
     fn not_the_drivers(&self) -> Option<&'static str> {
-        match (self.is_the_users, self.is_the_drivers()) {
+        match (self.is_the_users(), self.is_the_drivers()) {
             (true, _) => Some("the user's"),
             (false, false) => Some("not rated"),
             (false, true) => None,
@@ -193,7 +207,7 @@ impl Known {
             return "taken";
         }
         self.not_the_drivers().unwrap_or_else(|| {
-            let is_fundamental = self.is_fundamental(option, u32::MAX);
+            let is_fundamental = self.is_graded_fundamental(option, u32::MAX);
             match (is_fundamental, *grade) {
                 (false, _) => "taken",
                 (true, "fundamental") => "fundamental now",
@@ -214,6 +228,33 @@ impl Known {
             "taken"
         } else {
             self.not_the_drivers().unwrap_or("taken")
+        }
+    }
+
+    /// `taken`, or why the core refuses the mark. Both people hear the same.
+    fn mark(&self, is_set: bool) -> &'static str {
+        match (self.is_closed, is_set) {
+            (true, _) => "closed",
+            (false, true) => "marked already",
+            (false, false) => "taken",
+        }
+    }
+
+    /// `taken`, or why the core refuses the redraft.
+    fn redraft(&self, by: Person) -> &'static str {
+        if self.is_closed {
+            "closed"
+        } else if self.default.is_some() && !self.is_the_users() {
+            "has a default"
+        } else if by == Person::Driver && self.newest().is_none() {
+            "waits for the first draft"
+        } else if by == Person::Driver
+            && self.last_order == Some(Person::User)
+            && !self.drafts.contains_key(&self.ordered)
+        {
+            "waits for the user's draft"
+        } else {
+            "taken"
         }
     }
 }
@@ -287,22 +328,23 @@ impl Walk {
         match self.dice.below(12) {
             0..=4 => self.draft(id),
             5 | 6 => {
-                if known.default.is_none() || known.is_the_users {
+                if known.default.is_none() || known.is_the_users() {
                     known.ordered += 1;
+                    known.last_order = Some(Person::Driver);
                 }
                 self.fold(redraft(id));
             }
             7 | 8 => self.verdict(id),
             // Rarely, or every decision is soon the user's.
             9 if self.dice.below(4) == 0 => {
-                known.is_the_users = true;
                 let mark = marked(id, "x", pick(&mut self.dice, &PEOPLE));
-                let either: [fn(_) -> _; 2] = [
-                    EventBody::DecisionMarkedFundamental,
-                    EventBody::DecisionMarkedIrreversible,
-                ];
-                let mark = pick(&mut self.dice, &either)(mark);
-                self.fold(mark);
+                if self.dice.below(2) == 0 {
+                    known.is_fundamental = true;
+                    self.fold(EventBody::DecisionMarkedFundamental(mark));
+                } else {
+                    known.is_irreversible = true;
+                    self.fold(EventBody::DecisionMarkedIrreversible(mark));
+                }
             }
             10 => {
                 let Some((newest, options)) = known.newest() else {
@@ -357,8 +399,9 @@ impl Walk {
         let sets_the_direction = known
             .drafts
             .iter()
-            .any(|(no, options)| known.is_fundamental(options[0].0, *no));
-        known.is_the_users |= has_class || sets_the_direction;
+            .any(|(no, options)| known.is_graded_fundamental(options[0].0, *no));
+        known.is_irreversible |= has_class;
+        known.is_fundamental |= sets_the_direction;
         self.fold(drafted(id, draft_no, &written));
     }
 
@@ -381,7 +424,8 @@ impl Walk {
         ];
         let rated = pick(&mut self.dice, &rated);
         known.judged.insert(draft_no);
-        known.is_the_users |= matches!(rated, Some(Rating::Fundamental | Rating::Irreversible));
+        known.is_fundamental |= rated == Some(Rating::Fundamental);
+        known.is_irreversible |= rated == Some(Rating::Irreversible);
         self.verdicts += 1;
         self.fold(judged(self.verdicts, id, draft_no, Agreement::Agree, rated));
     }
@@ -392,9 +436,12 @@ impl Walk {
         if by == id || self.known[by].is_closed || self.dice.below(4) > 0 {
             return;
         }
-        let was_the_users = self.known[id].is_the_users;
-        self.known.get_mut(id).unwrap().is_closed = true;
-        self.known.get_mut(by).unwrap().is_the_users |= was_the_users;
+        let closed = self.known.get_mut(id).unwrap();
+        closed.is_closed = true;
+        let (is_fundamental, is_irreversible) = (closed.is_fundamental, closed.is_irreversible);
+        let heir = self.known.get_mut(by).unwrap();
+        heir.is_fundamental |= is_fundamental;
+        heir.is_irreversible |= is_irreversible;
         for need in self.needs.values_mut().filter(|need| **need == id) {
             *need = by;
         }
@@ -408,15 +455,29 @@ impl Walk {
         let by = pick(&mut self.dice, &PEOPLE);
         let known = &self.known[id];
         let is_needed = self.needs.values().any(|need| *need == id);
-        let (name, command, expected) = if self.dice.below(4) == 0 {
-            let expected = known.withdrawal(by, is_needed);
-            ("withdraw", withdrawn_by(id, by), expected)
-        } else {
-            let newest = known.newest().map_or(1, |(no, _)| no);
-            let draft_no = pick(&mut self.dice, &[newest, newest, newest, 1, newest + 1]);
-            let option = pick(&mut self.dice, &OPTIONS);
-            let expected = known.answer(by, draft_no, option);
-            ("answer", answered(id, draft_no, option, by), expected)
+        let (name, command, expected) = match self.dice.below(8) {
+            0 | 1 => {
+                let expected = known.withdrawal(by, is_needed);
+                ("withdraw", withdrawn_by(id, by), expected)
+            }
+            2 => {
+                let mark = EventBody::DecisionMarkedFundamental(marked(id, "y", by));
+                let expected = known.mark(known.is_fundamental);
+                ("mark-fundamental", mark, expected)
+            }
+            3 => {
+                let mark = EventBody::DecisionMarkedIrreversible(marked(id, "y", by));
+                let expected = known.mark(known.is_irreversible);
+                ("mark-irreversible", mark, expected)
+            }
+            4 => ("redraft", redraft_by(id, by), known.redraft(by)),
+            _ => {
+                let newest = known.newest().map_or(1, |(no, _)| no);
+                let draft_no = pick(&mut self.dice, &[newest, newest, newest, 1, newest + 1]);
+                let option = pick(&mut self.dice, &OPTIONS);
+                let expected = known.answer(by, draft_no, option);
+                ("answer", answered(id, draft_no, option, by), expected)
+            }
         };
 
         let verdict = self.state.admit(&command);
@@ -437,8 +498,20 @@ impl Walk {
             }
             // Not each time, or every walk is short.
             Ok(()) if self.dice.below(12) == 0 => {
-                self.known.get_mut(id).unwrap().is_closed = true;
+                let known = self.known.get_mut(id).unwrap();
+                match name {
+                    "mark-fundamental" => known.is_fundamental = true,
+                    "mark-irreversible" => known.is_irreversible = true,
+                    "redraft" => {
+                        known.ordered += 1;
+                        known.last_order = Some(by);
+                    }
+                    _ => known.is_closed = true,
+                }
                 self.fold(command);
+                let id = DecisionId::from(id);
+                let standing = self.state.standing(&id, by);
+                self.assert_its_commands_work(&standing, by);
             }
             Ok(()) => {}
         }
@@ -474,6 +547,15 @@ impl Walk {
                     answered(id, draft_no, &option, by)
                 }
                 ["core", "decision", "withdraw", id, "--reason", "<why>"] => withdrawn_by(id, by),
+                ["core", "decision", "redraft", id] => redraft_by(id, by),
+                [
+                    "core",
+                    "decision",
+                    "mark-fundamental",
+                    id,
+                    "--reason",
+                    "<why>",
+                ] => EventBody::DecisionMarkedFundamental(marked(id, "y", by)),
                 ["core", "task", "drop", id, "--reason", "<why>"] => {
                     EventBody::TaskDropRequested(TaskDropRequested {
                         task_id: id.parse().unwrap(),
@@ -493,7 +575,7 @@ impl Walk {
 #[test]
 fn whatever_the_order_of_events_the_driver_settles_only_the_drivers_own_decision() {
     let mut tally = BTreeMap::new();
-    for seed in 0..1_500 {
+    for seed in 0..4_000 {
         let mut walk = Walk::new(seed);
         for _ in 0..60 {
             walk.event();
@@ -502,7 +584,11 @@ fn whatever_the_order_of_events_the_driver_settles_only_the_drivers_own_decision
         for (id, known) in &walk.known {
             let decision = &walk.state.decisions[&DecisionId::from(*id)];
             assert_eq!(decision.is_closed(), known.is_closed);
-            if known.is_the_users {
+            assert_eq!(decision.drafts_ordered, known.ordered);
+            let marks = [&decision.fundamental, &decision.irreversible].map(Option::is_some);
+            let expected = [known.is_fundamental, known.is_irreversible];
+            assert_eq!(marks, expected, "{id} of walk {seed}");
+            if known.is_the_users() {
                 assert_eq!(decision.whose(), Whose::User, "{id} of walk {seed}");
                 assert_ne!(decision.state, DecisionState::Defaulted);
             }
@@ -520,10 +606,21 @@ fn whatever_the_order_of_events_the_driver_settles_only_the_drivers_own_decision
         ("withdraw", "closed"),
         ("withdraw", "has a default"),
         ("withdraw", "needed"),
+        ("mark-fundamental", "taken"),
+        ("mark-fundamental", "closed"),
+        ("mark-fundamental", "marked already"),
+        ("mark-irreversible", "taken"),
+        ("mark-irreversible", "closed"),
+        ("mark-irreversible", "marked already"),
+        ("redraft", "taken"),
+        ("redraft", "closed"),
+        ("redraft", "has a default"),
     ];
     let for_the_driver = [
         ("answer", "the user's"),
         ("answer", "not rated"),
+        ("redraft", "waits for the first draft"),
+        ("redraft", "waits for the user's draft"),
         ("answer", "fundamental now"),
         ("answer", "fundamental in an older draft"),
         ("withdraw", "the user's"),

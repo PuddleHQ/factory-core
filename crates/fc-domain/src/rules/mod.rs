@@ -93,6 +93,7 @@ pub(crate) const RULES: &[Rule] = &[
     // After `done`, which can end the row of a review, and before the cleanup
     // of the job that it ends.
     reviews::cancel,
+    drafts::cancel,
     landing::job_cleanup,
     attempts::token_revokes,
     // After every rule that ends a review, so the next one starts in that pass.
@@ -184,7 +185,7 @@ fn cancelled_jobs(state: &State, task: &Task) -> impl Iterator<Item = EventBody>
 
 /// What ends a live attempt that nobody needs any more. `None` when its end is
 /// under way.
-fn stopped(state: &State, job: &Job, attempt: &Attempt) -> Option<Batch> {
+fn stopped(state: &State, job: &Job, attempt: &Attempt, reason: KillReason) -> Option<Batch> {
     // No `Assign` goes out before the token, so no host knows the attempt, and
     // a `Kill` would overtake the `Assign` (F6-J52).
     if attempt.state == AttemptState::Assigned && attempt.tokens.is_empty() {
@@ -196,23 +197,40 @@ fn stopped(state: &State, job: &Job, attempt: &Attempt) -> Option<Batch> {
         vec![EventBody::AttemptKillOrdered(AttemptKillOrdered {
             at: at(job, attempt),
             host_id: attempt.host_id.clone(),
-            reason: KillReason::Cancelled,
+            reason,
         })]
     })
 }
 
+/// Ends the first active job that `is_over`: nobody needs its work any more. It
+/// stands after the results of the pass, so what is here by now is kept.
+fn cancel_first(
+    state: &State,
+    reason: KillReason,
+    is_over: impl Fn(&State, &Job) -> bool,
+) -> Batch {
+    let active = state.jobs.values();
+    let mut over = active.filter(|job| job.state == JobState::Active && is_over(state, job));
+    let batch = over.find_map(
+        |job| match job.attempts.last().filter(|a| a.state.is_live()) {
+            Some(attempt) => stopped(state, job, attempt, reason),
+            None => Some(vec![finished(job, JobOutcome::Cancelled)]),
+        },
+    );
+    batch.unwrap_or_default()
+}
+
 /// A job without a task has no row to block: it fails (F5-J1).
 fn subject_job_failed(state: &State, job: &Job, why: String) -> Batch {
-    let alerts = drafts::failure(state, job, &why).unwrap_or_else(|| {
-        vec![Alert {
-            kind: AlertKind::SubjectJobFailed,
-            subject: Subject::Job { job_id: job.job_id },
-            detail: why,
-        }]
+    let alert = drafts::failure(state, job, &why).unwrap_or(Alert {
+        kind: AlertKind::SubjectJobFailed,
+        subject: Subject::Job { job_id: job.job_id },
+        detail: why,
     });
-    let mut out = vec![finished(job, JobOutcome::Failed)];
-    out.extend(alerts.into_iter().map(EventBody::AlertRaised));
-    out
+    vec![
+        finished(job, JobOutcome::Failed),
+        EventBody::AlertRaised(alert),
+    ]
 }
 
 fn infra_requeues(subject: Subject) -> EventBody {

@@ -346,15 +346,61 @@ impl<'s> Check<'s> {
         read.into_iter().collect()
     }
 
-    /// The options that this draft has to offer again. None when a later draft
-    /// is in: this one can never be the one that is answered.
-    fn kept(&self) -> BTreeSet<&'s OptionId> {
+    /// Whether a later draft is in: then this one can never be the one that is
+    /// answered, and it has to keep nothing.
+    fn is_too_late(&self) -> bool {
         let mut later = self.decision.drafts.range(self.draft_no..);
-        if later.next().is_some() {
+        later.next().is_some()
+    }
+
+    /// The options that this draft has to offer again.
+    fn kept(&self) -> BTreeSet<&'s OptionId> {
+        if self.is_too_late() {
             BTreeSet::new()
         } else {
-            self.decision.options_to_keep()
+            self.decision.options_to_keep(self.draft_no)
         }
+    }
+
+    /// The option of the ruling, if this is the one, and the draft it stands in.
+    fn ruled(&self, id: Option<&String>) -> Option<(u32, &'s DecisionOption)> {
+        let ruled = self.decision.ruled_option();
+        ruled.filter(|(_, option)| !self.is_too_late() && id == Some(&option.id.0))
+    }
+
+    /// The rows of the option of the ruling. They are not checked again: the core
+    /// makes their tasks from the draft of the ruling, and a dep can have ended since.
+    fn ruled_rows(
+        &mut self,
+        part: &Part<'_>,
+        (draft_no, ruled): (u32, &DecisionOption),
+        texts: [&Option<String>; 2],
+        class: Option<IrreversibleClass>,
+    ) -> Vec<OptionRow> {
+        let [title, summary] = texts;
+        let is_changed = |text: &Option<String>, was| text.as_ref().is_some_and(|text| text != was);
+        let rows = self.list(part, "rows");
+        let is_new = |rows: &Vec<Value>| {
+            let rows = serde_json::from_value(Value::from(rows.clone()));
+            rows.ok().as_ref() != Some(&ruled.rows)
+        };
+        let changed = [
+            ("`title`", is_changed(title, &ruled.title)),
+            ("`summary`", is_changed(summary, &ruled.summary)),
+            ("`irreversible_class`", class != ruled.irreversible_class),
+            ("`rows`", rows.is_some_and(is_new)),
+        ];
+        let changed = changed.into_iter().filter(|(_, is_changed)| *is_changed);
+        let changed: Vec<&str> = changed.map(|(name, _)| name).collect();
+        if !changed.is_empty() {
+            let what = format!(
+                "the core carries this option out as draft {draft_no} has it, so these have to stay \
+                 as they are there: {}",
+                changed.join(", ")
+            );
+            self.fault(&part.place, what);
+        }
+        ruled.rows.clone()
     }
 
     fn option(&mut self, json: &Value, n: usize) -> Option<DecisionOption> {
@@ -370,7 +416,12 @@ impl<'s> Check<'s> {
             self.fault(&part.place, format!("`why` is too long: {long}"));
         }
         let irreversible_class = self.irreversible_class(&part);
-        let rows = self.rows(&part);
+        let rows = match self.ruled(id.as_ref()) {
+            Some(ruled) => {
+                Some(self.ruled_rows(&part, ruled, [&title, &summary], irreversible_class))
+            }
+            None => self.rows(&part),
+        };
         if self.decision.asked.source == DecisionSource::Redesign
             && rows.as_ref().is_some_and(Vec::is_empty)
         {

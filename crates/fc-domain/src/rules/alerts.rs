@@ -13,8 +13,8 @@ use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
 use crate::landing::{may_arm, owns, requires_review};
 use crate::model::{
-    Alert, AlertKind, BlockedReason, JobState, LandingState, PoolState, RejectReason, Subject,
-    TaskState, TasklessWork, Tier,
+    Alert, AlertKind, BlockedReason, JobState, LandingState, PoolState, RejectReason, RulingRef,
+    Subject, TaskState, TasklessWork, Tier,
 };
 use crate::placement::{Board, Candidate};
 use crate::state::{Attempt, AttemptState, GivenUp, Job, LandingRecord, Owner, Repo, Stall, State};
@@ -514,6 +514,39 @@ fn repos_without_a_reviewer(state: &State) -> impl Iterator<Item = Alert> + '_ {
         })
 }
 
+/// A task that runs on with the default of an irreversible decision, which waits
+/// for the user (flow 2 §1.2). One alert for each task, so that the end of one
+/// raises none again (F2-J82).
+fn irreversible_in_force(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let defaults = state
+        .decisions
+        .values()
+        .filter_map(|decision| Some((decision, decision.irreversible_default()?)));
+    defaults.flat_map(move |(decision, default)| {
+        let decision_id = &decision.asked.decision_id;
+        let followed = RulingRef {
+            decision_id: decision_id.clone(),
+            ruling_no: default.ruling_no,
+        };
+        let running = state.tasks.values().filter(move |task| {
+            task.state == TaskState::Running && task.ran_with.contains(&followed)
+        });
+        running.map(move |task| Alert {
+            kind: AlertKind::IrreversibleInForce,
+            subject: Subject::Decision {
+                decision_id: decision_id.clone(),
+            },
+            detail: format!(
+                "{} runs with the default of {decision_id}, which waits for the user, because it \
+                 can lead to something that cannot be undone. The core does not stop the task. \
+                 To keep its pull request from landing meanwhile, ask the user to run `core stop \
+                 set --scope landing --until 2h --reason <why>`, which holds every pull request",
+                task.task_id
+            ),
+        })
+    })
+}
+
 fn unfittable(candidate: &Candidate<'_>) -> Alert {
     let daemon = match candidate.class().kind.checkout().daemon_minor() {
         0 => String::new(),
@@ -653,6 +686,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(review_mismatches(state));
     out.extend(fill::alerts(state));
     out.extend(edges::alerts(state));
+    out.extend(irreversible_in_force(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);

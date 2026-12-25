@@ -2096,7 +2096,8 @@ rejected.
   in the core to prove the content.
 - **F6-J30**: a review is cancelled with the reason `cancelled`. This corrects §3.1, which said
   `superseded`. In the code that reason kills a stray run that the core no longer tracks, and
-  it leaves no kill order on the attempt.
+  it leaves no kill order on the attempt. Since 2026-12-25 an order with that reason counts for a live
+  attempt too, and it cancels a drafter (F2-J83). A review keeps `cancelled`.
 - **F6-J31** (`cleanup.requested` v2 and `cleanup.done` v2 are hard to reverse): the cleanup of
   a job without a task, with keep rules of its own. Rejected: new event names, which would
   copy the re-send and the alert of the old ones.

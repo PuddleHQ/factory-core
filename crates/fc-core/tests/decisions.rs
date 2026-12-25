@@ -16,14 +16,15 @@ use events::*;
 use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
-use fc_domain::decision::{DecisionState, Grade, Person, Rating, RulingSource, Whose};
+use fc_domain::decision::{Decision, DecisionState, Grade, Person, Rating, RulingSource, Whose};
 use fc_domain::model::CoreConfig;
 use fc_domain::payload::{Agreement, CoreBooted, DecisionWithdrawn, TickTrigger};
 use fc_domain::{Actor, AttemptRef, DecisionId, Event, EventBody, JobId, State, Unsettled};
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
-use fc_store::{NewEvent, Step};
+use fc_store::Step;
 use fc_testkit::TestDb;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use tonic::{Code, Request, Status};
 
@@ -73,6 +74,21 @@ fn withdraw(key: &str) -> pb::DecisionWithdrawRequest {
         decision_id: "D-1".into(),
         reason: "no longer asked".into(),
     }
+}
+
+fn mark(key: &str, reason: &str) -> pb::DecisionMarkRequest {
+    pb::DecisionMarkRequest {
+        idempotency_key: key.into(),
+        decision_id: "D-1".into(),
+        reason: reason.into(),
+    }
+}
+
+/// The two marks, which take the same request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Of {
+    Fundamental,
+    Irreversible,
 }
 
 impl Core {
@@ -128,9 +144,32 @@ impl Core {
         reply.map(tonic::Response::into_inner)
     }
 
-    async fn submit(&self, body: EventBody) {
-        let input = NewEvent::new(Actor::Core, body);
-        self.writer.submit(input).await.unwrap();
+    async fn mark(
+        &self,
+        token: &str,
+        of: Of,
+        message: pb::DecisionMarkRequest,
+    ) -> Result<pb::DecisionMarkReply, Status> {
+        let request = request(token, message);
+        let reply = match of {
+            Of::Fundamental => self.service.decision_mark_fundamental(request).await,
+            Of::Irreversible => self.service.decision_mark_irreversible(request).await,
+        };
+        reply.map(tonic::Response::into_inner)
+    }
+
+    async fn redraft(
+        &self,
+        token: &str,
+        key: &str,
+        id: &str,
+    ) -> Result<pb::DecisionRedraftReply, Status> {
+        let message = pb::DecisionRedraftRequest {
+            idempotency_key: key.into(),
+            decision_id: id.into(),
+        };
+        let reply = self.service.decision_redraft(request(token, message)).await;
+        reply.map(tonic::Response::into_inner)
     }
 
     async fn log(&self) -> Vec<Event> {
@@ -350,6 +389,182 @@ async fn the_driver_answers_and_withdraws_nothing_of_the_user() {
     assert!(core.answer(USER, answer("k1", 1, "A")).await.is_ok());
 }
 
+#[tokio::test]
+async fn a_mark_is_recorded_once_with_the_person_of_its_token() {
+    for (token, person, actor) in [
+        (USER, Person::User, Actor::User),
+        (DRIVER, Person::Driver, Actor::Driver),
+    ] {
+        for of in [Of::Fundamental, Of::Irreversible] {
+            let core = Core::on(&easy()).await;
+
+            let first = core.mark(token, of, mark("k1", "it is not easy")).await;
+            let again = core.mark(token, of, mark("k1", "it is not easy")).await;
+            let after = core.last_seq();
+            let second = refusal(core.mark(USER, of, mark("k2", "x")).await);
+
+            let [first, again] = [first, again].map(Result::unwrap);
+            let recorded = core.event(first.event_seq).await;
+            assert_eq!(recorded.actor, actor);
+            let given = marked("D-1", "it is not easy", person);
+            let (body, why) = match of {
+                Of::Fundamental => (
+                    EventBody::DecisionMarkedFundamental(given),
+                    "it sets the direction (fundamental)",
+                ),
+                Of::Irreversible => (
+                    EventBody::DecisionMarkedIrreversible(given),
+                    "it can lead to something that cannot be undone (irreversible)",
+                ),
+            };
+            assert_eq!(recorded.body, body);
+            let answer = "`core decision answer D-1 --draft 1 --option <option>`";
+            let way = match person {
+                Person::User => format!("run {answer}"),
+                Person::Driver => {
+                    format!("ask the user to run {answer} with the user's own token")
+                }
+            };
+            let standing = format!(
+                "D-1 is the user's decision, because {why}. It is open. To answer it, {way}"
+            );
+            let reply = |duplicate| pb::DecisionMarkReply {
+                event_seq: recorded.seq,
+                duplicate,
+                standing: standing.clone(),
+            };
+            assert_eq!([first, again], [reply(false), reply(true)]);
+            assert_eq!(second.0, Code::FailedPrecondition);
+            assert!(
+                second.1.contains("a second mark changes nothing"),
+                "{}",
+                second.1
+            );
+            assert_eq!(core.last_seq(), after);
+        }
+    }
+}
+
+/// The CLI sends the same key again when it got no reply.
+#[tokio::test]
+async fn a_redraft_makes_one_job_and_answers_a_second_time_with_the_same() {
+    for (token, by, actor) in [
+        (USER, Person::User, Actor::User),
+        (DRIVER, Person::Driver, Actor::Driver),
+    ] {
+        let core = Core::on(&easy()).await;
+        let before = core.writer.state().jobs.len();
+
+        let first = core.redraft(token, "k1", "D-1").await.unwrap();
+        let after = core.last_seq();
+        let again = core.redraft(token, "k1", "D-1").await.unwrap();
+
+        let recorded = core.event(first.event_seq).await;
+        assert_eq!(recorded.actor, actor);
+        let EventBody::DecisionRedraftRequested(order) = recorded.body else {
+            panic!("a redraft")
+        };
+        assert_eq!((order.decision_id, order.by), ("D-1".into(), by));
+        assert_eq!(first.draft_no, 2);
+        let state = core.writer.state();
+        assert_eq!(state.jobs.len(), before + 1);
+        let newest = state.jobs.values().last().unwrap();
+        assert_eq!(first.job_id, newest.job_id.to_string());
+        assert!(!first.duplicate);
+        let first_again = pb::DecisionRedraftReply {
+            duplicate: true,
+            ..first
+        };
+        assert_eq!(again, first_again);
+        assert_eq!(core.last_seq(), after);
+    }
+}
+
+/// F2-J87. The token says who orders, and the user's is not refused.
+#[tokio::test]
+async fn only_the_user_orders_a_draft_while_the_first_one_is_written() {
+    let core = Core::on(&[raised("D-1")]).await;
+    let before = core.last_seq();
+
+    let (status, why) = refusal(core.redraft(DRIVER, "k1", "D-1").await);
+
+    assert_eq!(status, Code::FailedPrecondition);
+    let no_draft = "D-1 has no draft yet, and the drafter of draft 1 has not finished, so the \
+                    driver cannot order another one. ";
+    assert!(why.starts_with(no_draft), "{why}");
+    assert_eq!(core.last_seq(), before);
+    let ordered = core.redraft(USER, "k1", "D-1").await.unwrap();
+    assert_eq!(ordered.draft_no, 2);
+}
+
+/// Refused before anything is recorded, so the key stays free.
+#[tokio::test]
+async fn a_mark_and_a_redraft_need_an_open_decision_a_reason_and_a_free_key() {
+    let core = Core::on(&easy()).await;
+    let before = core.last_seq();
+    let f = Of::Fundamental;
+    let named = |id: &str| pb::DecisionMarkRequest {
+        decision_id: id.into(),
+        ..mark("k1", "x")
+    };
+    let too_long = "the reason is too long: 8001 bytes as JSON, at most 8000. Nothing was recorded. \
+                    Write it shorter";
+    for (refused, code, why) in [
+        (
+            refusal(core.mark(DRIVER, f, mark("k1", " \n")).await),
+            Code::InvalidArgument,
+            "a mark needs --reason",
+        ),
+        (
+            refusal(core.mark(DRIVER, f, mark("k1", &"x".repeat(7_999))).await),
+            Code::InvalidArgument,
+            too_long,
+        ),
+        (
+            refusal(core.mark(DRIVER, f, named("d-1")).await),
+            Code::InvalidArgument,
+            "\"d-1\" is no id of a decision: write it as D-1",
+        ),
+        (
+            refusal(core.redraft(DRIVER, "k1", "d-1").await),
+            Code::InvalidArgument,
+            "\"d-1\" is no id of a decision: write it as D-1",
+        ),
+        (
+            refusal(core.redraft(DRIVER, "k1", "D-9").await),
+            Code::FailedPrecondition,
+            "unknown decision D-9: the core has no decision with this id",
+        ),
+        (
+            refusal(core.mark("fco_other", f, mark("k1", "x")).await),
+            Code::Unauthenticated,
+            "unknown operator token",
+        ),
+        (
+            refusal(core.redraft("fco_other", "k1", "D-1").await),
+            Code::Unauthenticated,
+            "unknown operator token",
+        ),
+    ] {
+        assert_eq!(refused, (code, why.to_owned()));
+    }
+    assert_eq!(core.last_seq(), before);
+
+    let seq = core
+        .mark(DRIVER, f, mark("k1", "x"))
+        .await
+        .unwrap()
+        .event_seq;
+    for refused in [
+        refusal(core.mark(USER, f, mark("k1", "x")).await),
+        refusal(core.mark(DRIVER, Of::Irreversible, mark("k1", "x")).await),
+        refusal(core.mark(DRIVER, f, mark("k1", "y")).await),
+        refusal(core.redraft(DRIVER, "k1", "D-1").await),
+    ] {
+        assert_eq!(refused, key_is_taken(seq));
+    }
+}
+
 /// F2-J28. The note and the reason have the same limit, in bytes as JSON.
 #[tokio::test]
 async fn what_does_not_fit_is_refused_before_it_is_recorded() {
@@ -475,6 +690,11 @@ async fn a_default_that_the_tick_of_a_command_applies_is_not_replaced() {
     assert_eq!(core.last_seq(), before);
     assert_eq!(core.log().await.last().unwrap().seq, before);
 
+    let redraft = refusal(core.redraft(USER, "k1", "D-1").await);
+    let applies = "no new draft of D-1 can be ordered while its default applies: ";
+    assert!(redraft.1.starts_with(applies), "{}", redraft.1);
+    assert_eq!(core.last_seq(), before);
+
     core.answer(DRIVER, answer("k1", 1, "A")).await.unwrap();
     let recorded: Vec<_> = core.log().await[usize::try_from(before).unwrap()..]
         .iter()
@@ -504,6 +724,29 @@ async fn an_answer_shows_the_first_200_characters_of_the_title() {
 
         assert_eq!(reply.option, format!("\"{}\"{shown}", "x".repeat(200)));
     }
+}
+
+/// F2-J31. The answer names draft 2, and draft 1 is carried out.
+#[tokio::test]
+async fn an_answer_that_keeps_a_default_shows_the_title_that_is_carried_out() {
+    let titled = |title: &str| {
+        let mut option = option("A", "easy");
+        option["title"] = title.into();
+        option
+    };
+    let core = Core::on(&[
+        raised("D-1"),
+        drafted("D-1", 1, &[titled("keep the files"), option("B", "easy")]),
+        defaulted("D-1", 1, "A"),
+        EventBody::DecisionMarkedFundamental(marked("D-1", "x", Person::Driver)),
+        redraft("D-1"),
+        drafted("D-1", 2, &[titled("delete the files"), option("B", "easy")]),
+    ])
+    .await;
+
+    let reply = core.answer(USER, answer("k1", 2, "A")).await.unwrap();
+
+    assert_eq!(reply.option, "\"keep the files\"");
 }
 
 // ---------- every order of events and commands ----------
@@ -566,7 +809,23 @@ fn settled_by(log: Vec<Event>) -> [u32; 2] {
         } else if let EventBody::DecisionWithdrawn(withdrawn) = &event.body {
             (&withdrawn.decision_id, withdrawn.by, None)
         } else {
+            let marks = |state: &State| -> Vec<[bool; 2]> {
+                let both = |d: &Decision| [d.fundamental.is_some(), d.irreversible.is_some()];
+                state.decisions.values().map(both).collect()
+            };
+            let before = marks(&state);
             state.apply(&event);
+            for (before, after) in before.iter().zip(marks(&state)) {
+                assert!(
+                    after >= *before && (after[1] || !before[1]),
+                    "event {}",
+                    event.seq
+                );
+            }
+            for decision in state.decisions.values() {
+                let is_the_users = decision.whose() == Whose::User;
+                assert!(!(is_the_users && decision.in_force().is_some() && !decision.is_closed()));
+            }
             continue;
         };
         assert!(settled.insert(id.clone()), "{id} is settled once");
@@ -594,15 +853,16 @@ fn settled_by(log: Vec<Event>) -> [u32; 2] {
 }
 
 /// The safeguard of the user, over the real service and its writer. In each
-/// round the driver gives two commands at the same moment as a mark or a redraft
-/// comes in, with old drafts and with keys that were used before.
+/// round the driver gives two commands at the same moment as one of the two people
+/// gives a mark or orders a draft, with old drafts and with keys that were used before.
 #[tokio::test]
 async fn whatever_comes_at_the_same_moment_the_drivers_token_settles_nothing_of_the_user() {
     let ids = ["D-1", "D-2", "D-3"];
     let mut by_driver = 0;
     let mut by_user = 0;
     let mut refused = 0;
-    for seed in 0..40 {
+    let marks_taken = Cell::new(0);
+    for seed in 0..60 {
         let mut dice = Dice(seed);
         let mut log: Vec<EventBody> = ids.map(raised).into();
         for verdict in 1..=12 {
@@ -637,11 +897,8 @@ async fn whatever_comes_at_the_same_moment_the_drivers_token_settles_nothing_of_
                     core.answer(token, answer).await.map(|r| r.event_seq)
                 }
             };
-            let mark = match dice.below(4) {
-                0 => Some(fundamental(id)),
-                1 => Some(redraft(id)),
-                _ => None,
-            };
+            let token = dice.pick(&[USER, DRIVER]);
+            let marks = (dice.below(8), format!("k{}", dice.below(12)));
             let [first, second, third] = [(); 3].map(|()| command(&mut dice));
             // Not each time, or nothing is left for the driver.
             let users = async {
@@ -652,9 +909,18 @@ async fn whatever_comes_at_the_same_moment_the_drivers_token_settles_nothing_of_
             let (one, (), two, ()) = tokio::join!(
                 give(DRIVER, first),
                 async {
-                    if let Some(mark) = mark {
-                        core.submit(mark).await;
-                    }
+                    let (which, key) = marks;
+                    let request = pb::DecisionMarkRequest {
+                        decision_id: id.into(),
+                        ..mark(&key, "x")
+                    };
+                    let is_taken = match which {
+                        0 => core.mark(token, Of::Fundamental, request).await.is_ok(),
+                        1 => core.mark(token, Of::Irreversible, request).await.is_ok(),
+                        2 => core.redraft(token, &key, id).await.is_ok(),
+                        _ => return,
+                    };
+                    marks_taken.set(marks_taken.get() + u32::from(is_taken));
                 },
                 give(DRIVER, second),
                 users
@@ -668,6 +934,6 @@ async fn whatever_comes_at_the_same_moment_the_drivers_token_settles_nothing_of_
         by_driver += driver;
         by_user += user;
     }
-    let counts: [u32; 3] = [by_driver, by_user, refused];
+    let counts: [u32; 4] = [by_driver, by_user, refused, marks_taken.get()];
     assert!(counts.iter().all(|count| *count >= 20), "{counts:?}");
 }

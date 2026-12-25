@@ -1356,7 +1356,7 @@ the other.
 
 A pull request that adds an event, changes the stored state or changes a rule raises the
 version that belongs to it, and takes the next free number when it is rebased. The findings of a
-`block` reach the fixer with unit 9, and `core judgment flag` comes with unit 10.
+`block` reach the fixer with unit 9, and `core judgment flag` is built.
 
 **Milestones for the user's reports:** a task that the factory reviews and lands by itself
 (8), a question that it answers or brings to the driver (10), a red pull request that it

@@ -98,11 +98,12 @@ fn posted_with(id: &str, draft_no: u32, options: &[Value], detail: &str) -> Even
 }
 
 fn redraft() -> EventBody {
+    redraft_by(Person::User)
+}
+
+fn redraft_by(by: Person) -> EventBody {
     let decision_id = "D-1".into();
-    EventBody::DecisionRedraftRequested(DecisionRedraft {
-        decision_id,
-        by: Person::Driver,
-    })
+    EventBody::DecisionRedraftRequested(DecisionRedraft { decision_id, by })
 }
 
 fn drafter(draft_no: u32) -> TasklessWork {
@@ -707,11 +708,123 @@ fn a_redraft_has_to_keep_the_option_of_a_suspended_default() {
 
     let file = &sent.files["earlier-draft.txt"];
     assert!(
-        file.contains("options to keep, by their id:\n| A\nD-1 is"),
+        file.contains(
+            "options to keep, by their id:\n| A\nthe option that the core carries out, as draft 1 \
+             has it:\n| {\n|   \"id\": \"A\",\n|   \"title\": \"title of A\",\n|   \"summary\": \
+             \"a summary\",\n"
+        ),
         "{file}"
     );
+    assert!(file.contains("\n|   \"rows\": []\n| }\nD-1 is"), "{file}");
     let earlier = sent.section("The earlier draft").expect("the section");
     assert!(earlier.contains("must be in your list, each under its id, or the entry is refused."));
+    assert!(earlier.contains(
+        " The file also gives the option that the core carries out. Copy its `title`, `summary`, \
+         `irreversible_class` and `rows` from there without a change. What the rest of this page \
+         asks of `rows` does not hold for it. "
+    ));
+}
+
+fn summed(id: &str, summary: &str) -> Value {
+    let mut option = option(id, "easy");
+    option["summary"] = json!(summary);
+    option
+}
+
+/// D-1 with these drafts, and the user's order for the next one.
+fn drafts_of(drafts: &[[Value; 2]]) -> Core {
+    let mut core = Core::plain();
+    for (draft_no, options) in (1..).zip(drafts) {
+        core.apply(posted("D-1", draft_no, options));
+        core.apply(redraft());
+    }
+    core
+}
+
+/// F2-J86: the user can order a draft that has a lost option again.
+#[test]
+fn a_redraft_is_told_the_options_that_only_older_drafts_have() {
+    let drafts = [
+        [summed("D", "first"), summed("B", "old")],
+        [summed("A", "old"), summed("B", "new")],
+        [summed("A", "new"), summed("C", "new")],
+    ];
+
+    let sent = drafts_of(&drafts).draft(4);
+
+    let file = &sent.files["earlier-draft.txt"];
+    let gone = "its `detail_md`:\nnone\noptions of older drafts that draft 3 does not have, the \
+                newest first.\n| {\n|   \"id\": \"B\",\n|   \"summary\": \"new\",\n|   \"title\": \
+                \"title of B\"\n| }\n| {\n|   \"id\": \"D\",\n|   \"summary\": \"first\",\n|   \
+                \"title\": \"title of D\"\n| }\n";
+    assert!(file.ends_with(gone), "{file}");
+    let earlier = sent.section("The earlier draft").expect("the section");
+    assert!(earlier.contains(
+        "The file can end with options of older drafts that draft 3 does not have. Each of them \
+         may come back, under the id that it had."
+    ));
+    assert!(!earlier.contains("the option that the core carries out"));
+}
+
+/// Here too 1,000 of the 512 KiB are for the head of the list.
+#[test]
+fn a_lost_option_that_just_fits_is_listed_and_one_a_byte_longer_is_left_out() {
+    let sent = |oldest: usize| {
+        let long = "x".repeat(110_000);
+        let drafts = [
+            [summed("E", &"x".repeat(oldest)), summed("A", "")],
+            [summed("F", &long), summed("A", "")],
+            [summed("G", &long), summed("A", "")],
+            [summed("H", &long), summed("A", "")],
+            [summed("I", &long), summed("A", "")],
+            [summed("A", ""), summed("B", "")],
+        ];
+        drafts_of(&drafts).draft(7).files["earlier-draft.txt"].clone()
+    };
+    let head = "options of older drafts that draft 6 does not have, the newest first.\n";
+    let room = 512 * 1024 - 1_000 + head.len() - sent(0).len();
+
+    let fits = sent(room);
+    let too_long = sent(room + 1);
+
+    let ids = |file: &str| {
+        let (_, listed) = file.split_once("the newest first.").expect("the list");
+        let ids = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix("|   \"id\": \""));
+        ids.map(|id| id[..1].to_owned()).collect::<String>()
+    };
+    assert!(fits.contains(head));
+    assert_eq!(ids(&fits), "IHGFE");
+    assert!(too_long.contains("the newest first. 1 more are left out.\n"));
+    assert_eq!(ids(&too_long), "IHGF");
+}
+
+/// F2-J86: the page names every option that the check asks for.
+#[test]
+fn a_draft_that_the_driver_ordered_has_to_keep_every_option_of_the_user() {
+    for (by, keep) in [
+        (
+            Person::Driver,
+            "options to keep, by their id:\n| A\n| B\nD-1 is",
+        ),
+        (Person::User, "options to keep, by their id:\nnone\nD-1 is"),
+    ] {
+        let mut core = Core::plain();
+        let options = [option("A", "easy"), option("B", "easy")];
+        core.apply(posted("D-1", 1, &options));
+        core.apply(redraft_by(by));
+        core.apply(EventBody::DecisionMarkedFundamental(DecisionMarked {
+            decision_id: "D-1".into(),
+            reason: words("the direction"),
+            by: Person::Driver,
+        }));
+
+        let sent = core.draft(2);
+
+        let file = &sent.files["earlier-draft.txt"];
+        assert!(file.contains(keep), "{file}");
+    }
 }
 
 /// Whoever made the decision the user's is named with the reason.

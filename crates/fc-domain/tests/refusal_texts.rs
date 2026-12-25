@@ -17,7 +17,7 @@ use common::decisions::*;
 use common::drafts::*;
 use common::*;
 use fc_domain::decision::{ClosedAs, DecisionSource, DecisionState, Person, Rating};
-use fc_domain::model::{JobOutcome, Priority};
+use fc_domain::model::{JobOutcome, Priority, TaskState, TransitionCause};
 use fc_domain::payload::*;
 use fc_domain::result::{parse_review_result, parse_worker_result};
 use fc_domain::*;
@@ -700,8 +700,9 @@ fn the_refusal_of_the_drivers_answer_says_whose_the_decision_is_and_what_the_use
              the user to run `core decision answer D-1 --draft 1 --option B` with the user's own \
              token",
             "D-1 is not rated yet: the drafter of draft 2 failed, and only a new draft can rate it. \
-             Until then only the user can answer it. To go on, ask the user to run `core decision \
-             answer D-1 --draft 1 --option A` with the user's own token",
+             Until then only the user can answer it. To order a new draft, run `core decision \
+             redraft D-1`, or ask the user to run `core decision answer D-1 --draft 1 --option A` \
+             with the user's own token",
         ]
     );
 }
@@ -750,8 +751,8 @@ fn the_refusal_of_an_answer_that_fits_no_draft_names_the_newest_draft_and_its_op
              drafter of draft 1 has not finished, and what it finds can still make this the user's \
              decision. Wait for the draft.",
             "D-1 has no draft yet, so there is no option to choose. D-1 is not rated yet: the \
-             drafter of draft 1 failed, and only a new draft can rate it. No command can order a new \
-             draft yet. To end the question, run `core decision withdraw D-1 --reason <why>`.",
+             drafter of draft 1 failed, and only a new draft can rate it. To order a new draft, \
+             run `core decision redraft D-1`. To end the question, run `core decision withdraw D-1 --reason <why>`.",
         ]
     );
     assert_eq!(
@@ -887,8 +888,8 @@ fn the_refusal_of_a_withdrawal_names_the_tasks_that_wait_or_the_user() {
              still make this the user's decision. Wait for its draft. To withdraw it, end each of \
              those tasks first, as with `core task drop T-1 --reason <why>`",
             "D-1 cannot be withdrawn while a task that has not ended needs its answer: T-1. D-1 is \
-             not rated yet: the drafter of draft 1 failed, and only a new draft can rate it. No \
-             command can order a new draft yet. To withdraw it, end each of those tasks first, as \
+             not rated yet: the drafter of draft 1 failed, and only a new draft can rate it. To \
+             order a new draft, run `core decision redraft D-1`. To withdraw it, end each of those tasks first, as \
              with `core task drop T-1 --reason <why>`",
             "D-1 cannot be withdrawn while a task that has not ended needs its answer: T-1. D-1 is \
              the user's decision, because it sets the direction (fundamental). To answer it, ask \
@@ -906,8 +907,8 @@ fn the_refusal_of_a_withdrawal_names_the_tasks_that_wait_or_the_user() {
              for that job, or ask the user to run `core decision withdraw D-1 --reason <why>` with \
              the user's own token",
             "D-1 is not rated yet: the drafter of draft 1 failed, and only a new draft can rate it. \
-             Until then only the user can withdraw it. To go on, ask the user to run `core decision \
-             withdraw D-1 --reason <why>` with the user's own token",
+             Until then only the user can withdraw it. To order a new draft, run `core decision \
+             redraft D-1`, or ask the user to run `core decision withdraw D-1 --reason <why>` with the user's own token",
         ]
     );
 }
@@ -983,7 +984,14 @@ fn the_refusal_of_a_command_on_a_closed_decision_says_how_it_closed() {
     for (events, expected) in ends {
         let state = decision_after(events);
         for by in [Person::User, Person::Driver] {
-            for command in [answered("D-1", 1, "A", by), withdraw(by)] {
+            let commands = [
+                answered("D-1", 1, "A", by),
+                withdraw(by),
+                mark(EventBody::DecisionMarkedFundamental, by),
+                mark(EventBody::DecisionMarkedIrreversible, by),
+                redraft_by(by),
+            ];
+            for command in commands {
                 assert_eq!(why(&state, &command), expected);
             }
         }
@@ -1017,5 +1025,234 @@ fn an_answer_that_fits_is_not_refused() {
         for option in ["A", "B"] {
             assert_eq!(state.admit(&answered("D-1", 1, option, by)), Ok(()));
         }
+    }
+}
+
+fn mark(of: fn(DecisionMarked) -> EventBody, by: Person) -> EventBody {
+    of(marked("D-1", "y", by))
+}
+
+fn redraft_by(by: Person) -> EventBody {
+    EventBody::DecisionRedraftRequested(DecisionRedraft {
+        decision_id: "D-1".into(),
+        by,
+    })
+}
+
+fn default_of_a() -> Vec<EventBody> {
+    let options = [option("A", "easy"), option("B", "easy")];
+    vec![drafted("D-1", 1, &options), defaulted("D-1", 1, "A")]
+}
+
+/// Holds D-1. No event of today does.
+fn held(mut state: State) -> State {
+    for decision in state.decisions.values_mut() {
+        decision.state = DecisionState::Held { until: TaskId(9) };
+    }
+    state
+}
+
+/// F2-J81. The user and the driver can each give the first mark.
+#[test]
+fn the_refusal_of_a_second_mark_says_who_gave_the_first_and_whose_the_decision_is() {
+    let easy = || drafted("D-1", 1, &[option("A", "easy"), option("B", "easy")]);
+    let paid = [option("A", "easy"), option_of_class("B", "easy", "paid")];
+    let rated = judged(1, "D-1", 1, Agreement::Agree, Some(Rating::Irreversible));
+    let fundamental = EventBody::DecisionMarkedFundamental;
+    let irreversible = EventBody::DecisionMarkedIrreversible;
+    let by_user = "To answer it, run `core decision answer D-1 --draft 1 --option <option>`";
+    let ask = "To answer it, ask the user to run `core decision answer D-1 --draft 1 --option \
+               <option>` with the user's own token";
+    let direction = "D-1 is the user's decision, because it sets the direction (fundamental)";
+    let undone = "D-1 is the user's decision, because it can lead to something that cannot be \
+                  undone (irreversible)";
+    let changes = "already, and a second mark changes nothing";
+
+    for (events, second, expected) in [
+        (
+            vec![easy(), mark(fundamental, Person::Driver)],
+            mark(fundamental, Person::User),
+            format!(
+                "the driver made D-1 fundamental {changes}. {direction}. It is open. {by_user}"
+            ),
+        ),
+        (
+            vec![easy(), mark(irreversible, Person::User)],
+            mark(irreversible, Person::Driver),
+            format!("the user made D-1 irreversible {changes}. {undone}. It is open. {ask}"),
+        ),
+        (
+            vec![drafted("D-1", 1, &paid)],
+            mark(irreversible, Person::Driver),
+            format!("draft 1 made D-1 irreversible {changes}. {undone}. It is open. {ask}"),
+        ),
+        (
+            vec![easy(), rated],
+            mark(irreversible, Person::User),
+            format!(
+                "the judge of draft 1 made D-1 irreversible {changes}. {undone}. It is open. {by_user}"
+            ),
+        ),
+    ] {
+        let state = decision_after(events);
+        assert_eq!(why(&state, &second), expected);
+    }
+}
+
+/// Flow 2 §8: `raised` and `open` take a new draft, from both people.
+#[test]
+fn the_refusal_of_a_redraft_names_what_ends_the_hold_or_the_default() {
+    // The driver waits for the first draft (`tests/redraft.rs`).
+    let raised = decision_after(vec![]);
+    assert_eq!(raised.admit(&redraft_by(Person::User)), Ok(()));
+    let taken = [
+        vec![failed_drafter(1)],
+        vec![easy()],
+        vec![easy(), redraft("D-1")],
+        vec![easy(), fundamental()],
+        [default_of_a(), vec![fundamental()]].concat(),
+    ];
+    for events in taken {
+        let state = decision_after(events);
+        for by in [Person::User, Person::Driver] {
+            assert_eq!(state.admit(&redraft_by(by)), Ok(()));
+        }
+    }
+
+    let held = held(decision_after(vec![easy()]));
+    let default = decision_after(default_of_a());
+    assert_eq!(
+        [
+            why(&held, &redraft_by(Person::User)),
+            why(&default, &redraft_by(Person::Driver)),
+        ],
+        [
+            "D-1 waits for T-9, so no new draft can be ordered. D-1 is the driver's decision. A new \
+             draft is ordered when T-9 is done. To answer it before that, run `core decision answer \
+             D-1 --draft 1 --option <option>`",
+            "no new draft of D-1 can be ordered while its default applies: option \"A\" is the \
+             default of D-1 and applies now. D-1 is the driver's decision. To keep it, run `core \
+             decision answer D-1 --draft 1 --option A`. To stop it and give the decision to the \
+             user, run `core decision mark-fundamental D-1 --reason <why>`",
+        ]
+    );
+}
+
+/// F2-J33: a flag changes nothing but the record.
+#[test]
+fn the_refusal_of_a_flag_names_an_unknown_judgment_or_the_first_flag() {
+    let verdict = judged(3, "D-1", 1, Agreement::Agree, Some(Rating::Easy));
+    let mut state = decision_after(vec![easy(), verdict]);
+    let before = state.clone();
+    let first = flagged(3, "it is not easy");
+    assert_eq!(state.admit(&first), Ok(()));
+    assert_eq!(
+        why(&state, &flagged(4, "x")),
+        "unknown judgment V-4: the core has no judgment with this id"
+    );
+
+    state.apply(&Event {
+        seq: before.last_seq + 1,
+        recorded_at: before.now,
+        actor: Actor::User,
+        idem_key: None,
+        body: first,
+    });
+
+    assert_eq!(
+        why(&state, &flagged(3, "x")),
+        "the user flagged V-3 already, and the first flag stands. `core judgment show V-3` prints it"
+    );
+    let unflagged = State {
+        judgment_flags: before.judgment_flags.clone(),
+        last_seq: before.last_seq,
+        ..state
+    };
+    assert_eq!(unflagged, before);
+}
+
+/// What a mark and a redraft answer.
+#[test]
+fn a_decision_says_where_it_stands_and_what_the_person_can_do() {
+    let running = EventBody::TaskStateChanged(TaskStateChanged {
+        task_id: TaskId(3),
+        from: queued(None),
+        to: TaskState::Running,
+        cause: TransitionCause::Dispatch,
+    });
+    let rows = || vec![needs_it(1), needs_it(2), needs_it(3), running.clone()];
+    let suspended = || [default_of_a(), rows(), vec![fundamental()]].concat();
+    let standing = |state: &State, by| state.standing(&"D-1".into(), by);
+    let direction = "D-1 is the user's decision, because it sets the direction (fundamental)";
+    let was = "Option \"A\" was the default of D-1, and it waits for the user's answer";
+    let tasks = "Not started before the answer: T-1, T-2. Running already, and not stopped: T-3";
+    let not_rated = |draft_no, how: &str| {
+        format!("D-1 is not rated yet: the drafter of draft {draft_no} {how}")
+    };
+    let writes = "has not finished, and what it finds can still make this the user's decision";
+
+    for (state, by, expected) in [
+        (
+            decision_after(suspended()),
+            Person::Driver,
+            format!(
+                "{direction}. {was}. It is open. {tasks}. To keep option \"A\", ask the user to run \
+                 `core decision answer D-1 --draft 1 --option A` with the user's own token. To \
+                 choose another one later, leave D-1 open"
+            ),
+        ),
+        (
+            held(decision_after(suspended())),
+            Person::User,
+            format!(
+                "{direction}. {was}. It is held until T-9 has ended. {tasks}. To keep option \"A\", \
+                 run `core decision answer D-1 --draft 1 --option A`. To choose another one later, \
+                 leave D-1 open"
+            ),
+        ),
+        (
+            decision_after(vec![fundamental()]),
+            Person::Driver,
+            format!(
+                "{direction}. It is raised, with no draft yet. It can be answered once its draft is \
+                 written"
+            ),
+        ),
+        (
+            decision_after(vec![failed_drafter(1)]),
+            Person::Driver,
+            format!(
+                "{}. It is raised, with no draft yet. To order a new draft, run `core decision \
+                 redraft D-1`",
+                not_rated(1, "failed, and only a new draft can rate it")
+            ),
+        ),
+        (
+            decision_after(vec![easy(), needs_it(1), redraft("D-1")]),
+            Person::User,
+            format!(
+                "{}. It is open. Not started before the answer: T-1. To answer it, run `core \
+                 decision answer D-1 --draft 1 --option <option>`",
+                not_rated(2, writes)
+            ),
+        ),
+        (
+            decision_after([default_of_a(), vec![needs_it(1)]].concat()),
+            Person::Driver,
+            "D-1 is the driver's decision. Option \"A\" is the default of D-1 and applies now. It is \
+             defaulted. To keep option \"A\", run `core decision answer D-1 --draft 1 --option A`. To \
+             choose another one later, leave D-1 open"
+                .to_owned(),
+        ),
+        (
+            decision_after(vec![easy(), answered("D-1", 1, "A", Person::User)]),
+            Person::Driver,
+            "D-1 is closed: option \"A\" is its answer. D-1 is the driver's decision. A closed \
+             decision never changes. If the work must go another way, add a task for it with `core \
+             task add`"
+                .to_owned(),
+        ),
+    ] {
+        assert_eq!(standing(&state, by), expected);
     }
 }

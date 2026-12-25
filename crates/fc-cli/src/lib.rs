@@ -117,6 +117,15 @@ pub enum JudgmentCommand {
         /// Its id, such as V-3.
         judgment: String,
     },
+    /// Say that a judgment is wrong, for whoever tunes the factory later. It
+    /// changes no verdict and no decision, and the first flag stands.
+    Flag {
+        /// Its id, such as V-3.
+        judgment: String,
+        /// Write a text that starts with a hyphen as `--reason=-x`.
+        #[arg(long)]
+        reason: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -276,7 +285,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
     )]
     if !matches!(
         cli.command,
-        Command::Status | Command::Queue | Command::Judgment(_)
+        Command::Status | Command::Queue | Command::Judgment(JudgmentCommand::Show { .. })
     ) {
         eprint!(
             "{}",
@@ -344,12 +353,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         Command::Stop(command) => stop(&mut client, key, command).await?,
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
         Command::Queue => queue(&client.queue(pb::QueueRequest {}).await?.into_inner()),
-        Command::Judgment(JudgmentCommand::Show { judgment }) => {
-            let request = pb::JudgmentShowRequest {
-                judgment_id: judgment,
-            };
-            shown(&client.judgment_show(request).await?.into_inner())
-        }
+        Command::Judgment(command) => judgment(&mut client, key, command).await?,
     };
     Ok(lines.iter().map(|line| one_line(line)).collect())
 }
@@ -433,6 +437,34 @@ async fn task(
                 reply.event_seq,
                 duplicate_note(reply.duplicate),
                 reply.standing
+            )]
+        }
+    })
+}
+
+async fn judgment(
+    client: &mut Client,
+    key: String,
+    command: JudgmentCommand,
+) -> Result<Vec<String>, Error> {
+    Ok(match command {
+        JudgmentCommand::Show { judgment } => {
+            let request = pb::JudgmentShowRequest {
+                judgment_id: judgment,
+            };
+            shown(&client.judgment_show(request).await?.into_inner())
+        }
+        JudgmentCommand::Flag { judgment, reason } => {
+            let request = pb::JudgmentFlagRequest {
+                idempotency_key: key,
+                judgment_id: judgment.clone(),
+                reason,
+            };
+            let reply = client.judgment_flag(request).await?.into_inner();
+            vec![format!(
+                "flagged {judgment} as event {}{}: nothing else changes",
+                reply.event_seq,
+                duplicate_note(reply.duplicate)
             )]
         }
     })
@@ -750,6 +782,12 @@ fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
         ),
         format!("reason: {}", judgment.reason),
     ];
+    if !judgment.flagged_by.is_empty() {
+        lines.push(format!(
+            "flagged by the {}: {}",
+            judgment.flagged_by, judgment.flag_reason
+        ));
+    }
     for f in &judgment.findings {
         let weight = if f.blocking { "blocking" } else { "note" };
         let line = f.line.map_or_else(String::new, |line| format!(":{line}"));

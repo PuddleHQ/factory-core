@@ -101,11 +101,22 @@ impl OperatorService {
         actor: Actor,
         command: EventBody,
     ) -> Result<(Event, bool), Status> {
+        let (input, appended) = self.append_as_is(idem_key, actor, command).await?;
+        Ok((input, matches!(appended, Appended::Duplicate(_))))
+    }
+
+    /// As `record_as_is`, with everything that the core decided on the command.
+    pub(crate) async fn append_as_is(
+        &self,
+        idem_key: &str,
+        actor: Actor,
+        command: EventBody,
+    ) -> Result<(Event, Appended), Status> {
         let build = command.clone();
         let build: Build = Box::new(move |_| Ok(build));
-        let recorded = self.record(idem_key, actor, build).await?;
-        same_command(&recorded.0, &command)?;
-        Ok(recorded)
+        let (input, appended) = self.append(idem_key, actor, build).await?;
+        same_command(&input, &command)?;
+        Ok((input, appended))
     }
 
     /// As `record`, with everything that the core decided on the command.
@@ -152,6 +163,10 @@ where
     } else {
         Err(invalid(format!("{text:?} is not an id: write {written}")))
     }
+}
+
+pub(crate) fn judgment_id(text: &str) -> Result<JudgmentId, Status> {
+    id(text)
 }
 
 /// The longest reason that `core status` shows on a line, of a drop or a STOP,
@@ -655,11 +670,43 @@ impl Operator for OperatorService {
         decisions::answer(self, request).await.map(Response::new)
     }
 
+    async fn decision_mark_fundamental(
+        &self,
+        request: Request<pb::DecisionMarkRequest>,
+    ) -> Result<Response<pb::DecisionMarkReply>, Status> {
+        decisions::mark(self, request, EventBody::DecisionMarkedFundamental)
+            .await
+            .map(Response::new)
+    }
+
+    async fn decision_mark_irreversible(
+        &self,
+        request: Request<pb::DecisionMarkRequest>,
+    ) -> Result<Response<pb::DecisionMarkReply>, Status> {
+        decisions::mark(self, request, EventBody::DecisionMarkedIrreversible)
+            .await
+            .map(Response::new)
+    }
+
+    async fn decision_redraft(
+        &self,
+        request: Request<pb::DecisionRedraftRequest>,
+    ) -> Result<Response<pb::DecisionRedraftReply>, Status> {
+        decisions::redraft(self, request).await.map(Response::new)
+    }
+
     async fn decision_withdraw(
         &self,
         request: Request<pb::DecisionWithdrawRequest>,
     ) -> Result<Response<pb::DecisionWithdrawReply>, Status> {
         decisions::withdraw(self, request).await.map(Response::new)
+    }
+
+    async fn judgment_flag(
+        &self,
+        request: Request<pb::JudgmentFlagRequest>,
+    ) -> Result<Response<pb::JudgmentFlagReply>, Status> {
+        decisions::flag(self, request).await.map(Response::new)
     }
 
     async fn status(
@@ -683,13 +730,18 @@ impl Operator for OperatorService {
         request: Request<pb::JudgmentShowRequest>,
     ) -> Result<Response<pb::JudgmentShowReply>, Status> {
         self.actor(&request)?;
-        let id: JudgmentId = id(&request.into_inner().judgment_id)?;
+        let id = judgment_id(&request.into_inner().judgment_id)?;
         let state = self.writer.state();
         let judgment = state
             .judgments
             .get(&id)
             .ok_or_else(|| Status::not_found(format!("no judgment {id}")))?;
-        Ok(Response::new(judgment_shown(judgment)))
+        let flag = state.judgment_flags.get(&id);
+        Ok(Response::new(pb::JudgmentShowReply {
+            flagged_by: flag.map_or_else(String::new, |flag| flag.by.name().to_owned()),
+            flag_reason: flag.map_or_else(String::new, |flag| flag.reason.to_string()),
+            ..judgment_shown(judgment)
+        }))
     }
 }
 

@@ -648,10 +648,11 @@ impl State {
             }
             EventBody::AttemptKillOrdered(e) => {
                 let now = self.now;
-                if e.reason == KillReason::Superseded {
-                    if let Some(stray) = self.stray_mut(e.at, &e.host_id) {
-                        stray.ordered = true;
-                    }
+                // No live attempt is a stray, so the two never meet (F2-J83).
+                if e.reason == KillReason::Superseded
+                    && let Some(stray) = self.stray_mut(e.at, &e.host_id)
+                {
+                    stray.ordered = true;
                 } else if let Some(attempt) = self.attempt_mut(e.at) {
                     attempt.kill_ordered = Some(KillOrder {
                         reason: e.reason,

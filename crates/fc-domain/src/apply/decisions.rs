@@ -27,6 +27,7 @@ impl State {
             raised_seq: seq,
             state: DecisionState::Raised,
             drafts_ordered: 1,
+            ordered_by: [].into(),
             drafts: [].into(),
             fundamental: None,
             irreversible: None,
@@ -42,6 +43,7 @@ impl State {
             && matches!(decision.state, DecisionState::Raised | DecisionState::Open)
         {
             decision.drafts_ordered += 1;
+            decision.ordered_by.insert(decision.drafts_ordered, e.by);
         }
     }
 

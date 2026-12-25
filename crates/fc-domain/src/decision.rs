@@ -238,6 +238,9 @@ pub struct Decision {
     /// A draft has the number of its order, so one that never came leaves a
     /// gap in `drafts` (F2-J29).
     pub drafts_ordered: u32,
+    /// The person who ordered each of them. Nobody ordered the first one (F2-J86,
+    /// F2-J87).
+    pub ordered_by: BTreeMap<u32, Person>,
     pub drafts: BTreeMap<u32, Draft>,
     /// Set once and never cleared, as `irreversible` (F2-J18).
     pub fundamental: Option<Mark>,
@@ -367,6 +370,13 @@ pub enum NoDuplicate {
 }
 
 impl Decision {
+    /// The default that waits for the user's answer again, because the decision
+    /// cannot be undone.
+    pub(crate) fn irreversible_default(&self) -> Option<&Ruling> {
+        self.irreversible.as_ref()?;
+        self.ruling.as_ref().filter(|ruling| ruling.suspended)
+    }
+
     /// F2-J1: the one test for a need.
     #[must_use]
     pub fn in_force(&self) -> Option<&Ruling> {
@@ -401,16 +411,35 @@ impl Decision {
         (!self.is_closed() && !self.drafts.contains_key(&newest)).then_some(newest)
     }
 
-    /// The options that every later draft has to offer, under the same id: that of
+    /// The options that draft `draft_no` has to offer, under the same id: that of
     /// the ruling, and each that a draft graded `fundamental` (§4, F2-J19). A
     /// ruling that is suspended counts too. Until another option can replace it, the
-    /// user can only answer with that one, in the newest draft (F2-J78).
+    /// user can only answer with that one, in the newest draft (F2-J78). A draft that
+    /// the driver ordered of the user's decision offers all that the one before it
+    /// offers, whoever's the decision was at the order (F2-J86).
     #[must_use]
-    pub fn options_to_keep(&self) -> BTreeSet<&OptionId> {
+    pub fn options_to_keep(&self, draft_no: u32) -> BTreeSet<&OptionId> {
         let options = self.drafts.values().flat_map(|draft| &draft.entry.options);
         let fundamental = options.filter(|option| option.reversibility == Grade::Fundamental);
         let ruled = self.ruling.as_ref().map(|ruling| &ruling.option_id);
-        fundamental.map(|option| &option.id).chain(ruled).collect()
+        let is_kept_whole =
+            self.whose() == Whose::User && self.ordered_by.get(&draft_no) == Some(&Person::Driver);
+        let before = self.drafts.range(..draft_no).next_back();
+        let before = before.filter(|_| is_kept_whole);
+        let offered = before
+            .into_iter()
+            .flat_map(|(_, draft)| &draft.entry.options);
+        let kept = fundamental.chain(offered).map(|option| &option.id);
+        kept.chain(ruled).collect()
+    }
+
+    /// The option of the ruling as it was when it became the ruling, and its draft.
+    /// Its rows come from there, whatever a later draft says of the option (F2-J31).
+    #[must_use]
+    pub fn ruled_option(&self) -> Option<(u32, &DecisionOption)> {
+        let ruling = self.ruling.as_ref()?;
+        let draft = self.drafts.get(&ruling.draft_no)?;
+        Some((ruling.draft_no, draft.entry.option(&ruling.option_id)?))
     }
 
     /// Whether it can still close as a duplicate. Only the first draft can say so:

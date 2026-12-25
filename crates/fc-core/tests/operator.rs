@@ -2698,6 +2698,8 @@ async fn a_judgment_is_shown_with_its_findings_by_id_and_records_nothing() {
                 ),
             ],
             previous: vec![],
+            flagged_by: String::new(),
+            flag_reason: String::new(),
         }
     );
     assert_eq!(unknown, (Code::NotFound, "no judgment V-9".into()));
@@ -2717,6 +2719,71 @@ async fn a_judgment_is_shown_with_its_findings_by_id_and_records_nothing() {
         (Code::Unauthenticated, "unknown operator token".into())
     );
     assert_eq!(core.writer.state().last_seq, recorded);
+}
+
+/// F2-J33: a flag shows with its judgment, and changes nothing else.
+#[tokio::test]
+async fn a_flag_is_recorded_once_and_only_judgment_show_tells_of_it() {
+    let core = reviewing_core().await;
+    let job = core.review_a_pr().await;
+    let at = core.start_review(job).await;
+    core.result(at, "review", blocked(), "abc").await;
+    let before = core.writer.state();
+    let shown = core.judgment_show("V-1").await.unwrap();
+    let flag = async |token, key: &str, id: &str, reason: &str| {
+        let message = pb::JudgmentFlagRequest {
+            idempotency_key: key.into(),
+            judgment_id: id.into(),
+            reason: reason.into(),
+        };
+        let reply = core.service.judgment_flag(request(token, message)).await;
+        reply.map(tonic::Response::into_inner)
+    };
+
+    let refused = [
+        refusal(flag(DRIVER, "k1", "V-9", "x").await),
+        refusal(flag(DRIVER, "k1", "J-1", "x").await),
+        refusal(flag(DRIVER, "k1", "V-1", " \n").await),
+        refusal(flag(DRIVER, "k1", "V-1", &"x".repeat(7_999)).await),
+        refusal(flag("fco_x", "k1", "V-1", "x").await),
+    ];
+    let first = flag(DRIVER, "k1", "V-1", "the list is never empty").await;
+    let again = flag(DRIVER, "k1", "V-1", "the list is never empty").await;
+    let second = refusal(flag(USER, "k2", "V-1", "x").await);
+
+    let unknown = "unknown judgment V-9: the core has no judgment with this id";
+    let too_long = "the reason is too long: 8001 bytes as JSON, at most 8000. Nothing was recorded. \
+                    Write it shorter";
+    assert_eq!(refused[0], (Code::FailedPrecondition, unknown.into()));
+    assert_eq!(refused[1].0, Code::InvalidArgument);
+    assert_eq!(refused[2].1, "a flag needs --reason");
+    assert_eq!(refused[3], (Code::InvalidArgument, too_long.into()));
+    assert_eq!(refused[4].0, Code::Unauthenticated);
+    let event_seq = first.as_ref().unwrap().event_seq;
+    let reply = |duplicate| pb::JudgmentFlagReply {
+        event_seq,
+        duplicate,
+    };
+    assert_eq!(
+        [first.unwrap(), again.unwrap()],
+        [reply(false), reply(true)]
+    );
+    let stands = "the driver flagged V-1 already, and the first flag stands. `core judgment show \
+                  V-1` prints it";
+    assert_eq!(second, (Code::FailedPrecondition, stands.into()));
+    assert_eq!(
+        core.judgment_show("V-1").await.unwrap(),
+        pb::JudgmentShowReply {
+            flagged_by: "driver".into(),
+            flag_reason: "the list is never empty".into(),
+            ..shown
+        }
+    );
+    let after = core.writer.state();
+    assert_eq!(after.judgments, before.judgments);
+    assert_eq!(after.jobs, before.jobs);
+    assert_eq!(after.tasks, before.tasks);
+    assert_eq!(after.alerts, before.alerts);
 }
 
 #[tokio::test]

@@ -175,6 +175,55 @@ impl Operator for Scripted {
         }))
     }
 
+    async fn decision_mark_fundamental(
+        &self,
+        request: Request<pb::DecisionMarkRequest>,
+    ) -> Result<Response<pb::DecisionMarkReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::DecisionMarkReply {
+            event_seq: 19,
+            duplicate: self.duplicate,
+            standing: "It is open".into(),
+        }))
+    }
+
+    async fn decision_mark_irreversible(
+        &self,
+        request: Request<pb::DecisionMarkRequest>,
+    ) -> Result<Response<pb::DecisionMarkReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::DecisionMarkReply {
+            event_seq: 20,
+            duplicate: self.duplicate,
+            standing: "It is raised".into(),
+        }))
+    }
+
+    async fn decision_redraft(
+        &self,
+        request: Request<pb::DecisionRedraftRequest>,
+    ) -> Result<Response<pb::DecisionRedraftReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::DecisionRedraftReply {
+            event_seq: 21,
+            duplicate: self.duplicate,
+            draft_no: 2,
+            job_id: "J-41".into(),
+            standing: "It is open".into(),
+        }))
+    }
+
+    async fn judgment_flag(
+        &self,
+        request: Request<pb::JudgmentFlagRequest>,
+    ) -> Result<Response<pb::JudgmentFlagReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::JudgmentFlagReply {
+            event_seq: 22,
+            duplicate: self.duplicate,
+        }))
+    }
+
     async fn decision_withdraw(
         &self,
         request: Request<pb::DecisionWithdrawRequest>,
@@ -751,6 +800,69 @@ async fn decision_withdraw_sends_the_reason_and_prints_its_event() {
     assert_eq!(core.requests(), [format!("{request:?}")]);
 }
 
+#[tokio::test]
+async fn the_marks_send_the_reason_and_print_where_the_decision_stands() {
+    let core = serve().await;
+    let rest = ["D-3", "--reason", "it sets the direction"];
+    let given = |command| [&["--idem-key", "k9", "decision", command][..], &rest].concat();
+
+    let fundamental = core.cli(&given("mark-fundamental")).await;
+    let irreversible = core.cli(&given("mark-irreversible")).await;
+
+    assert_eq!(
+        [fundamental.unwrap(), irreversible.unwrap()],
+        [
+            "marked D-3 fundamental as event 19. It is open\n",
+            "marked D-3 irreversible as event 20. It is raised\n",
+        ]
+    );
+    let request = pb::DecisionMarkRequest {
+        idempotency_key: "k9".into(),
+        decision_id: "D-3".into(),
+        reason: "it sets the direction".into(),
+    };
+    assert_eq!(core.requests(), [(); 2].map(|()| format!("{request:?}")));
+}
+
+#[tokio::test]
+async fn decision_redraft_prints_the_draft_and_the_job_that_writes_it() {
+    let core = serve().await;
+
+    let line = ["--idem-key", "k9", "decision", "redraft", "D-3"];
+    let out = core.cli(&line).await;
+
+    assert_eq!(
+        out.unwrap(),
+        "ordered draft 2 of D-3 as event 21: J-41 writes it. It is open\n"
+    );
+    let request = pb::DecisionRedraftRequest {
+        idempotency_key: "k9".into(),
+        decision_id: "D-3".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
+#[tokio::test]
+async fn judgment_flag_sends_the_reason_and_prints_its_event() {
+    let core = serve().await;
+    let line = ["--idem-key", "k9", "judgment", "flag", "V-3"];
+
+    let out = core
+        .cli(&[&line[..], &["--reason", "no panic there"]].concat())
+        .await;
+
+    assert_eq!(
+        out.unwrap(),
+        "flagged V-3 as event 22: nothing else changes\n"
+    );
+    let request = pb::JudgmentFlagRequest {
+        idempotency_key: "k9".into(),
+        judgment_id: "V-3".into(),
+        reason: "no panic there".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
 /// A flag after `--reason`, as after an empty shell variable, is no reason.
 #[tokio::test]
 async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
@@ -761,6 +873,9 @@ async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
         &["effect", "retry"],
         &["stop", "set", "--scope", "hard", "--until", "2h"],
         &["decision", "withdraw", "D-3"],
+        &["decision", "mark-fundamental", "D-3"],
+        &["decision", "mark-irreversible", "D-3"],
+        &["judgment", "flag", "V-3"],
     ];
     for command in commands {
         for flag in ["--help", "--idem-key=k9", "-x"] {
@@ -783,7 +898,7 @@ async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
     }
     let sent = core.requests();
     let with_it = |request: &&String| request.contains(r#"reason: "-x""#);
-    assert_eq!(sent.iter().filter(with_it).count(), 5, "{sent:?}");
+    assert_eq!(sent.iter().filter(with_it).count(), 8, "{sent:?}");
 }
 
 #[tokio::test]
@@ -866,6 +981,10 @@ async fn a_retried_command_says_it_was_recorded_before() {
             retried(&["stop", "clear", "--scope", "hard"]).await,
             retried(&["decision", "answer", "D-3", "--draft", "2", "--option", "B"]).await,
             retried(&["decision", "withdraw", "D-3", "--reason", "r"]).await,
+            retried(&["decision", "mark-fundamental", "D-3", "--reason", "r"]).await,
+            retried(&["decision", "mark-irreversible", "D-3", "--reason", "r"]).await,
+            retried(&["decision", "redraft", "D-3"]).await,
+            retried(&["judgment", "flag", "V-3", "--reason", "r"]).await,
         ],
         [
             "enrolled acme/widgets as event 7 (already recorded under this key)\n",
@@ -884,6 +1003,11 @@ async fn a_retried_command_says_it_was_recorded_before() {
             "answered D-3 as event 17 (already recorded under this key): option B applies, \"keep the \
              files\". The decision is closed\n",
             "withdrew D-3 as event 18 (already recorded under this key): it is closed with no answer\n",
+            "marked D-3 fundamental as event 19 (already recorded under this key). It is open\n",
+            "marked D-3 irreversible as event 20 (already recorded under this key). It is raised\n",
+            "ordered draft 2 of D-3 as event 21 (already recorded under this key): J-41 writes it. \
+             It is open\n",
+            "flagged V-3 as event 22 (already recorded under this key): nothing else changes\n",
         ]
     );
 }
@@ -1414,6 +1538,7 @@ fn judgment() -> pb::JudgmentShowReply {
                 why: "the check is there".into(),
             },
         ],
+        ..pb::JudgmentShowReply::default()
     }
 }
 
@@ -1477,12 +1602,15 @@ async fn judgment_show_escapes_every_text() {
                 fixed: false,
                 why: x("because"),
             }],
+            flagged_by: x("driver"),
+            flag_reason: x("wrong"),
         },
     };
     let core = serve_scripted(scripted, "localhost").await;
 
     let expected = "V-3 kind~ verdict~ subject~ from job~\n\
          reason: reason~\n\
+         flagged by the driver~: wrong~\n\
          id~ blocking file~:7\n  \
            what: what~\n  \
            why: why~\n  \

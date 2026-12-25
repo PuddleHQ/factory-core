@@ -11,7 +11,7 @@ use crate::kill;
 use crate::writer::{WriteError, Writer};
 use fc_domain::model::{CleanupOf, KillReason};
 use fc_domain::payload::{HostSessionOpened, InputRefused};
-use fc_domain::state::{AttemptState, Host, State};
+use fc_domain::state::{AttemptState, Host, State, Stray};
 use fc_domain::{Actor, AttemptRef, EventBody, HostId, Intent, RepoName, knobs};
 use fc_github::GitHub;
 use fc_proto::hostlink::v1 as pb;
@@ -267,6 +267,8 @@ impl<G: GitHub> HostLink for HostLinkService<G> {
 enum Sent {
     Assign(AttemptRef),
     Kill(AttemptRef, KillReason),
+    /// Of a stray. An attempt that the core killed can come back as one.
+    StrayKill(AttemptRef),
     Checkpoint(AttemptRef),
     Cleanup(CleanupOf),
     Grant(AttemptRef, usize),
@@ -426,7 +428,7 @@ impl<G: GitHub> Session<G> {
             // Nothing owes that Kill now. If the daemon reports the stray
             // again, the core owes it another.
             if let Some(at) = killed {
-                self.sent.remove(&Sent::Kill(at, KillReason::Superseded));
+                self.sent.remove(&Sent::StrayKill(at));
             }
             refused = appended
                 .events()
@@ -506,16 +508,7 @@ impl<G: GitHub> Session<G> {
                     at,
                     host_id,
                     reason,
-                } if host_id == self.host => {
-                    if !self.sent.insert(Sent::Kill(at, reason)) {
-                        continue;
-                    }
-                    kill::in_job("kill-before-send", state, at.job_id);
-                    if reason == KillReason::Superseded {
-                        self.stray_kills.insert(self.next_cmd, at);
-                    }
-                    self.send(Cmd::Kill(convert::kill(at, reason))).await
-                }
+                } if host_id == self.host => self.send_kill(state, at, reason).await,
                 Intent::Checkpoint { at, host_id } if host_id == self.host => {
                     if !self.sent.insert(Sent::Checkpoint(at)) {
                         continue;
@@ -585,6 +578,26 @@ impl<G: GitHub> Session<G> {
             }
         }
         true
+    }
+
+    /// Sends each `Kill` once. The ack settles that of a stray, and only the end
+    /// of the run settles that of an attempt.
+    async fn send_kill(&mut self, state: &State, at: AttemptRef, reason: KillReason) -> bool {
+        let is_it = |stray: &Stray| stray.at == at && stray.host_id == self.host;
+        let is_stray = state.strays.iter().any(is_it);
+        let sent = if is_stray {
+            Sent::StrayKill(at)
+        } else {
+            Sent::Kill(at, reason)
+        };
+        if !self.sent.insert(sent) {
+            return true;
+        }
+        kill::in_job("kill-before-send", state, at.job_id);
+        if is_stray {
+            self.stray_kills.insert(self.next_cmd, at);
+        }
+        self.send(Cmd::Kill(convert::kill(at, reason))).await
     }
 
     async fn send_assign(&mut self, state: &State, at: AttemptRef) -> bool {
