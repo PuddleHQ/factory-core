@@ -1,17 +1,404 @@
 # STATUS
 
-**Current phase: build step 2, the cut-down MWE** (started 2026-12-22). The user
-signed off flows 2, 4, 8 and 11 that day ("All good"), which opened its code gate.
-Build step 1, the walking skeleton, is on `master` and ran live on 2026-12-20
-(`docs/skeleton-run-2026-12-20.md`). What it left open is item 2 of "Pending work".
+This is the handoff file. A fresh session with no other context takes over the driver's work from it.
 
-**To take over:** read this section, "Open", "The MWE build plan" and "Pending work", then
-`DESIGN.md`, `ARCHITECTURE.md` and the Driver section of `docs/06-building-blocks.md`.
-`DESIGN.md` is the index of the design. A code gate opens per build step, once the flows
-that the step needs are signed off (round 12, 2026-12-19). The driver's working notes
-(who is building what, notes for the next report) are in
-`~/.claude/orchestrate/factory-core-mwe/progress.md` on this machine, and the decision trail
-is `.audit/mwe.tsv`.
+**Written 2026-12-25, 07:00 (UTC+1), at `master` f9c3ee4.** Every "now" below means that moment. Pull
+requests land by the hour, so ask GitHub and `git log` first:
+
+```
+git fetch && git log --oneline f9c3ee4..origin/master
+gh pr list && gh issue list
+git worktree list
+```
+
+**Current phase: build step 2, the cut-down MWE.** It started 2026-12-22, when the user signed off
+flows 2, 4, 8 and 11. Build step 1, the walking skeleton, ran live on 2026-12-20
+([record](docs/skeleton-run-2026-12-20.md)). 12 of the 24 units of the MWE are done, and units 9
+and 10 are in work.
+
+**To take over:**
+
+1. Read this file up to "Working agreement". The rest is the record of what the user decided.
+2. Read `DESIGN.md` (the index), `ARCHITECTURE.md` (the code contract) and the
+   [Driver section](docs/06-building-blocks.md#driver-bootstrap-operator) of the building blocks.
+3. Read [how the driver works](#how-the-driver-works) before you start an agent or land anything.
+4. Go on with [what is in work](#in-work).
+
+The driver's own notes are on the machine of the user and not in the repo, in
+`~/.claude/orchestrate/factory-core-mwe/`: `progress.md` (a log by the minute), `plan-decisions.md`
+(units 9 and 10, with the tests of each part), `standing-orders.md`, `review-brief.md` and the scripts
+`land.sh`, `restack.sh` and `end-leftovers.sh`. What a successor needs from them is in this file.
+
+## Where the work stands
+
+### Done
+
+A unit is done when its pull requests have merged. What is left of an issue is named here.
+
+| unit | what it means | pull requests |
+|---|---|---|
+| 1 `gate-scripts` | the `review` status reaches the commit of the merge queue, the self-test of the gates cannot touch the real repo, and a strict check holds the CI workflow | #22 |
+| 2 `flow-notes` | the twelve notes of issue 19 are settled in the flows | #23 |
+| 3 `daemon-runs` | every run can be killed, and the cleanup works after a commit | #26 |
+| 4 `github-adapter` | one bad answer of GitHub no longer spoils the read of a whole repo | #24 |
+| 5 `taskless-jobs` | a job can exist without a task, with a subject and a priority of its own | #31 |
+| 6 `failed-effects` | a call to GitHub that fails for good is recorded and raises an alert | #54 |
+| 7 `scheduling` | the whole of flow 4 that needs no later unit: edges, drop, every STOP, overlap, the area cap, pacing, the total order, `core task set-priority` and `core queue` | #37, #38, #46, #50, #52, #60, #87, #111, #115, #120, #122, #125, #130 |
+| 8 `review-job` | the core reviews each head by itself, lands on its own verdict, and closes the pull requests of a task that ended. A fault suite proves it. Issue 13 stays open for a repo that does not require `review` | [the list](#unit-8-in-order) |
+| 20 `directives` | a worker at its budget (75 turns or 250,000 context tokens) is told once to hand over, instead of dying at its ceiling. The resume-readiness check is not built, because it needs `mechanical` jobs | #134 |
+| 21 `landing-gaps` | the core knows whether auto-merge is on | #39 |
+| 22 `run-end` | a run ends when its runtime exits | #28, #65 |
+| 24 `kill-deadline` | a kill that an online host never answers ends at a deadline, with an alert | #78 |
+
+Outside the units, the live trial and the reviews led to fixes in landing (#90, #91, #93, #94, #102,
+#106, #108, #110, #114, #123), in the daemon and the usage probe (#68, #103, #107, #117, #118) and
+in the gates (#119).
+
+### The pull requests from #125 to #152
+
+The numbers 129, 143 and 148 are issues. #142 was closed, and #147 replaced it. "Dark" means that the
+rules are on `master`, and that nothing can create the rows or decisions that they are about.
+
+| PR | what it did |
+|---|---|
+| #125 | unit 7: the total order of the queue, and `core task set-priority` |
+| #126 | unit 8: the core closes the open pull requests of a task that ended |
+| #127 | the nightly run: one process at a time installs the test Postgres, and two smaller causes of red |
+| #128 | one bad input of a daemon or an operator no longer ends the core (issues 59 and 62) |
+| #130 | unit 7: `core queue`, what launches next and why each thing waits |
+| #131 | S1 and S2: the shapes of rows that repair a pull request, and one place to edit for a new kind of job |
+| #132 | unit 8: the fault suite, and a run waits for the one before it |
+| #133 | the usage probe no longer fails because the old tmux server is still exiting |
+| #134 | unit 20: the handover at the budget |
+| #135 | F1, dark: a fix row holds the pull request that it repairs, and ends with it |
+| #136 | S3: a repair run gets the branch of the row that it repairs, and a job can read a branch |
+| #137 | F3, dark: which gates let a repair pass |
+| #138 | F2, dark: the fixer job |
+| #139 | D1, dark: the shapes of decisions, and whose each one is |
+| #140 | D2: a task that needs a decision waits until it is in force |
+| #141 | D3, dark: the drafter job. It also blocks reads outside the working directories for every run that only reads, reviews included (F5-J131), and that part is live |
+| #144 | D7, dark: `core decision answer` and `core decision withdraw`. One part is live: the core does not start when the user and the driver have the same operator token |
+| #145 | D6, dark: the chosen option is carried out in the pass that chooses it |
+| #146 | D4, dark: a draft is checked, and posted in the pass of its result |
+| #147 | **F4, the switch of unit 9:** a pull request that is blocked, red or in conflict repairs itself, at most 3 times. A hard STOP holds repairs too |
+| #149 | D8, dark: marks, redrafts, and `core judgment flag` |
+| #150 | D10: a person sees which questions wait for them, and reads one in full. Approved, landing |
+| #151 | F5: a pull request that the merge queue takes out goes back once, and is repaired when that does not help. Approved, landing |
+| #152 | a tick that is due goes before the requests that wait (issues 143 and 148) |
+
+### In work
+
+`master` has `RULES_VERSION` 29, `STATE_VERSION` 51 and `PROTOCOL_MINOR` 4. The worktrees are in
+`~/repos/factory-core-wt/`. Only the branches of #150 and #151 are on GitHub. The others exist on this
+machine alone.
+
+| part | worktree | head | state | next step |
+|---|---|---|---|---|
+| D10 views, #150 | `decision-views` | bccdde6 | approved. The last commits after the review add a test and bound a loop. Its checks are green | into the queue |
+| F5 queue removals, #151 | none | 51fa291 on `mwe/queue-failed-pr`, on top of #150. RULES 30, STATE 52 | approved | land after #150 |
+| D5 judge and default gate | `decision-judge` | 81e2370, on 51fa291. No raise | third review. The second one blocked: taking back defaults that are too large cost exponential time | verdict, then onto `master`, pull request, land |
+| F7 investigator of deaths | `death-investigator` | 00ba911, on an older head of #150. RULES 31, STATE 53 | first review | verdict, then onto #151 |
+| D11 research kind | `research-kind` | started at 51fa291, nothing committed | building | review |
+| landing leftovers | `landing-leftovers` | started at 51fa291, nothing committed. RULES 32 | building, a small unit: item 1 of issue 121, `being_fixed` becomes `live` in `rules/landing.rs`, and `disarmed` always settles | review |
+
+### What is left of units 9 and 10
+
+Every rule about a repair or a decision lands dark first. One **switch** for each unit then creates
+the first row, and raises `RULES_VERSION`. F4 was the switch of unit 9. D9 is the switch of unit 10.
+
+**Unit 9, `fixer-ladder`.** Merged: F1 to F4. Left:
+
+- **F5** (#151) and **F7** land, as above. F7 gives a task that reached its relaunch cap one
+  `investigator`. The verdict `infrastructure` sends the task back to the queue. The verdict `task`
+  leaves it blocked, with an alert.
+- **F6, the investigator of a red pull request.** After 3 rounds and a red head the core creates a row of
+  kind `investigator` instead of the alert. Its result is `plan` or `needs-redesign`. A `plan` goes to
+  one more fix row, or the investigator pushes the repair itself. The count of rounds then starts again. The
+  second cycle ends when the pull request is still red after its investigator and the one round that
+  it handed over to. Until F8, a second cycle without a merge and `needs-redesign` give the alert `pr-red`.
+  Rounds for a queue removal count among the 3, so the investigator takes `pr-queue-failed` too. A head that a
+  person took out of the queue stays theirs.
+- **F8, the redesign.** `needs-redesign`, two cycles without a merge, and deaths that the task caused each raise
+  a decision, and the task is `blocked: redesign`. The rows of the answer replace the task. For a fix row the
+  redesign is about the row that it repairs, and the fix row is dropped. F8 needs F6, F7 and D9.
+
+**Unit 10, `decisions`.** Merged: D1 to D4 and D6 to D8. Left:
+
+- **D10** (#150) and **D5** land, as above. **D11** is in work: the kind `research`, which only reads, and the
+  gate `judge`, which holds work of the tier `frontier` when the pool says `judge`.
+- **D9, the raise.** A worker's result gets `questions[]` (at most 5) and `follow_ups[].needs`. The core then
+  raises a decision, and a follow-up inherits the needs and rulings of its row.
+- **D12, the holds.** `core decision steer` and `core decision defer`, and the end of a hold when the task that
+  it waits for ends.
+- **D13, the proof.** A fault run from question to launch and from `block` to merge, a random walk over the
+  commands, and one live run with a small question. The live run uses the user's subscription, so ask
+  when it is due.
+
+**The order.** #150, #151, then D5. F7, D11 and the landing leftovers follow in the order in which their
+reviews end. F6 can start as soon as a slot is free, on the head of F7, whose investigator files it extends. D12 needs
+D11. Both F6 and D12 are best before D9, and each must raise `RULES_VERSION` if it comes after. D9 comes after D5 and
+its conditions below. Then F8, and D13 last. Unit 11 (replacing a
+ruling) goes directly after unit 10, because until then nobody can swap an answer for another one.
+
+### Before D9 lands
+
+D9 lets the factory ask questions, so the dark rules start to decide. Each of these comes first:
+
+1. D5 and D10 are on `master`.
+2. **`DEFAULTS_APPLY` is settled.** See [question 1](#open). The branch of D5 has it `true`.
+3. **A fix row takes over the `needs` of its owner.** Today `rules/rounds.rs` creates it with none, so a
+   repair could build on an option that waits for the user.
+4. **One start of the real `claude` with the exact schema of the drafter, and one with that of the judge.** A schema
+   that it refuses ends every run at its start, and no `pattern` of this repo has been in a live run. The
+   way out is to drop the patterns `LINE`, `NAME` and `TRIMMED` in `convert/drafter.rs`. The core checks the
+   same things.
+5. **D9 itself** has to do these:
+   - give a new decision a number above every `D-<n>` in the state, the `needs` of old rows included, and
+     compare the numbers and not the text;
+   - ask `State::needed_decision` before it creates a row that needs a decision, and refuse one that closed
+     with no option;
+   - refuse a question with `held_until` until D12 is there, because posting a draft does not apply it;
+   - refuse a result over the limits, with a test, because nothing else shows a missing check;
+   - close decisions only through `Decision::close`, which comes with D10;
+   - add its scenes, a judge and a default included, to `every_run()` in the replay tests, raise
+     `RULES_VERSION` and record the log again.
+
+What the parts beside D9 have to do:
+
+- **D11** adds `research` to `carries_out` in `entry.rs` and to the drafter's schema.
+- **D12** replaces the `held_until` check in `rules/gate.rs` (comes with D5), applies a hold when a draft is
+  posted, and keeps the refusal of a redraft while a decision is held (built with D8, `decision/commands.rs`).
+- **D12** clears the alert `decision-draft-failed`, or raises it again, when a hold starts or ends, because its text
+  is fixed when it is raised.
+- **D12** also makes a draft that the core orders after a hold keep every option when the driver started the
+  hold. Else the driver gets around F2-J86.
+
+An unrated decision whose task ended stays open today, and nothing closes it.
+
+### Live checks that are still needed
+
+The [live trial of 2026-12-23](docs/trial-run-2026-12-23.md) is done: the core reviewed and landed three tasks in
+the public scratch repo `PuddleHQ/factory-trial`. Its instance is stopped. The data is in `.local/live` of the
+worktree `live-trial`. **It ran the code of #94. Nothing that merged after that has run in a live instance.** What a next
+run has to look at:
+
+- **The fixes of the trial's own findings** (#102, #103, #106, #107, #108). A head that is armed before code
+  scanning ends gets queued. A repaired head is read at once. A run has no memory notes of the user (the e-mail
+  address of the login stays in its context, flow 5 says why). The probe ends with its daemon.
+- **The previous verdict as files** for the next review (#95).
+- **Reviews with the read block** (#141). In the first one, look for "Reads outside the working directories are blocked".
+- **Repairs** (#135 to #138, #147, then #151): a real `block`, a red check, a conflict and a queue removal, each
+  repaired by the real `claude`.
+- **The handover** (#134): a message that is unread at the end of a turn starts a new turn, SIGTERM ends
+  the run with code 143, and 75 turns are enough to hand over
+  ([flow 5 §8.2](docs/flows/flow-05-jobs-and-runtimes.md#82-the-checkpoint-directive-mwe)).
+- **The STOPs** (#110, #111, #120, #147): a landing STOP takes armed heads out, a hard one holds every launch.
+- **Pacing, the order and `core queue`** (#120 to #130) with real usage, and the close of a dropped task's
+  pull request (#126).
+- **J110 and J112**: a run reads no `CLAUDE.md` from above its worktree, and `brief_update` works from a real run.
+- **More than one slot, and a host that is lost.**
+- **The schemas of the drafter and the judge**, as in the list above, and the investigator (F7).
+- The leftovers of the [skeleton setup](#leftovers-of-the-skeleton-setup). The usage-limit hit (J90) needs the user's yes.
+
+To run one: `tools/dev-live.sh` starts a local instance. Give each its own worktree, and set `FC_PORT`,
+`FC_PG_PORT` and `XDG_STATE_HOME`. Never enrol factory-core in a trial.
+
+### Open issues
+
+| issue | what is open |
+|---|---|
+| 9 | the direct merge for a repo without a merge queue. Unit 19 |
+| 10 | a pass costs time for every task, and the state is written whole twice for each input and only grows. Unit 18 |
+| 13 | on a repo that does not require `review`, a pushed head whose checks pass before the next poll can merge unattested |
+| 27 | a `done` edge into a milestone that has not started holds the active milestone, and nothing refuses it. Settle it before the milestone filter of unit 12 |
+| 32 | two waits hold a milestone and are not in flow 11's list. For units 12 and 15 |
+| 33 | small leftovers of the gate scripts. Unit 23 |
+| 40 | when something outside keeps turning auto-merge on, the core turns it off at every poll and raises no alert |
+| 41 | a task that every host rejects is placed again every 15 s, with no cap and no alert |
+| 42 | keep the `gh` login and the credential helper out of a worker's easy reach |
+| 47 | a verdict goes stale when a commit of the head lands by itself. Not where every merge is a squash, as here |
+| 49 | after a restart with no REST budget left, a repo is not polled until the reset |
+| 51 | a refusal quotes what a run wrote, at any length |
+| 55 | two edge cases of the clocks of `idle` and `reservation-wait` |
+| 70, 71 | the nightly jobs `coverage-baseline` and `mutants` were red on 2026-12-24. #127 fixed the causes that were found. Close both after the first green nightly run (03:17 UTC) |
+| 121 | three reads of GitHub that do not check the base or the head repo of a pull request. Item 1 is in work |
+| 129 | the size of a class with two runtimes in a tier, and with a lost host that has the only disk |
+
+Known, with no issue yet:
+
+- A fix round does not wait for checks that still run, and no alert names a required check that never reports.
+- Repairs that end `blocked` with an unmoved head do not slow the others down. 20 red pull requests can cost 60 runs.
+- The mutants gate has no memory limit, so a mutant that eats the memory counts as a dead runner and not as caught.
+
+## How the driver works
+
+- **Nobody reads the diffs.** The user said on 2026-12-22 that work lands through the gates. So quality
+  comes from `scripts/check.sh` and from an independent agent review
+  ([docs/08](docs/08-quality-gates.md#the-review-gate)).
+- **What goes to the user:** irreversible actions, `fundamental` and design decisions, and things that only
+  the user can do. One question at a time.
+- **Agents** build in worktrees under `~/repos/factory-core-wt/`, one branch `mwe/<unit>` each, and commit
+  locally. At most 3 worktrees build at once on this machine. The rules for every agent are in
+  `.audit/mwe-standing-orders.md`, and the reviewers' brief is `.audit/mwe-review-brief.md`. Only the driver
+  pushes, opens pull requests, posts statuses and merges.
+- **Models.** Every new agent runs on Opus, and no Fable agent is resumed (user, 2026-12-23). Only the effort varies:
+  `xhigh` for bug fixes and reviews, `high` for the rest.
+- **To land a pull request:**
+  1. An agent that did not write the change reviews the head. The verdict is `pass`, `notes only (N)` or `block (N)`.
+     After a `block`, the author repairs it and the same reviewer reads the new head.
+  2. Post the verdict as the status `review` on that head with `scripts/post-review-status.sh`.
+  3. Wait for the check `gates`. Then run `gh pr merge <n> --auto --match-head-commit <sha>`.
+  4. The queue tests a commit of its own. Post the verdict there too, with `--queue`. The script does it only when the
+     tree is the reviewed one. `land.sh <pr> <sha> <verdict>` does steps 2 to 4.
+- **Versions.** Take the next free `RULES_VERSION` and `STATE_VERSION` when the branch is rebased to land. Raise
+  `RULES_VERSION` only when an input that a log can already hold gives another decision. The comments at both
+  constants have the full rule. A raise needs a new recording of the replay log. `tools/dev-live.sh replay-check` on a log of
+  older rules says `NOT CHECKED` (exit 2). That is expected, and it is no pass.
+- **Flows are the specification.** A new choice is a `judgment` with a number `F<n>-J<n>` in the list of its flow. A
+  pull request that builds a row of the
+  [list of what the code lacks](ARCHITECTURE.md#what-the-mwe-flows-change) removes that row.
+- **Record each answer of the user** under "Decided", with its date and the user's words.
+
+### Lessons
+
+- **"The runner has received a shutdown signal" can be your own mutant.** A mutant that loops without end took all
+  the memory of a CI runner, and four jobs of #150 and #151 died that way on 2026-12-25. It looked like a fault of GitHub.
+  Bound the loop, so that no changed operator makes it endless.
+- **The mutants gate runs only the tests of the changed crate** (`test_workspace = false`). A test in `fc-core` does not
+  catch a mutant in `fc-domain`. #147 lost a round to that.
+- **Push only a head whose local checks have finished.** #141 went red on clippy, because the push came before the local
+  clippy had ended.
+- **A local mutants run on a busy machine proves less than CI.** A timeout can look like a catch. CI decides.
+- **When two pull requests are to land together, build and test their merge first.** On 2026-12-23 the queue threw one out,
+  because a new test of the other called a helper with its old arguments.
+- **Count coverage on the commit.** The gate compares the base with HEAD, so a run before the commit measures the parent.
+- **Build the workspace before the `daemon_e2e` tests** (`cargo test --workspace --no-run`). With a cold build they time out.
+- **`/tmp` is memory here.** Set `TMPDIR=~/.cache/factory-core-tmp` for mutants, and keep clones and build trees out of `/tmp`.
+- **A new test takes less than 15 s**, else the mutants gate cannot prove its catches.
+
+## Open
+
+### Questions for the user
+
+Each has a default that is in use until the user answers. None blocks the build. Where the last column
+says "keep", the driver recommends the default.
+
+| # | question | the default in use | recommendation |
+|---|---|---|---|
+| 1 | May the factory act on its own decisions that are easy to undo, before an answer can be replaced (unit 11)? Until then a person can stop such a default, and the user can only keep it, not swap it | nothing on `master` raises a decision. In the branch of D5 `DEFAULTS_APPLY` is `true`, so from D9 on the answer would be yes | **not until unit 11.** Set `DEFAULTS_APPLY` in `knobs.rs` to `false` before D9 lands. Drafts and judges go on, and each decision waits for a person. A later change raises `RULES_VERSION` |
+| 2 | Does a STOP on a host tag also hold repairs? A hard one does since 2026-12-25 | a repair avoids a stopped host while another can take it, and else runs there (F4-J80) | **yes, hold them.** The purpose of that STOP is to free the host |
+| 3 | May the factory repair a rejected pull request by itself, at most 3 times, ahead of other work and past the pacing? Asked on 2026-12-24. The driver's log has no answer | yes, since #147. `core stop set --scope repairs` stops it | keep |
+| 4 | Does a task stop by itself after many handovers? ([flow 5](docs/flows/flow-05-jobs-and-runtimes.md#12-open-questions)) | no. An alert comes at the fifth | keep |
+| 5 | May a brief over 256,000 bytes be refused? J13, which the user confirmed, says that an over-long brief is no refusal | it is refused, since #128 | keep. A daemon cannot read such a prompt |
+| 6 | How much of a fresh usage window may be spent at once? ([flow 4](docs/flows/flow-04-scheduling.md#open-questions), as are 7 to 9) | the pacing line starts at 40 % for 5 h and 20 % for the week | keep, and measure |
+| 7 | May the driver drop a task? | yes, and the user too | keep |
+| 8 | Must a STOP be able to end on a condition? | no, it ends at a time or when the user clears it | keep |
+| 9 | May a task that the driver marks P0 use the usage reserve? | yes | keep |
+| 10 | Which model reviews? ([flow 6](docs/flows/flow-06-landing.md#open-questions), as are 11 and 12) | `opus` | keep |
+| 11 | May anybody overrule a wrong `block`? | no | keep |
+| 12 | How does the user tell the core that a repo no longer requires `review`? | no command does it, and the core goes on asking for its verdict | keep |
+| 13 | After a kill that an online host never answers, does the core give the room up without the host's word? ([flow 5 §7.7](docs/flows/flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)) | no | keep |
+| 14 | Which push service and which outside check tell the user that the machine is off? ([flow 8](docs/flows/flow-08-recovery.md#open-questions), as is 15) | none. The user is looking into it | needs the user |
+| 15 | Who starts the driver when its session has ended? | the user | keep |
+| 16 | Three smaller ones in [flow 11](docs/flows/flow-11-generators-goals.md#open-questions): the time of the quality review, a goal that is built already, and known faults at the end of a milestone | as written there | keep |
+
+**Five readings change something that the user confirmed, and wait for a yes** (2026-12-22,
+`docs/07-open-questions.md`, "The second review of pull request 23"):
+
+- a hold follows its dropped trigger where it can (F2-J9 on J20);
+- a `done` trigger releases its hold with a new draft only when it did its work (F2-J9 on §1.7);
+- "Most blocking" puts the decisions that hold the current milestone before the count of waiting rows (F2-J14 on F2-Q6);
+- a goal whose exit check passes does not close while it waits for a decision (F11-J32 on round 7);
+- a dep on a `done` row of a replaced ruling is not met (F4-J19 on §1.9).
+
+**To tell the user when F7 lands:** F5-J141 and F5-J144 narrow two confirmed lines of flow 5. One death that the
+infrastructure caused sends the task back to the queue, and the backoff after such a verdict is not the one for its cause.
+
+**Only the user can do these:** create the GitHub App ("Tell me when you need the GitHub App, and give me the exact
+steps"), allow the usage-limit run J90 ("Ask me before running it"), set or clear a STOP, and take the root and
+Windows steps of unit 16.
+
+### Other open points
+
+- **The register of judgments** is [docs/07-open-questions.md](docs/07-open-questions.md) (J1 to J133) and the list at the
+  end of each flow. A judgment is a default, not a decision. Not confirmed yet: J42, J68, J69, J71 to J76, J78 to J115,
+  J118 to J133, and most of the numbered judgments of the flows.
+- **Two readings of the user's answers stay judgments:** every `fundamental` decision is the user's (F2-J18), and the driver sets
+  no STOP (F4-J21).
+- **The additions of the MWE to flows 1, 5 and 6** follow from the four approved flows. The signoff did not name them.
+
+### Leftovers of the skeleton setup
+
+The checklist is in [docs/04-strategy.md](docs/04-strategy.md#skeleton-specification) (J92). Items 1, 2, 6 and 8 were
+verified on 2026-12-20. The rest:
+
+| item | state |
+|---|---|
+| 3 GitHub App | not created. The runs use the `dev` credential mode (J105) with the user's `gh` token. Whether the App's permissions suffice (J95) is not verified |
+| 4 Postgres backup | not done. The local runs use the bundled Postgres with no dump (J64). Part of unit 16 |
+| 5 TLS route | only TLS on `127.0.0.1` with the development CA. No traefik route |
+| 7 usage probe | verified, but for one question: whether an idle refresh sees usage that was spent elsewhere. The probe's folder must be outside a git repository |
+| 9 token expiry | not tested. The `dev` token does not expire, and the 1 h limit is for the App |
+| 10 usage-limit hit | not done (G33, J90). Needs the user's yes |
+
+The [run record](docs/skeleton-run-2026-12-20.md#open-items) has a few smaller items. That commits carry the user's git
+identity belongs to unit 16.
+
+## Pending work
+
+1. **Build the MWE** by the plan below: units 9 and 10 as in [what is left](#what-is-left-of-units-9-and-10), then unit 11.
+2. **Take the leftovers of the skeleton setup**, above.
+3. **Operate the MWE** as its user until the handover
+   ([Driver](docs/06-building-blocks.md#driver-bootstrap-operator)).
+
+### The MWE build plan
+
+Each unit is one or a few small pull requests, and each leaves `master` working. A unit starts when the units that it
+needs have merged. The units that are done are in the table [above](#done).
+
+| # | unit | builds | needs |
+|---|---|---|---|
+| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigators and the redesign; the first wait of issue 32 | in work |
+| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: raise, draft, gate, judge, carry, the driver's commands and the two views; in flow 4 the filter on decisions in force and the `judge` gate | in work |
+| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. It also lifts "a default never replaces another option", and adds a counter for `ruling_no` to the state | 10 |
+| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22. An exit check that asks a question on every run needs a cap | 7, 10 |
+| 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
+| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
+| 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
+| 16 | `recovery` | flow 8: the wait for Postgres, the clock gap, the crash-loop guard, service units, surgery, backup and restore. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | 2, 6 |
+| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
+| 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
+| 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
+| 23 | `gate-leftovers` | issue 33 | 1 |
+
+Units 16, 18, 19 and 23 need nothing that is still open, so they can fill a free slot. The first work after the MWE is a
+separate OS user for the workers (the user's answer to question 1 of
+[flow 6](docs/flows/flow-06-landing.md#open-questions)).
+
+**Milestones for the user's reports:** a task that the factory reviews and lands by itself (unit 8, done), a red pull
+request that it repairs by itself (9, on `master` and not seen live), a question that it answers or brings to the
+driver (10), a goal that it plans, builds and closes (12).
+
+#### Unit 8, in order
+
+The test groups of [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe) go by the numbers of
+this list. The rows are in build order: 10 came before 9, so that the core never armed on a forged status. All have
+merged.
+
+| number | what it built | merged as |
+|---|---|---|
+| 1 | the judged commit comes from GitHub, no empty diff, a time limit | #45 |
+| 2, 3 | the rejects that count, and the cancel | #73 |
+| 4 | the cleanup of a judged directory | #63 |
+| 6 | `judgment.recorded`, with limits on findings and texts | #53 |
+| 5 | reviews in `core status`, and `core judgment show` | #76 |
+| 7 | the GitHub calls: read and post a status, close a pull request | #61 |
+| 8 | the posted status | #67 |
+| 10 | green and red from the core's own verdict, and `review-mismatch` | #81 |
+| 9 | the rule that creates the job | #84 |
+| 11 | the last verdict and the task as files for the next review | #95 |
+| 12 | closing the pull request of a row that ended | #126 |
+| 13 | the proof: the live run and the fault suite | #98 has the record, #132 the suite |
 
 ## Working agreement (2026-12-13, after user feedback)
 
@@ -63,41 +450,6 @@ decided you were sure about"). Rules adopted as a result:
   interface.
 - **2026-12-13** — Design-first: no implementation until §1 and §2 are drawn and
   reviewed.
-- **2026-12-13** — Flow 1 review answers (Q1–Q5). Full detail with the user's
-  words in "Pending work" below; summary: `parked` arises when finishing needs a
-  held decision, and the design should create a **follow-up task carrying the
-  context** instead; **PR linkage must be a structured column, never string-scanned
-  prose**; recovery from `blocked` stays **drop-only** (drop-and-recreate as
-  universal recovery is a proposal needing design + historical verification);
-  **no hard stop at the end of the fixer ladder** — escalation is a decision
-  (redesign step), never a hard stop; a brand-new P0 fixer under usage `stop` is
-  **created and queued, launched on window reset** (confirmed). (Drop-only was
-  superseded 2026-12-19 by round 2's relaunch-cap classification and round 4's
-  typed exits; `parked` removed in round 4.)
-- **2026-12-13** — **Split the design docs now** (user chose "Split now"), before
-  flow 2 is drawn. Agreed structure (Arc42-inspired, lean; formal Arc42 pass at
-  formalisation):
-
-  ```
-  docs/
-    01-introduction.md      principles (§0), user contract, goals
-    02-constraints.md       runtime-agnostic, resilience, no hand-edits, knob discipline
-    03-context.md           system boundary, external systems, what dissolves (§5)
-    04-strategy.md          deterministic core + typed jobs; the key forks; build order
-    05-glossary.md          §1 vocabulary, one definition per term
-    06-building-blocks.md   scheduler, job runner, lander, state store, UI, generators
-    flows/                  one file per flow: flow-01-task-lifecycle.md ... flow-11-...
-    decisions/              ADRs: D-f1, D-f2, D-rt, D-seat (+ resolved D-tier)
-    07-open-questions.md    the judgment register + open forks
-  ```
-
-  `DESIGN.md` becomes the index. README's "how to continue" must be updated to
-  match.
-- **2026-12-13** — **Judgment audit folded into the split** (user chose "Fold
-  into the split"): label every substantive decision in §1 and flow 1 as
-  verified / confirmed / judgment; the register lives in `docs/07-open-questions.md`;
-  the judgment list goes to the user for review; nothing stays silently decided;
-  flow 1 is not marked final until the user has reviewed it.
 - **2026-12-19** — **Validation of the research artifacts** (see
   `PuddleDarkFactory/07-validation-2026-12-19.md`): the experiment did not end
   12-12 (weekly-limit stop, restarted 12-16, v0.3.0 on 12-18); dominant downtime
@@ -800,8 +1152,7 @@ decided you were sure about"). Rules adopted as a result:
     runtime pools are unaffected. No estimation fallback. This replaces J55
     ("pace on the last sample 30 min, then P0 only"). Excluding P0 too is this
     record's reading of "hard fail".
-  - **Applied to `docs/` the same day** (see the session log); the daemon-side
-    details are judgment J97.
+  - The daemon-side details are judgment J97.
 
 - **2026-12-20 — Build kickoff answers** (user, via cards, before a hands-off
   build run):
@@ -818,6 +1169,7 @@ decided you were sure about"). Rules adopted as a result:
     question batches for those flows. The driver still does not draw them.
   - **Git: "Feature branch, small commits".** One branch off `master`, small
     commits that each pass the tests; the user merges after review.
+    *Superseded 2026-12-22: work lands through the gates, and the user reviews no diffs.*
 - **2026-12-20 — Flow review, first cards** (user, via cards, kickoff session):
   - **Verdict: "I have some questions or tweaks we should go over in this
     session interactively".** The code gate stays closed until they are
@@ -930,98 +1282,14 @@ decided you were sure about"). Rules adopted as a result:
   it). Verified: the work host runs 2.1.353 (user updated it).
   Docker is not reachable in the WSL distro (Docker Desktop integration off),
   so local Postgres comes from downloaded binaries (judgment, below).
-- **2026-12-20 — Hand-back of the build run** (driver session). Build step 1,
-  the walking skeleton, is built, ran live and met its measures except the two
-  this run excluded (record: `docs/skeleton-run-2026-12-20.md`). Branch
-  `skeleton` (pushed; draft PR to `master`) holds the Rust workspace
-  (`fc-domain`, `fc-store`, `fc-proto`, `fc-github`, `fc-core`, `fc-daemon`,
-  `fc-cli`, `fc-testkit`; contract `ARCHITECTURE.md`), 244 tests passing,
-  clippy clean, 1108 doc links 0 broken. Live: PR #2 and #3 landed through
-  the merge queue (ruleset `factory`, applied by `core repo add`), one across
-  a `kill -9` of the core; replay verified on 542 live events. Independent
-  review of the foundation: 6 findings, all fixed with regression tests.
-  MWE prep done: admission on measured peaks (J107, J108), alert clearing
-  (J109), no ancestor `CLAUDE.md` (J110), start deadline (J111),
-  `factory-mcp` `brief_update` (J112, J113); J106 keeps a spooled result
-  across a re-register. Decision trail: `.audit/skeleton.tsv`.
-  **Not verified yet:** the GitHub App token path (dev mode only); the
-  deliberate usage-limit hit (J90); J110 and J112 in a real `claude -p` run;
-  setup items 4 (backups), 5 (traefik TLS route), 9 (token expiry).
-  **Next for the user:** review and merge `skeleton` (through the merge queue:
-  `master` now has the `factory` ruleset); create the GitHub App (setup item
-  3); answer the flow 2/4/8/11 batches in
-  `docs/flows/questions-flows-02-04-08-11.md` (the MWE needs those flows);
-  pick a time for the limit hit.
-
 - **2026-12-20 — Quality gates in place of a code review** (user, 2026-12-20:
   "I dont review the code. Take inspiration from the quality gates of puddle
-  to find out how quality was kept under control there"). Nobody reviews
-  factory-core's code, so the gates carry all of it:
-  `docs/08-quality-gates.md`, from `docs/research-puddle-quality-gates.md`.
-  `scripts/check.sh` is the one entry point for hooks, agents and CI. Each
-  gate runs in its own process and passes only by reaching its end, and a
-  self-test proves that a failing gate fails the run. The gates are fmt,
-  clippy (pedantic plus a restriction set, `#[expect(reason)]` only),
-  cargo-deny, gitleaks, rustdoc, nextest with `retries = 0`, coverage
-  (floors, a baseline that may only rise, every added line covered) and
-  cargo-mutants on the changed lines, plus a reasons scanner and the
-  doc-link check. CI has one required job, `gates`, on `pull_request` and
-  `merge_group`, with the mutants spread over up to 40 shards. A nightly
-  workflow opens an issue for each red job. The ruleset that `apply_settings`
-  writes requires the configured checks (default `gates` and `review`) and
-  blocks on CodeQL alerts of high severity or above. For pull request 4
-  (the whole codebase), the test count grew from 244 to 602. Six flaky
-  tests and two product races were root-caused and fixed. Coverage rose
-  from 82.4 % lines and 78.8 % regions (50.9 % before continuous mode let
-  killed subprocesses count) to 98.3 % and 95.6 %. 19 coverage exclusions
-  and 9 mutant regexes remain, each with its reason (caps 40 and 40). On
-  CI, 1,851 mutants in 62 shards: 1,534 caught, 287 unviable, none missed,
-  in 22 minutes.
-  Judgments J114–J122. **Proposals for the user:** J116 (a `review` job kind
-  in the core) and J117 (pin who may post `gates` and `review`). Decision
-  trail: `.audit/quality-gates.tsv`.
-
-- **2026-12-21 — The review of pull request 4 and its fixes.** Three
-  independent agent reviews returned `block`. Fixed on `skeleton`, each with a
-  test that failed first: a pushed head could merge unattested, because the
-  adapter took GitHub's auto-merge as pinned to the observed head (J125: the
-  landing record keeps the armed head, and the core disarms); 10,000
-  `follow_ups` in one result crashed the core on every restart (J123: at most
-  20; J124: a pass that does not settle is recorded as `input.refused`, never
-  a panic); the daemon signalled a stale process group id after a restart (it
-  now signals a group only while a member carries the attempt's marker).
-  Also fixed: a death waiting for the feed check ended uncounted on a
-  re-register; a daemon message the core could not read stalled its host
-  (J126); an `Assign` with an empty base (J127: the daemon resolves it); the
-  TLS key's mode; a result resume that ran out of turns; two ways a failed
-  spool write lost data; and three holes in the gates (J128). Notes not fixed
-  are issues 6 to 13, labelled `review-pr-4`. `STATE_VERSION` is 9, so a
-  stored projection is rebuilt from the events on the next boot.
-
-- **2026-12-21 — The re-review of pull request 4 and its fixes.** Two
-  independent agent re-reviews of the fix round returned notes. All thirteen
-  were fixed on `skeleton`, each with a test or self-test case that failed
-  first. In the core: a rule that faults on the clock no longer makes the
-  store refuse every later input under its key (J131: the input is not
-  recorded and the core stops, so the daemon replays it after the fix); a
-  refused `brief_update` is answered `ok: false`; the core attests the death
-  of its own `usage-limit` kill and stops the pool for 1 h when no reset time
-  is known (J132); `core repo add` and the daemon hold a branch name to one
-  rule, git's own (J133), so `release+1` is no longer a `Reject` on every
-  `Assign`; a head the core's pending disarm took out of the queue is not
-  `queue-failed`; an existing TLS key that others can read is set to 0600
-  at start; one daemon test that lowers its file size limit has its own
-  binary. In the gates: a racy coverage exclusion excuses the one line it
-  names (J129); a gate that returns 0 early fails; a failing `git diff` no
-  longer empties the mutants scope; `scripts/ci-workflow.py` holds the
-  workflow, `check.sh` and the gates table of docs/08 together (J130); the
-  coverage gate reads only a test run of its own tree. `STATE_VERSION` is
-  10, because the fold of a PR observation changed, so a stored projection is
-  rebuilt from the events on the next boot.
+  to find out how quality was kept under control there"). The gates are in
+  `docs/08-quality-gates.md`.
 
 - **2026-12-22 — Answers to the flow 2, 4, 8 and 11 questions** (confirmed,
   user; `docs/flows/questions-flows-02-04-08-11.md`). Applied the same day to
-  drafts of the four flows and to the shared docs (session log, 2026-12-22).
+  drafts of the four flows and to the shared docs.
   - Flow 2: Q1 B, Q2 A, Q3 A, Q7 A, Q8 B. Q4: "B, if a feature needs to be
     redesigned multiple times it will go over the complexity threshold of the
     defaulting anyways". Q5: "I dont get how they would default anyways? These
@@ -1033,8 +1301,8 @@ decided you were sure about"). Rules adopted as a result:
     service set up... I'll be looking into it though so keep A". Q4: "A, with C
     planned for the update path (not immediately for the normal keepalive)".
   - Core runner: "I think it might be best to just have it run on this machine
-    for now, with the deploy handled later. Alternatively the
-    `ssh root@claude-sandbox` host is also available for proper separation".
+    for now, with the deploy handled later. Alternatively
+    [a second host of the user] is also available for proper separation".
   - Flow 11: Q1: "B (the daily review will test the periodic add too)". Q2:
     "A/B... Idk about max_open honestly, what does it do exactly?" Q3: "Errr a
     nice UI with dropdowns etc in the full version... for now, interval and
@@ -1135,232 +1403,17 @@ decided you were sure about"). Rules adopted as a result:
   GitHub App: "Tell me when you need the GitHub App, and give me the exact steps. Until then
   use the dev credential mode." On the usage-limit hit (J90): "Ask me before running it."
 
-## Open
+- **2026-12-23 — A live run, and workers as the user's own OS user** (confirmed, user): "Ok for the trail once
+  things are in place, the things you ask for were explicitly allowed for this driver session". Read as a yes to
+  both questions of the driver: one live run in a public scratch repo, and, for the MWE, workers that run as the
+  OS user of the core, on the user's own repositories only. The limits are in
+  [flow 6, questions 1 and 2](docs/flows/flow-06-landing.md#open-questions).
 
-**The current list is `docs/07-open-questions.md`** (judgment register J1–J133 and
-the flows' own judgments;
-known gaps G1–G37, all resolved 2026-12-19; the forks, all decided). Only what
-is truly open is listed here; everything resolved is in the "Decided" section
-above and in that file's history.
-
-- **Code gate passed (2026-12-20).** The user reviewed flows 1, 5 and 6 with
-  J79–J99 and the flows' own judgments (F5-J1–J29, F6-J1–J13) and opened the
-  gate. The review decisions are applied to `docs/`: J89 revised (the idle
-  clock pauses during tool calls), the `claude -p` adapter corrected and
-  F5-J18 revised, J97 revised (job streams as a second usage source), and
-  new judgments J100–J105. The skeleton was built against
-  `ARCHITECTURE.md`.
-- **Flows 2, 4, 8 and 11 are signed off** (2026-12-22). The signoff names the end of the
-  filler band (F4-J20). Two other readings of the user's answers are in the approved flows
-  and stay judgments, because the user did not name them: F2-J18 (every `fundamental`
-  decision is the user's) and F4-J21 (no STOP by the driver).
-- **The MWE extensions of flows 1, 5 and 6** (2026-12-22) follow from the four approved flows.
-  The signoff did not name them. Their headers list the places, and they are built as
-  reversible judgments.
-- **The twelve notes of issue 19** on those flows are settled in the docs, after the signoff,
-  as reversible judgments (`docs/07-open-questions.md`, "The twelve notes of issue 19" and
-  "The review of pull request 23" and "The second review of pull request 23"). Five of
-  them change something that the user confirmed, and wait for the user's yes: a hold
-  follows its dropped trigger where it can (F2-J9 on J20); a `done` trigger releases its
-  hold with a new draft only when it did its work (F2-J9 on §1.7); "Most blocking" puts
-  the decisions that hold the current milestone before the count of waiting rows (F2-J14 on
-  F2-Q6); a goal whose exit check passes does not close while it waits for a decision
-  (F11-J32 on round 7); and a dep on a `done` row of a replaced ruling is not met (F4-J19
-  on §1.9). A random-walk model of flows 2 and 11 checked the rules about rulings, holds, goal
-  rows, the exit check and the release run.
-- **Four questions on scheduling wait for the user** (2026-12-22): the size of the first usage
-  burst, who may drop a task, whether a STOP can end on a condition, and who may use the usage
-  reserve. They are the
-  [open questions of flow 4](docs/flows/flow-04-scheduling.md#open-questions), and none blocks
-  the build.
-- **The live run is done** (2026-12-23, allowed by the user that day). The core reviewed and landed
-  three tasks in the public scratch repo `PuddleHQ/factory-trial`. Two needed a hand, for the gaps
-  of issue 96, and the third the `unstick` that a `block` asks for. The record is
-  `docs/trial-run-2026-12-23.md`. Its issues 96, 97, 99 and 100 are fixed on `master` (the email
-  address of the login stays in the context of a run, flow 5 says why), and no live run has tried the
-  fixes yet. The instance is stopped, and its data is in `.local/live` of the worktree
-  `live-trial`. The same answer of the user covers workers that
-  run as the OS user of the core, on the user's own repositories only.
-- **Three questions on the review job wait for the user** (2026-12-23): which model reviews,
-  whether anybody may overrule a wrong `block`, and how the user tells the core that a repo no longer
-  requires `review`. They are questions 3 to 5 of
-  [flow 6](docs/flows/flow-06-landing.md#open-questions), and their defaults hold until then.
-- **One question on handovers waits for the user** (2026-12-24): whether a task stops by itself
-  after many of them. Until then an alert comes at the fifth. It is in
-  [flow 5](docs/flows/flow-05-jobs-and-runtimes.md#12-open-questions).
-- **J52 is closed** (2026-12-22): the ingest is in the MWE, everything runs on
-  this machine for now, and the full fixer ladder stays.
-- **Reversible judgments still unconfirmed** (applied as defaults; for the
-  user's information, not blocking): J42, J68, J69, J71–J76, J78, J79–J94,
-  J95–J99 and J100–J105 (2026-12-20). J80 holds the stuck-task rules that STATUS recorded as
-  proposed under decision B.
-- **Skeleton setup verifications** (the checklist in `docs/04-strategy.md`
-  "Skeleton specification", J92). Results, with the live run of 2026-12-20
-  recorded in `docs/skeleton-run-2026-12-20.md`:
-  - **Item 1, done 2026-12-20.** The org and the public repo:
-    `PuddleHQ/factory-core`, integration branch `master`.
-  - **Item 2, done 2026-12-20** (verified, live run). `core repo add` created
-    the ruleset `factory` (id 30055378) on `master` with the merge queue and
-    the required check `checks`, and turned on auto-merge and the deletion of
-    merged branches. `ci.yml` runs on `pull_request` and on `merge_group`.
-    Pull requests 2 and 3 merged through the queue. The fallback merge of J84
-    did not run.
-  - **Item 3, dev mode only, 2026-12-20.** No GitHub App exists. The live run
-    used the `dev` credential mode (J105) with the user's `gh` token (scopes
-    `repo` and `workflow`). That token sufficed to create the ruleset, set the
-    repo settings, open pull requests and enable auto-merge. Whether the
-    App's permissions suffice (J95) is still unverified.
-  - **Item 4, skipped for the local run, 2026-12-20.** The run's Postgres was
-    the bundled 19.0.0 with its data in `.local/live/pg`, without a snapshot
-    or a dump. The check (J64) waits for the user's server.
-  - **Item 5, local TLS only, 2026-12-20.** The daemon and the CLI reached the
-    core on `127.0.0.1:7443` over TLS with the development CA that the core
-    generates. No traefik route exists, and no gRPC health call ran from
-    another host.
-  - **Item 6, verified 2026-12-20** for the user's account. The daemon
-    reported `claude-cli` 2.1.353 as available, and three `claude -p`
-    attempts ran on the subscription login.
-  - **Item 7, verified 2026-12-20**, except whether an idle refresh sees usage
-    spent elsewhere. The live run adds one condition: the probe's directory
-    must be outside a git repository.
-  - **Item 8, verified 2026-12-20** (the stream-json mid-run input).
-  - **Item 9, not applicable in the dev mode, 2026-12-20.** The dev token has
-    no expiry (`token.minted {expires_at: null}`). The request for a fresh
-    token before a push ran twice. The 1 h expiry and the refresh when under
-    10 min remain are App mode only.
-  - **Item 10, not done.** The deliberate usage-limit hit (G33, J90).
-
-## Pending work (the resume plan, in order)
-
-Done (details in the session log): the docs split and the judgment audit;
-the Q1–Q5 answers; the Q3 historical check (G15); closing every known gap
-(G1–G37); the review of the reversible defaults; applying round 9, the review
-fixes and the walking-skeleton points (2026-12-19); drafting flows 5 and 6
-(2026-12-19); the flow 5/6 cross-check and the skeleton specification
-(2026-12-20); applying the 2026-12-20 "Conflicts" answers and J32 (2026-12-20);
-the usage probe and the final-review fixes (2026-12-20); the user's review of
-flows 1, 5 and 6, which passed the code gate, and applying its decisions
-(2026-12-20).
-
-1. **Build the MWE** by the plan below.
-2. **Skeleton leftovers** (J92): setup items 3 (GitHub App), 4 (backup), 5 (remote TLS), 9
-   (token expiry) and 10 (the usage-limit hit, J90, which needs the user's yes first), and the
-   open items of the [run record](docs/skeleton-run-2026-12-20.md#open-items). Item 4, a job
-   that reads the user's `~/.claude/CLAUDE.md` and the identity on commits belong to unit 16.
-3. **Operate the MWE** as its user until the handover
-   ([Driver](docs/06-building-blocks.md#driver-bootstrap-operator)).
-
-### The MWE build plan
-
-Each unit is one or a few small pull requests, and each leaves `master` working. A unit
-starts when the units it needs have merged. Agents build in worktrees under
-`~/repos/factory-core-wt/`, one branch `mwe/<unit>` each. An agent that did not write the
-change reviews it. The driver posts the verdict and puts the pull request in the merge
-queue. The state of a unit is the state of its pull request, so this table names no states.
-A unit is done when its pull requests have merged and none of its issues is open. Merged on
-2026-12-22 and 23: 1 (#22), 2 (#23), 3 (#26), 4 (#24), 5 (#31), 6 (#54), 21 (#39), 22 (#28,
-#65), 24 (#78), and parts of 7 (#37, #38, #46, #50, #52, #60, #87) and 8 (#44, #45, #53, #61, #63,
-#67, #73, #76, #81, #84, #95). After #84 came fixes in landing and reviewing: #90, #91
-and #94, which the live run waited for, and #93. Fixed since 2026-12-24, from the live run and from
-the reviews of the landing changes: an armed head that GitHub does not queue (#102), a repaired pull request that
-waited for its next read (#106), pull requests that waited in silence (#108), the user's memory
-notes in a run and a usage probe that outlived its daemon (#103), and the trust dialog of the
-probe (#107). Since #110 a landing STOP takes out the heads that the core armed. A head that
-the queue fails between two polls counts as failed (#114). The daemon limits its read of the
-pushed head and cleans up after a host that was lost (#117), and it ends a leftover process that
-hides its environment (#118). A `finish` that names no branch
-no longer closes a row whose branch holds work that is not merged (#123; F5-J83 names the gaps).
-Three weaker reads of GitHub stay open as issue 121. The gates hold on a busy machine (#119): when
-only a late test catches a mutant, that test runs again alone, without and with the mutant. A new
-test should take less than 15 s.
-#68 is outside the units: no message of a daemon is too large to pass (issue 56). When two pull
-requests are to land together, build and test their merge first. On 2026-12-23 the queue threw
-one out, because a new test of the other called a helper with its old arguments.
-
-**Unit 7, in order:** the docs (#37), replay by rules version (#38), the board (#46),
-`changed_files[]` (#50), `Binding` with `queue.held` (#52), `fill.stopped` with its alerts (#60), edges,
-`core task remove-dep` and `core task drop` (#87), the commands `core stop set` and `core stop clear`
-for a hard and a landing STOP (#111), overlap and the area cap (#115), the scopes of a STOP for a host
-tag, an area and a class of tasks (#120, F4-J54 to F4-J58), pacing (#122, F4-J59 to F4-J64), and the
-total order with `core task set-priority` (F4-J65 to F4-J69) and `core queue` (F4-J71 to F4-J75) are
-built. That was the last part of the unit. The alert `idle` asks each open row whether its wait ends by
-itself (F4-J57). Every STOP on a launch holds `core task unstick` too, and so does pacing (F4-J33).
-From `fill.stopped` on, the parts are separate modules.
-
-**Versions.** `STATE_VERSION` and `RULES_VERSION` are taken in the order of landing: a branch
-takes the next free number when it is rebased. After the first raise of `RULES_VERSION`, run
-`tools/dev-live.sh replay-check` again on the log of 2026-12-20. On 2026-12-23 it differed at
-event 77: clearing an alert came after that log, and the log still counts as version 1. After
-the raise the check says NOT CHECKED (exit 2) there, which is expected and is no pass.
-
-The rules for every agent are in `.audit/mwe-standing-orders.md`, and the reviewers' brief is
-`.audit/mwe-review-brief.md`. What the code lacks is listed in
-[ARCHITECTURE.md](ARCHITECTURE.md#what-the-mwe-flows-change). A pull request that builds a row
-of that list removes the row.
-
-| # | unit | builds | needs |
-|---|---|---|---|
-| 1 | `gate-scripts` | issues 15, 16 and 18: the review status on the queue commit, a self-test that cannot touch the real repo, a stricter workflow check | — |
-| 2 | `flow-notes` | issue 19: the twelve notes, and the findings of their review, in the docs | — |
-| 3 | `daemon-runs` | issues 5 and 11: every run can be killed, and cleanup works after a commit | — |
-| 4 | `github-adapter` | issues 7, 12, 14 and 17 | — |
-| 5 | `taskless-jobs` | jobs without a task, with a subject, a priority and a result per kind (flow 5 §1.1, flow 4 §1) | — |
-| 6 | `failed-effects` | issues 6 and 8: an effect that fails for good is recorded and raises an alert; a superseded kill is owed until answered | 4, 5 |
-| 7 | `scheduling` | flow 4, with `changed_files[]` in the GitHub reader (flow 6 §1): edges, the total order, the gates, pacing, `queue.held`, `fill.stopped`, its alerts and commands, `core task drop`, and the STOP and pacing gates on `core task unstick` (F4-J33). Before any rule changes: replay by rules version (F5-J38). What needs facts of a later unit is in that unit's row | 2, 4, 5 |
-| 8 | `review-job` | flow 6 §3: the `review` job, the judgment record (flow 2 §1.4), its status, green on the core's own verdict, closing the PR of an ended row; issues 13 and 36. In the order [below](#unit-8-in-order) | 2, 4, 5, 21; of 7 the rules version (F5-J38), `gh.pr_observed` v3, the held `unstick` (F4-J33) and `core task drop` (F4-J24) |
-| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigator, the redesign decision it raises; the fixer exemptions of flow 4 §4 and failing signals in its order; the first wait of issue 32 | 7, 8, 10 |
-| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: `questions[]` and `follow_ups[].needs` in results, what a follow-up inherits, raise, draft, gate, judge, carry, the driver's commands, the two views; in flow 4 the filter on decisions in force and the `judge` gate | 2, 5, 7, 8 |
-| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2 | 10 |
-| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22 | 7, 10 |
-| 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
-| 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
-| 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
-| 16 | `recovery` | flow 8: the wait for Postgres, the clock gap, the crash-loop guard, service units, surgery, backup and restore. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | 2, 6 |
-| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
-| 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
-| 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
-| 21 | `landing-gaps` | issues 29 and 30, before unit 8: what the core believes about auto-merge, and GitHub answers of the wrong shape | 4 |
-| 22 | `run-end` | issues 25 and 35: a run ends when its runtime exits, also when another process holds its stdout | 3 |
-| 23 | `gate-leftovers` | issue 33 | 1 |
-| 24 | `kill-deadline` | issue 64: a kill that an online host never answers ends at KILL_DEADLINE, with the reservation kept and the alert `kill-unanswered` until the daemon says that the run is over (flow 5 §7.7). Open for the user: whether the core gives the room up without that word | 3, 6 |
-| 20 | `directives` | flow 5 §8.2: the checkpoint directive at TURN_BUDGET, so that a long run hands over instead of dying. Built (F5-J100 to J105), but for the resume-readiness check, which needs `mechanical` jobs. No live run has tried it | 3 |
-
-#### Unit 8, in order
-
-Each row is one pull request. The rules are in the flows, and the tests of each are the group
-with its number in
-[flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe). The rows are
-in build order, and the numbers are only names. **Row 10 comes before row 9.** From row 9 on the
-core reviews by itself, and a task goes from `core task add` to its merge with no human
-review. In the other order, the core would arm on GitHub's `review` status between the two,
-and a forged status would then land a PR that nobody read. In this order it arms nothing
-between the two on a repo that requires `review`, except after a verdict that a test asked
-for. The two do not land as one pull request, because each is large and can be tested without
-the other.
-
-| PR | builds | rules | needs |
-|---|---|---|---|
-| 1 | the judged commit from GitHub, no empty diff, the time limit (issue 36), and `protocol_minor` 1. Merged as #45 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), F5-J39 to J41 | — |
-| 2 | the rejects that count. Merged as #73 | [flow 5 §7.1](docs/flows/flow-05-jobs-and-runtimes.md#71-causes), F5-J42 | the rules version |
-| 3 | the cancel. Merged as #73 | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J30 | 2 |
-| 4 | the cleanup of a judged directory, with `cleanup.requested` and `cleanup.done` v2. Merged as #63 | [flow 6 §8](docs/flows/flow-06-landing.md#8-cleanup), F6-J31 | 1 |
-| 5 | jobs without a task in `core status`, the review of each PR, and `core judgment show`. Merged as #76 | [flow 5 §11](docs/flows/flow-05-jobs-and-runtimes.md#11-ui-view), [flow 6 §14](docs/flows/flow-06-landing.md#14-ui-view), [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record) | 6 for the verdicts |
-| 6 | `judgment.recorded`, the cap on findings and the limit of each text. Merged as #53 | [flow 2 §1.4](docs/flows/flow-02-decisions.md#14-judgment-record), [flow 5 §5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F2-J22 to J26, F5-J43, F5-J49, F5-J50 | the rules version |
-| 7 | the GitHub calls: read and post a status, close a PR. Merged as #61 | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§7](docs/flows/flow-06-landing.md#7-done-semantics) | `gh.pr_observed` v3 |
-| 8 | the posted status. Merged as #67 | [flow 6 §3.3](docs/flows/flow-06-landing.md#33-the-posted-status-mwe), [§6.1](docs/flows/flow-06-landing.md#61-effects-that-keep-failing-s), F6-J28, F6-J29, F6-J42 to J45 | 6, 7 |
-| 10 | green, red and P8 from the core's own verdict, and `review-mismatch` (issue 13). Merged as #81 | [flow 6 §1](docs/flows/flow-06-landing.md#1-objects), [§3.2](docs/flows/flow-06-landing.md#32-who-can-post-the-review-status-mwe), F6-J16, F6-J27, F6-J32, F6-J60 to J63 | 6, 8 |
-| 9 | the rule that creates the job, the end of `job.requested`, and `protocol_minor` 1 for a judged head. The subject comes from the observation, 40 lower-case hex digits. Merged as #84 | [flow 6 §3.1](docs/flows/flow-06-landing.md#31-the-review-job-mwe), F6-J24 to J26, F6-J34, F6-J35, F6-J54 to J58, F5-J44 | 1 to 4, 8, 10; the held `unstick` of unit 7 (F4-J33), for test 9.14 |
-| 11 | the last verdict and the task as files, the checks of `previous`, `maxItems` on `previous`, a limit on the task text that the `Assign` carries, and `protocol_minor` 2. Merged as #95 | [flow 5 §3.10](docs/flows/flow-05-jobs-and-runtimes.md#310-worktrees), [§5.6](docs/flows/flow-05-jobs-and-runtimes.md#56-review-payload-mwe), F5-J44 to J46, F5-J65 to J67 | 9 |
-| 12 | closing the PR of a row that ended, which `core task drop` needs for a PR that no review can judge. Built, but for the `fix_of` rule of unit 9 | [flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics), F6-J14, F6-J140 to J146 | 7, 9; `core task drop` of unit 7, for test 12.7 |
-| 13 | the proof: the fault suite and one live run. Both built. The fault suite found that two runs of one review could overlap, and that is fixed | [flow 6 §3.5](docs/flows/flow-06-landing.md#35-tests-that-the-code-must-have-mwe), group 13, F6-J150, F6-J151 | 9, 11 for the fault suite. The live run is done ([record](docs/trial-run-2026-12-23.md)); issues 96, 97, 99 and 100 came out of it, and are fixed |
-
-A pull request that adds an event, changes the stored state or changes a rule raises the
-version that belongs to it, and takes the next free number when it is rebased. The findings of a
-`block` reach the fixer with unit 9, and `core judgment flag` is built.
-
-**Milestones for the user's reports:** a task that the factory reviews and lands by itself
-(8), a question that it answers or brings to the driver (10), a red pull request that it
-repairs by itself (9), a goal that it plans, builds and closes (12).
+- **2026-12-25 — A hard STOP holds every launch, repairs and their reviews included** (confirmed, user): "the hard
+  stop not holding them is a bit troublesome, a hard stop is hard for a reason (like winding down for a reboot)".
+  For the hard STOP this replaces the exemption of P0 fixers (2026-12-13, and F4-Q1 A of 2026-12-22). Live runs go on
+  until they end, and merging goes on. Built in #147 ([flow 4 §4](docs/flows/flow-04-scheduling.md#4-the-gates),
+  F4-J86). The other scopes keep their exemptions.
 
 ### Q1–Q5 answers in full (user, via UI cards, 2026-12-13)
 
@@ -1416,533 +1469,7 @@ repairs by itself (9), a goal that it plans, builds and closes (12).
   created and queued, launched on window reset; ticks meanwhile only reconcile,
   merge and close.
 
-## Session log
+## History
 
-- **2026-12-13 — design kickoff.** The puddle-workspace dark-factory experiment
-  (ended 2026-12-12/13) was distilled into the PuddleDarkFactory artifacts. The
-  user's next-evolution plan was captured and the principles, flow list and
-  formalization inventory aligned in chat. This session is ephemeral; all state
-  relevant to continuing is in this folder.
-- **2026-12-13 — §1 drafted.** `DESIGN.md` §1 expanded from the summary table
-  into one full definition per term (§1.1–§1.16): enumerated values, legal
-  transitions, detection rules with named knobs (LIVE_STAMP_H, BRIEF_COMMIT_MIN,
-  STALE_BRIEF_H, RELAUNCH_MAX, TURN_BUDGET/CEILING, RADIUS_BUDGET, usage 90/70,
-  load bands, disk floors, …) and a write owner for each. Grounded in
-  lessons-learned §14, core-loop.md, traps.md, work/README.md and the frozen
-  board/decisions-log. Five open questions recorded at the end of §1 and above.
-  §1 is a draft awaiting user review, not final.
-- **2026-12-13 — §1 review applied.** The user answered the five open questions,
-  with a significant redesign in the answer to the knob set: standing orders
-  dissolved into single-purpose knobs + default modes (hands-off, fill-to-cap),
-  generators and milestones introduced, P0 tier added, four model tiers, tokens-only
-  turn-budget fallback, defaults confirmed with a UI-visibility requirement.
-  `DESIGN.md` updated accordingly: §0 principles 1/2/6/7, §1.2 ordering and fill
-  mandate, §1.3 knob reference, §1.5 P0 + total order, §1.6 rewritten (`knobs`),
-  §1.10 four tiers, §1.11 fallback, new §1.17/§1.18, §1 open questions rewritten,
-  §2 flows table (3, 4, 10 updated; flow 11 added), §6 D-tier added. §1.17/§1.18
-  are new drafts; §1 still awaiting final review.
-- **2026-12-13 — §1 review round 2 applied; §1 final.** The user closed the last
-  three open questions: generators become config (shape deferred to flow 11);
-  milestones become a linear sequence with an immediate tier (un-milestoned tasks
-  sort first after P0), cosmetic grouping, auto-proceed conditions and an import
-  migration rule (order reconciled in §1.2/§1.5/§1.18); tier → model mapping is
-  user-managed runtime config, Fable recorded as an Anthropic tier above Opus
-  (§1.10; D-tier resolved in §6). §1 marked final; no open questions remain.
-  Next: draw the §2 flows, starting with flow 1.
-- **2026-12-13 — Flow 1 (task lifecycle) drafted.** `DESIGN.md` §2 now carries
-  `### Flow 1 — Task lifecycle (draft)` after the flows table and the flow-5 note;
-  the flow-1 row of the table is marked drafted. It covers, end to end: creation
-  (row sources and their priorities, what a row must carry per §1.3/§1.4/§1.5/
-  §1.9/§1.12/§1.18, creation refusals); the §1.1 state machine with the trigger/
-  guard/checks per transition and the proposer split (job typed results propose,
-  core initiates everything else); detection rules with predicates and knobs
-  (`dead` five-evidence liveness test, `stale-running`, `waiting-on-pr`,
-  `checkpointed` planned death, `red` PR/develop/late, `conflict`); the fixer
-  round ladder (fresh fixer per round, distinct-heading counting, 3 rounds →
-  investigator and not the user, re-arm/re-land limits, done gates, capacity
-  exemptions); relaunch-not-resume (fresh from the brief, RELAUNCH_MAX 2 then
-  blocked, planned deaths not counted, resume has no code path); archive (event
-  log kept, build output cleaned the same tick); the UI view per state; and 20
-  refusal rules generalizing the fill-to-cap binding-constraint pattern. Grounded
-  in lessons-learned §5/§10.2/§14, core-loop.md, traps.md, work/README.md and the
-  frozen board-archive/decisions-log (T-757/T-860, T-499/T-506/T-507, T-2870,
-  T-2072, T-3029, T-1021). Five open questions recorded at the end of the flow
-  and above (Q1–Q5). Flow 1 is a draft awaiting user review — not final.
-- **2026-12-13 — Flow 1 review answered; session wound down.** The user answered
-  Q1–Q5 (full detail above) and gave two structural directives: (1) a confidence
-  critique — steering nearly every question undermines trust in silently-decided
-  items, so the three-label working agreement was adopted; (2) one big doc is not
-  the way — split into per-topic docs now, Arc42 as inspiration at formalisation.
-  The user chose "Split now" and "Fold the audit into the split". The `parked`
-  history was verified (user's memory confirmed). No document changes were made
-  after `f35fde6` — the split, the audit and the Q1–Q5 application are all still
-  pending; the resume plan is "Pending work" above. Last commit: `f35fde6`.
-- **2026-12-19 — `DESIGN.md` corrected after validation (no split yet).** Applied
-  the 2026-12-19 validation findings and user answers, and the 2026-12-13 Q1–Q5
-  answers, in place. Verified against puddle-workspace at `816608f5f` (read-only;
-  `git show`, the checkout itself had moved on to `27b7887b1`, with no change to
-  `fill-to-cap.py`/`health.sh`): radius budget off since 12-01 (`44b8ac66f`),
-  `FILL_AREA_CAP` 2 (`dd33402d6`, T-3628), `FILL_HOST_LOAD=ignore` (`1b4bb55ed`),
-  `FILL_BATCH` 1000, scratch 300/450 GB (`52d3a8dac`), weekly pacing on
-  (`fe3ea9421`), autonomy boundary (`work/memory/feedback_orchestrator_merges_every_pr.md`).
-  Changed: Origin line and every "frozen" (the workspace is live); §0 principle 4
-  (core on a separate always-on VM, with evidence); user contract (autonomy
-  boundary, hands-off permanent); §1 header (reopened 2026-12-19, list of changed
-  subsections); §1.1 (structured `prs`, stale brief = alert, relaunch-cap
-  investigator classification, `parked` judgment); §1.2/§1.5/§1.17/§1.18
-  (generator/harvest rows must target a milestone; immediate tier only from
-  user/alert/decision sources; fixes the §1.17 "never preempt" contradiction);
-  §1.3 rewritten (host tags, measured p90 reservation, live limits table, `user`
-  class judgment); §1.4 rewritten (file overlap + area cap; radius budget as
-  rejected history); §1.6 (`weekly_ignore` dropped, `release_go` boundary,
-  hands-off permanent); §1.14 (pace + reserve, reset from the limit error, feed
-  never trusted over an error, D-rt tension); §1.15; §2 flows table (flows 1, 4,
-  8); flow 1 throughout (creation, state machine, detection, ladder Q4/Q5,
-  relaunch cap, UI, refusals 7/20 revised and 21–24 added, questions section
-  rewritten as answered/open); §6 D-rt + new "Known gaps" list; §7 stage A
-  shadow mode. Left open: everything under "Open" above. Not verified in the
-  trail: the 12-13 PC power-off (taken from the user's answer). `README.md`
-  still says the workspace is "frozen" (not touched — out of scope). No commit.
-- **2026-12-19 — design docs split (pending item 1 done).** `DESIGN.md` split into
-  the `docs/` tree as a pure restructure (built by a script from `DESIGN.md` at
-  `513f199`): `01-introduction.md` (status/origin, goals, principles, user
-  contract), `02-constraints.md` and `06-building-blocks.md` (new, derived only
-  from existing content), `03-context.md` (system boundary, external systems, §5
-  + the §1.16 dissolved-artifacts table — one place only; the glossary links to
-  it), `04-strategy.md` (core + typed jobs, the §6 forks table, §7 build order),
-  `05-glossary.md` (§1.1–§1.18, one H2 per term with stable anchors such as
-  `#114-usage_state`), `flows/README.md` + `flows/flow-01-task-lifecycle.md`,
-  `decisions/` (D-f1, D-f2, D-rt with the flow-5 note, D-seat, D-tier-resolved),
-  `07-open-questions.md` (judgment register seeded J1–J15 `unclassified`, open
-  forks, known gaps G1–G15, resolved history: §1 open questions, flow 1 Q1–Q5,
-  round 3). Round-3 answers folded into the glossary, each `confirmed
-  2026-12-19`: reserve → §1.14 + §1.6 `usage`; outward-action allow-list → §1.6
-  (after `release_go`) + user contract; STOP forms hard + scoped → §1.6 `stop`;
-  briefs in core store → §1.15; upstream tracking → `06-building-blocks.md`
-  (not designed) + G13. Removed from known gaps: G4, G8 and the time-boxed half
-  of G5. Every cross-reference is a relative link; a link checker found all
-  resolve. A lost-line check against `git show HEAD:DESIGN.md` found every
-  non-blank line in `docs/` except 39 reworded headings, 16 rewritten
-  pointers/links and the two §1.6 knob rows extended with round-3 answers.
-  `DESIGN.md` is now a ~40-line index; README "How to continue" and "Layout"
-  updated. Noted, not changed: §1.8 still lists "new public repos" as
-  irreversible, while round 3 lets the factory create new repos alone.
-- **2026-12-19 — judgment audit done (pending items 2 and 4).** Applied the
-  round-4 answers (A–E under "Decided") and the evidence classifications for
-  every register item, inline next to each decision with its label and citation
-  (workspace HEAD `27b7887b1`). Glossary: §1.1 (`parked` removed; `blocked` =
-  typed reasons `relaunch-cap` / `not-reproducible` / `duplicate` with exits;
-  stale-blocked alert, STALE_BLOCKED_H 72 h judgment; threshold labels), §1.2
-  (ladder order verified; harvest step replaced by typed-result follow-ups;
-  unassigned rows ineligible), §1.3 (`user` class removed; red develop verified;
-  one back-pressure name OPEN_PR_BACKPRESSURE; load ceiling as a host property),
-  §1.5 (P0 membership verified as precedence), §1.6 (`cap` and
-  `desktop_load_pct` removed as knobs; labels per knob), §1.7 (decision
-  `open → parked` replaced by `open → held`, judgment J17; ANSWER_STALE_MIN
-  labels), §1.8 (scale verified; new repos out, paid resources in, credentials
-  judgment), §1.10 (map verified; user's full never-mechanical rule restored;
-  rotation lapsed), §1.11 (TURN_BUDGET/CEILING verified; engine counting
-  judgment), §1.15 (BRIEF_MAX_LINES → warning), §1.17 (default generators;
-  follow-ups not a generator), §1.18 (migration by deterministic rules +
-  unassigned list). Flow 1: creation table, milestone bullet, state machine,
-  detection (stale-blocked row), §4.2 core counter, §4.6, UI (no `parked`,
-  unassigned list), §8 refusals labelled, 20 removed, 25–26 added. Register
-  J1–J17 with status/resolution/evidence, a "Reversible judgments applied as
-  defaults" subsection, G12 narrowed, G15 closed, round-4 history. Also updated
-  `06-building-blocks.md`, `flows/README.md`, `DESIGN.md`. Link checker: all
-  links resolve. No commit.
-- **2026-12-19 — round-5 review fixes.** A consistency review of the glossary and
-  flow 1, applied inline with labels. Needs are met by `answered` or `defaulted`
-  (§1.2, §1.9, flows README flow 4); one STOP predicate wording (§1.1, §1.2, §1.6,
-  flow 1 state machine, §4.6, refusal 3); `focus` = eligibility filter, focus
-  pause transition and creation refusal 13 removed (J18); `dropped` archives
-  without a brief; `late_red_of` (J25); §1.11 resume wording = flow 1 §5; tier
-  map and turn counting owned by the core, adapter maps tier → model (D-rt,
-  D-tier, J5); build output cleaned only at `done`/`dropped`; immediate tier
-  includes follow-ups of immediate parents; generator filler band (J19);
-  `idle_reason` measured limits enumerated with numbers; usage states made
-  exhaustive (verified, `usage.sh:14`); "waiting", never "blocked", for computed
-  waits; experiment leftovers removed ("UI or chat", "cockpit answers", "hands-off
-  posture", "lifted order's deferral", the "row started in words" exception);
-  creation table in ladder order with "queued rows whose wait ended" and "CI
-  measurements"; held decision → `open` when its trigger row drops (J20),
-  DEFAULT_AFTER_H 24 h (J21); `finished_by` closes for Q1 and task-caused
-  relaunch-cap originals (verified precedent T-1432→T-1794, T-1522→T-1790; G12
-  narrowed to the backoff schedule); user pause reason + resume (J22); backoff in
-  the eligibility predicate; `waiting-on-pr` rows are `running`; `redesign`
-  blocked reason (J23); flows README flow 2 uses §1.7's state names; labels added
-  (UNATTENDED_BRIEF_MIN/UNATTENDED_STAMP_MIN, §1.2 steps 4–7, §1.7 one trigger,
-  §1.14 judge effects, flow 1 §5 cause rule, §6 archive rules, §1.9/§1.12
-  refusals, STALE_BLOCKED_H as threshold config); task-id last key (J24). Next
-  steps made explicit (Pending work 5). Old `parked`-survival and drop-only
-  items marked superseded. Link checker: all links resolve. No commit.
-- **2026-12-19 — round 7: goals.** Added the user's goal concept as a
-  first-class object. Glossary: new §1.19 `goal` (fields id + name, milestone,
-  `spec_ids`, exit check static/agent, computed tasks; states `open` /
-  `closing` / `closed`, J26; transitions with the failed-check and reopen paths
-  left open; who creates goals; upkeep lane; generated spec status); §1.18
-  (a milestone consists of goals, task milestone derived from its goal,
-  progress from goal states J31, import maps phases/roadmap rows to goals J30);
-  §1.2/§1.5/§1.17 (generated rows link a goal or none — revises "must target a
-  milestone"; upkeep generator rows first in the filler band J33; planner
-  decomposes goals J28; follow-ups inherit the goal, J10 extended); §1.10
-  (`ingest` → `complex`, J29); header and summary table. Flow 1: optional
-  `goal` field, derived milestone, goal event row, refusals revised (21) and
-  added (28), J32. `06-building-blocks.md`: planner/ingest, "Goals and exit
-  checks", "Spec status" (J34, `spec-claims.py` as reference only).
-  `03-context.md`: ingest in the boundary, product spec as an external system.
-  `01-introduction.md`: goals in the user contract. `07-open-questions.md`:
-  J26–J34, G20–G25, round-7 history. `flows/README.md`: flow 11 row extended to
-  goals (chosen over a new flow 12 as the smaller change). `DESIGN.md` index.
-  Link checker run. No commit.
-- **2026-12-19 — rounds 7b–8d applied to `docs/`.** The "Decided" entries for
-  rounds 7b, 8, 8b, 8c and 8d were recorded here but not yet in the docs; now
-  applied inline with labels. Glossary: header; summary table; §1.2 order
-  rewritten — P0 → **outranking set** (failing signals, security findings, small
-  work; J35, J37) → milestone band with other upkeep alongside goal work (J36) →
-  priority → **started goals first** (J38) → overlap → age → id, then the filler
-  band, narrowed so outranking rows and the planner's rows are not filler (J19,
-  J40); `goal_wip` eligibility filter; the **immediate tier** loses its place in
-  the order and is put to the user as a judgment, not deleted (J39); §1.5 order,
-  sources, regression fix row priority (J42); §1.6 knobs `goal_wip`,
-  `small_task_min`, `decay_flag_n`; §1.7/§1.8 reversible defaults straight away
-  (J21 withdrawn) and the decay guard (J41); §1.14 two instances on one account
-  (J46); §1.17 exceptions to the filler band, planner goals via the ingest flow,
-  re-plan; §1.18 no-milestone rows and the former immediate tier; §1.19 failed
-  check → planner re-plan (J27 superseded, J43), regression of a closed goal
-  (`regression_of`, J42), ingest flow in the user's words and the never-propose
-  rule (J48; "paused or parked" read as user-paused rows and held decisions),
-  designed-spec evidence (`cf1f06efc`), *judged built* vs *verified built*,
-  spec-id deletion proposal (J44, not applied), started goals. New
-  `02-constraints.md` sections "Replayable core" (pure function of recorded
-  events, confirmed 8d; J47) and "Separate builder and pinned versions";
-  `03-context.md` factory-factory in the boundary, releases and account-wide
-  usage as external systems; `04-strategy.md` who builds it and the release
-  path; `06-building-blocks.md` scheduler order, planner/ingest flow, goals
-  (re-plan, regression), spec status, new block "Factory-factory and the release
-  path" (J45, J46; ~676 of 3,669 rows self-improvement, PuddleDarkFactory survey
-  2026-12-19 — the number is not yet in a PuddleDarkFactory file; "mostly
-  orchestrator failure-mode patches" labelled inference); `01-introduction.md`
-  user contract; flow 1 creation (outranking reasons, regression row, ingest
-  flow, no-milestone bullet, refusal 28 note); `flows/README.md` flows 2, 4, 11;
-  `07-open-questions.md` J19/J21/J26/J27/J29/J34 updated, J35–J48 added,
-  reversible-defaults list, G20/G22/G24 resolved, G23 narrowed, G26/G27/G29
-  added as resolved apart from a value or tool, G28/G30/G31 added, history
-  "Rounds 7b to 8d". The usage-feed question STATUS filed under G5 is recorded
-  as G30 (G5 is class-scoped exemptions). The "Open" section above still lists
-  G20–G24 as open; `docs/07-open-questions.md` is current. Link checker: 685
-  links, 0 broken. No commit.
-- **2026-12-19 — rounds 10 and 11 applied to `docs/`.** `04-strategy.md`:
-  build order rewritten to the confirmed steps (walking skeleton → cut-down MWE
-  → self-hosting factory-factory → shadow mode → puddle cutover), the flows each
-  step needs, the "mix" design split, the Fable complexity judgment and risk
-  ranking (judgment), the proposed MWE cuts (J52, proposal, not applied);
-  stages A–D kept as a superseded history line; forks table D-rt/D-seat.
-  `02-constraints.md`: new "Implementation language" (Rust; decision page
-  server-rendered, J49) and "Auth and terms" (subscription, accepted risk,
-  terms text, undocumented usage-stop exit code and usage API); fault-injection
-  tests (J50); builder/rollout text. D-rt: round-10 research section (cited as
-  Claude Code docs and opencode.ai docs, no URLs in STATUS); J51. D-seat:
-  subscription kept. `06-building-blocks.md`: rollout (auto-deploy with
-  automatic rollback; puddle only through the release gate with approval),
-  lander and web UI step references. `03-context.md`, glossary §1.18 import
-  reference (stage A → step 4), `01-introduction.md`, `flows/README.md`,
-  `DESIGN.md`, `README.md`. `07-open-questions.md`: J49–J53; G32, G33; the
-  proposed G34 merged into G7 (same gap); G17, G18, G28 (narrowed), G29
-  (rollback trigger open), G30 updated; history "Rounds 10 and 11".
-  Contradictions recorded: round 10's auto-deploy supersedes round 8c's
-  user-approved factory-factory upgrade; the 2026-12-13 "implementation only
-  after all flows are drawn" rule conflicts with the confirmed order and split
-  (read per step, J53); the MWE cuts (fixed concurrency, no job adoption)
-  run against J3 (no hard cap) and the confirmed daemon re-attach. Link
-  checker: 725 links, 0 broken. No commit.
-- **2026-12-19 — gap closing applied to `docs/`.** Applied the "Gap closing"
-  entry (batches 1–7), the "Web UI framework: Svelte" entry and the rollback
-  entry, with labels; option texts from `.drafts/gap-options-2026-12-19.md`
-  used only where STATUS confirms them, everything beyond labelled judgment.
-  Glossary: §1.1 backoff by cause, infrastructure and `invalid-result` deaths,
-  STALE_BLOCKED_H per reason; §1.2 `small_task_min`; §1.3 the lease ledger
-  (J56); §1.6 reserve value, knob defaults, user-only knobs, issues on own repos
-  in the allow-list; §1.8 upstream filings in their own tab; §1.10 agent check
-  at `complex`, comparison mode (J59); §1.11 the one bounded result resume
-  (J58); §1.13 how a job reaches a host; §1.14 reserve 10 % below the stop, one
-  pool per runtime, samples from the daemons, stale-feed rule (J55); §1.18
-  import instead of shadow; §1.19 exit checks (predicates + `repo_check`,
-  `rerun`, evidence per spec id, J63), G31 refusal. Flow 1: escalation trigger,
-  backoff, refusal 9 narrowed, refusal 7, fixers not exempt from reservation.
-  `06-building-blocks.md`: daemon protocol (J57), local runtime, error capture,
-  CI policy, state store on the NAS, SvelteKit UI, probation rollback, release
-  workflow (J62), factory-feedback issues (J61), upstream tab with D-110 history
-  (J60), driver handover, bounds (J65) and usage. `04-strategy.md`: step 4 is
-  the one-time import, step 5 the single cutover; MWE cuts updated (J52 partly
-  overridden). `02-constraints.md`: SvelteKit, per-runtime pools, Postgres
-  placement (J64), new "No free code in config". `03-context.md`: external
-  systems updated and the G10 mapping table (J66). D-rt decided for v1; D-f1
-  placement; `01-introduction.md`, `flows/README.md`, `DESIGN.md`,
-  `README.md`. `07-open-questions.md`: every gap G1–G37 marked resolved with
-  its batch; J44 confirmed, J16 and J49 superseded, J52 partly overridden, J54
-  updated, new J55–J66 in the register and the reversible-defaults list;
-  history "Gap closing, 2026-12-19". Shadow mode removed everywhere except as
-  marked history. Link checker: 798 links, 0 broken. No commit.
-- **2026-12-19 — round 9, the defaults review, the review fixes and the
-  walking-skeleton points applied to `docs/`.** Round 9 had been recorded but
-  not applied. Changes:
-  - **Round 9.** The **maintenance lane** replaces the "upkeep lane", which
-    is kept as a historical alias. There is no immediate tier. Non-maintenance
-    work, including the user's own requests, becomes or joins a goal.
-    Security findings outrank by severity.
-    Docs: glossary §1.2, §1.5, §1.17, §1.18, §1.19; flow 1 creation table,
-    fields and refusals 21 and 28; `01-introduction.md` user contract;
-    `flows/README.md`. J32 revised, J37 replaced, J39 resolved.
-  - **Defaults review.** The accepted judgments are marked `confirmed
-    2026-12-19 (defaults review)` in the register and inline. J15: a structured
-    undo plan replaces the rollback command (§1.8). J64: the core waits while
-    Postgres is down. J4: a cadence per generator. J61: no daily cap, and one
-    batch ingest per day.
-  - **Walking-skeleton points.** New section "GitHub credentials" in
-    `02-constraints.md`: a user-owned GitHub App and per-job tokens. In
-    `06-building-blocks.md`: the core opens the PRs, the minimal lander uses
-    the merge queue, and tasks go in through `core task add`. Also applied in
-    D-rt, `04-strategy.md` step 1 and the `03-context.md` rows.
-  - **Review fixes 1–21**, all applied:
-    - Knob writers are the user and the driver.
-    - Driver PRs go through the lander.
-    - Reservations are released on host loss (J69).
-    - Unknown-cause deaths count, and the cause comes from structured signals
-      (J78).
-    - The daemon normalises `structured_output` and `submit_result` into one
-      result message.
-    - `decay_flag_n` is 5.
-    - The introduction states the code gate per build step.
-    - The release gate is defined once (`06-building-blocks.md#release-gate`).
-    - Briefs are updated in the store, and BRIEF_COMMIT_MIN becomes
-      BRIEF_UPDATE_MIN.
-    - "heartbeat poll" becomes "heartbeat", and J49's text now reads
-      superseded.
-    - STATUS "Open" and "Pending work" are rewritten to list only open items.
-    - A core-restart kill counts as an infrastructure death.
-    - One redesign shape (J67).
-    - One row for a late red on a closed goal's PR (J68).
-    - Jobs are keyed by `job_id` (J69).
-    - Pacing is separated from the per-pool stop line.
-    - Backoff applies on every infrastructure requeue.
-    - Driver bounds and its override right (J75).
-    - A proposal to fold `release_go` into the environment approval (J70, not
-      applied).
-    - Unnumbered judgments are registered (J71–J74), and the J3 and J10
-      resolution texts are fixed.
-    - The bounded result resume is named wherever "never resumed" appears.
-  - **Register.** New judgments J67–J78. "Reversible judgments applied as
-    defaults" now lists only J42 and J67–J78 (J70 is a proposal). New history
-    section "Round 9, the defaults review, the review fixes and the skeleton
-    points".
-  - **Contradictions** are listed under "Open": J32, J67 and J77.
-  - **Not touched:** `docs/flows/flow-05-*` and `flow-06-*`, which another
-    session is writing.
-  - **Checks.** Link checker: 927 links, 0 broken before this entry. Grep for
-    "immediate tier", "upkeep lane", "rollback command", "brief commit",
-    "brief on disk" and "heartbeat poll": only history, alias and negation
-    mentions remain. No commit.
-- **2026-12-20 — flow 5/6 cross-check and the skeleton specification
-  applied to `docs/`.** Inputs: the 2026-12-20 entries "Conflicts from the
-  12-19 pass" and "Flow 5/6 cross-check decisions" and the 2026-12-19
-  "Walking-skeleton design points". Changes:
-  - **Mechanical fixes.** Flow 5's "STATUS wins" notes removed. Death causes
-    use J78's names (`usage`, `host-lost`, `runtime-dropped`, `network`,
-    `core-restart`, `invalid-result`, `unknown`); `host-rejected` and
-    `runtime-parse` are gone, and a daemon `Reject` re-places the attempt and
-    alerts (J81). The relaunch cap is the third counted death in the glossary
-    and flows 1 and 5. The core stamps a brief's system fields (§1.15,
-    02-constraints, flow 5 §6; J82). The checkpoint is the typed `outcome:
-    checkpoint` (§1.11, flow 1). `waiting-on-pr` holds for any PR in `prs`
-    (J94). The landing hold is a STOP with scope `landing` (§1.6, flow 6 P5).
-    The unattended red PR is "no live attempt holds the PR" (flow 1, flow 6),
-    and the UNATTENDED_* knobs are kept only as history. The conflict re-land
-    is [v1] in flow 1 and the building blocks; in the MWE a conflict is a
-    fixer round. "Remote check" removed from the lander (building blocks,
-    flows README). Token scopes per decision D (flow 5 §3.9, now "per job",
-    02-constraints, building blocks, §1.13). `attempt.died` replaced by
-    `death.classified`; `task.pr_linked` is the one event that adds to `prs`;
-    `pr.head_attested` records a fixer's new head (J93). `load_ceiling_pct`
-    everywhere. One spool per daemon, sequenced per `boot_id`; one token per
-    job, minted per attempt (J83). No assumed `develop`: the integration
-    branch comes from `core repo add --integration-branch` (J93).
-  - **Decisions applied.** A: fixers are `fix_of` rows in flows 1, 5, 6 and
-    the glossary (J79). B: stuck tasks per J80 (a judgment, since STATUS
-    records the rules as proposed). C, D, E, F as above. Secrets encrypted in
-    Postgres with the key as a systemd credential (building blocks, D-f1,
-    02-constraints). The public repo in a user-owned org; merge-queue
-    eligibility checked at setup, fallback a direct API merge of an
-    up-to-date head (J84). F5-J22: per-job briefs in comparison mode, the
-    winner adopted (J82); the `red`-mode investigator writes the PR branch
-    when it fixes itself (J79).
-  - **Skeleton holes as judgments.** `docs/04-strategy.md` gains "Skeleton
-    specification": the CLI (J86), the tick and minimal flow 4 (J87), the
-    restart order as minimal flow 8 (J88), hung runs (J89, flow 5 §7.5), the
-    limit-hit procedure (J90), TLS on the daemon stream (J91; replaces "h2c on
-    the route" in the building blocks, flow 5 and D-rt), and the setup
-    checklist (J92). D-f1 gains "Event store shape" (J85).
-  - **Register.** J79–J94 added to `docs/07-open-questions.md` with a history
-    section. `DESIGN.md` and `docs/flows/README.md` list flows 5 and 6.
-  - **Checks.** `python3 tools/check-links.py .`: 0 broken. Grep for
-    `core-kill`, `usage-limit`, `runtime-unavailable`, `runtime-parse`,
-    `attempt.died`, `checkpoint:`, "STATUS wins", "remote check" and "h2c on
-    the route": only history and negation mentions remain. No commit.
-- **2026-12-20 — "Conflicts" answers, J32 and follow-ups applied to `docs/`.**
-  J67, J77 labelled confirmed; J70 applied (`release_go` removed from §1.6,
-  the bounds table, the user contract and the release gate; the environment
-  approval is the only go; the condition list kept); J32 resolved (round 9
-  governs); feed lag "~5.5 h" cited in the glossary, strategy, flow 5 and 07;
-  J11 reworded; new judgments J95 (core token contents:write) and J96
-  (landing STOP holds fixer PRs). `python3 tools/check-links.py .`: 0 broken.
-  No commit.
-- **2026-12-20 — usage probe and the final-review fixes applied to `docs/`.**
-  Inputs: the 2026-12-20 entry "Usage feed: probe only, hard fail" and the
-  final review of flows 1, 5 and 6. Changes:
-  - **Usage probe (confirmed).** §1.14: the feed comes only from the probe; a
-    stale feed (no fresh sample within USAGE_FRESH_MIN = 2 × USAGE_PROBE_MIN)
-    stops the subscription pool, P0 included; running jobs continue; alert;
-    local pools unaffected; no estimation. J55 superseded everywhere (register,
-    G30 entry, 03-context). Flow 5 §1.6 gains the probe's daemon
-    responsibilities; §3.1 adds `UsageProbe` and `RegisterReply.usage_probe_pool`;
-    §9 adds `usage.probe_down` / `usage.probe_restarted`; the §7.2 feed check
-    waits for the next probe sample. Building blocks: a "Usage probe" block in
-    the host daemon; heartbeats carry no usage. 04-strategy: a probe paragraph,
-    `core host add --usage-probe`, and setup checklist item 7 (plan Pro/Max/Ultra,
-    tmux, the status-line file and `refreshInterval`, a refresh after the
-    probe's prompt). 02-constraints, D-rt and D-f2 no longer say job hosts
-    produce `usage.json`. Daemon-side details: **J97**.
-  - **Final-review contradictions.** `dead` = the current attempt's structured
-    death signal; LIVE_STAMP_H and BRIEF_UPDATE_MIN kept only as history; the
-    stale-brief alert stays (§1.1, §1.3 capacity, flow 1 §3, §7; **J99**).
-    `unstick` creates a new worker job, attempt reason `unstick`, outside the
-    launch-queue check, not counted; the skeleton at the relaunch cap blocks
-    and alerts and the driver's `unstick` clears it (flow 1 §2, refusal 23;
-    flow 5 §1.1, §7.3, §9; flow 6 §9; 04 CLI; building blocks driver; **J98**,
-    J80 updated). The core stamps the attested head sha in the brief (flow 1
-    §2, §4). Unassigned import rows are cleared by a goal or the maintenance
-    mark (flow 1 §7, refusal 26; §1.18). The `pr-closed` alert is dropped (flow 6
-    §11, §14). Token refresh "before each push, and whenever under 10 min
-    remain" in 02-constraints, flow 5 and 04. Host-lost silence counts only
-    the core's uptime since its current boot (flow 5 §1.4, §3.3; building
-    blocks). Revocation is best effort; the head-sha fence is the guarantee
-    (flow 5 §3.6, §3.7, §3.9). `tick.clock` carries `trigger`; `repo.enrolled`
-    carries `installation_id`; J85–J92 everywhere.
-  - **Dropped concepts.** STATUS annotated: shadow mode (three entries),
-    Postgres location (G16), h2c (J91), `release_go` (J70). Building blocks:
-    "claims jobs"; the integration and release branches by configuration.
-    Glossary §1.2: "other upkeep" reworded to the maintenance lane.
-  - **Register.** J97–J99 added with a history section; J55 superseded; J80,
-    J86, J92 updated. "Open" and "Pending work" now say flows 1, 5 and 6 are
-    ready for the user's review and list the remaining setup verifications.
-  - **Checks.** `python3 tools/check-links.py .`: 1037 links, 0 broken. No
-    commit.
-- **2026-12-20 — the flow review decisions applied to `docs/`.** Inputs: the
-  2026-12-20 entries from "Build kickoff answers" to "Code gate opened", and
-  `ARCHITECTURE.md`. Changes:
-  - **J89 revised** (confirmed): the idle clock pauses while a tool call is
-    open; the daemon reports `runtime.tool_result` (flow 5 §3.1, §7.5, §9;
-    04-strategy; building blocks).
-  - **The `claude -p` adapter** (verified by the setup checks): `--tools`,
-    MCP deny patterns, `--setting-sources project,local`, the resolved
-    binary, the stdin line with `parent_tool_use_id: null`, stdin closed
-    after `result`, a missing `structured_output` is no valid result, usage
-    deduped per `message.id`, the read-only `Bash` consequence; **F5-J18
-    revised** (flow 5 §4.1, §8.2).
-  - **Usage** (confirmed): job-stream `rate_limit_event` windows are a second
-    `usage.sampled` source with `source`; J97 revised (flow 5 §1.6, §3.1,
-    §4.1, §7.1, §9; §1.14; building blocks; 04-strategy; D-rt; 03-context).
-  - **Claude Code 2.1.348 or newer** (confirmed): `system/api_retry`
-    `usage_limit` is G33's shape; setup checklist item 1 done, items 7 and 8
-    verified, item 6 verified for the user's account (flow 5 §4.1, §7.2;
-    04-strategy; building blocks; J90, J92).
-  - **The `dev` credential mode** (confirmed): 02-constraints, flow 5 §3.9,
-    `core repo add` without an installation id.
-  - **Code gate passed** in "Open", "Pending work", the phase line,
-    `DESIGN.md`, the flows README and the flow headers.
-  - **Register.** New judgments J100 (token mint and revoke are intents,
-    `token.minted` and `token.revoked` read-backs), J101
-    (`task.current_job`), J102 (job-stream usage samples), J103 (the version
-    floor; a run waiting on a limit is killed as `usage`), J104 (embedded
-    Postgres for tests and local development), J105 (`dev` mode details),
-    with a history section.
-  - **Checks.** `python3 tools/check-links.py`: 1057 links, 0 broken.
-- **2026-12-20 — the first live run of the walking skeleton.** Record:
-  `docs/skeleton-run-2026-12-20.md`. A local instance (`tools/dev-live.sh`:
-  bundled Postgres, `factory-core` in the `dev` credential mode,
-  `factory-daemon` with `claude -p` on sonnet) ran against
-  `PuddleHQ/factory-core`.
-  - **Landed.** T-1 as pull request 2 (merge commit `425c1e4`) and T-2 as
-    pull request 3 (merge commit `f29b616`), both through the merge queue.
-  - **Fault run.** `kill -9` of the core 19 s after T-2's attempt started.
-    After the restart the attempt was killed and relaunched as `core-restart`,
-    not counted. One job, one process per attempt, one pull request, one
-    merge.
-  - **Replay.** `replay_check_store` passed on the live database, 542 events
-    over 5 boots.
-  - **Defects fixed** (7, each with its commit in the record): the worker's
-    empty tool profile, the loose result schema, the probe's repository trust
-    dialog, the twice-minted token that made `decide` loop, the core that
-    kept running without its writer, the slow first poll of a new pull
-    request, and the alternating branch runs.
-  - **Setup checklist.** Items 2 and 6 verified; items 3, 5 and 9 recorded
-    for the dev mode and local TLS; item 4 skipped; item 10 not done ("Open").
-  - **Not measured.** The GitHub App token and the deliberate usage-limit
-    hit.
-- **2026-12-22 — flows 2, 4, 8 and 11 drafted, and the docs made to agree.** Four
-  drafts were written in parallel from the user's answers of the same day
-  ("Decided"). A single pass then settled their conflicts and updated the shared
-  docs. No code changed, and nothing is reviewed by the user yet.
-  - **Changed.** The four drafts, flows 1, 5 and 6, the flows README, `docs/01` to
-    `docs/07`, and `ARCHITECTURE.md` (a new section on what the code lacks). Flows
-    1, 5 and 6 were reviewed on 2026-12-20. Their headers name the places changed
-    since, which that review did not cover.
-  - **Rules replaced by the answers.** The default gate by grade, the driver as the
-    factory's user, the review-first rule for flows 3, 7, 9 and 10, the row-source
-    ladder, and the open cuts of J52. The core on this WSL machine is recorded as a
-    temporary override of principle 4.
-  - **Conflicts settled as judgment.** Among them `GL-<n>` goal ids, one definition
-    of judgment records and `judge` modes (flow 2), a surgery's own bug task, and
-    driver PRs straight into the merge queue. The full table and the new judgment
-    ranges (F2-J1 to J14, F4-J1 to J18, F8-J1 to J13, F11-J1 to J23) are in
-    `docs/07-open-questions.md`, "Flows 2, 4, 8 and 11, 2026-12-22".
-  - **For the user.** The review of the four flows, and six ranked questions in the
-    same section. Each question has a default in force.
-  - **Checks.** `scripts/check.sh fast`: all 5 gates passed (selftest, fmt,
-    reasons, links, shellcheck). `python3 tools/check-links.py`: 1405 links, 0
-    broken.
-- **2026-12-22 — the independent review of the four drafts, `block (8)`, 16 findings,
-  all fixed.** New judgments F2-J15, F2-J16, F4-J19, F6-J14, F6-J15, F8-J14 and F11-J24
-  to J28, and one new question (the `review` job in the MWE), all in
-  `docs/07-open-questions.md`, "Flows 2, 4, 8 and 11, 2026-12-22". Docs only.
-- **2026-12-22 — the second independent review, `block (4)` with 7 notes, all fixed.**
-  Three of the four blockers were about replacing a ruling, which the first round had
-  patched already. Flow 2 §7 is now one table over every relation and row state, and the
-  rules follow from it. New judgments F2-J17 and F6-J16. Revised: F2-J6, F2-J10, F2-J12,
-  F2-J15, F2-J16, F4-J19, F6-J15, F8-J14, F11-J25 and F11-J27. J117 is settled for the MWE:
-  `review` stays unpinned, and the core counts only its own verdict. One new question for
-  the user, on that risk. The table is in `docs/07-open-questions.md`, "Flows 2, 4, 8 and
-  11, 2026-12-22". Docs only. This round has had no independent review yet.
-- **2026-12-22 — the eight open questions answered and applied.** The user's words and
-  their readings are under "Decided". New judgments F2-J18, F4-J20 and F4-J21. Superseded:
-  J19 and J33 (the filler band). Confirmed: J116 and J117 for the MWE, Postgres on this
-  machine, and the jobs of the release run. Changed: flows 1, 2, 4, 6, 8 and 11, the flows
-  README, and `docs/01` to `docs/08`. Docs only.
-- **2026-12-22 — the independent review of those changes, `block (1)` with 6 notes, all
-  fixed.** The driver could withdraw a `fundamental` decision. Flow 2 §8.1 is now one table
-  of every path that could settle a decision, with its effect on the user's decisions and on
-  unrated ones. New judgments F2-J19 and F11-J29. Revised: F2-J6, F2-J10, F4-J1 and F4-J20.
-  The findings are in `docs/07-open-questions.md`, "The user's answers to the eight
-  questions". Docs only, and these fixes have had no independent review yet.
-- **2026-12-22 — the MWE build started.** The signoff is recorded in the flows, `DESIGN.md`,
-  `ARCHITECTURE.md` and `docs/01` to `docs/07`. The plan is under "Pending work". Units 1 to 5
-  started in parallel. Decision trail: `.audit/mwe.tsv`.
-- **2026-12-23 — the `review` job settled before the code (unit 8).** Flows 2, 5 and 6 now hold
-  the verdict record, its binding to a head, when a review is created, cancelled and posted, the
-  rejects that count, the cleanup, the tests and the table of what stops an attack and what does
-  not. New judgments F2-J22 to J24, F5-J39 to J46 and F6-J24 to J35. Corrected: the kill reason
-  of a cancelled review, the previous verdict in the prompt, and the two errors of issue 36
-  about `last-failure.txt`. Four questions for the user. Docs only. After the independent review:
-  a head gets at most two reviews that fail at the relaunch cap and then waits for the driver
-  (`pr-unjudged`), no slip in `previous` costs a paid review, no status goes on a queue commit
-  under a landing STOP, an old daemon gets no review, and row 10 comes before row 9.
+Until 2026-12-25 this file also had a session log: what each session of 2026-12-13 to 2026-12-23 changed in
+`docs/`. `git show f9c3ee4:STATUS.md` has it. The decision trails of the build are in `.audit/`.
