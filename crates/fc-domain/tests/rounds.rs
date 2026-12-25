@@ -271,18 +271,16 @@ fn two_pull_requests_get_their_rounds_in_one_pass() {
     assert_eq!([owner(3), owner(4)], [TaskId(1), TaskId(2)]);
 }
 
-/// Only a STOP on the repairs holds one (flow 4 §4).
+/// Only a hard STOP and one on the repairs hold one (flow 4 §4).
 #[test]
-fn a_round_starts_and_runs_under_a_stop() {
-    for scope in [StopScope::Hard, StopScope::Landing] {
-        let mut sim = opened();
-        stop(&mut sim, scope.clone());
+fn a_round_starts_and_runs_under_a_landing_stop() {
+    let mut sim = opened();
+    stop(&mut sim, StopScope::Landing);
 
-        show_red(&mut sim, HEAD);
+    show_red(&mut sim, HEAD);
 
-        let run = sim.state.attempt(sim.current(2));
-        assert!(run.is_some_and(|run| run.state.is_live()), "{scope}");
-    }
+    let run = sim.state.attempt(sim.current(2));
+    assert!(run.is_some_and(|run| run.state.is_live()));
 }
 
 // ---------- one round for a head ----------

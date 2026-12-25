@@ -129,6 +129,18 @@ impl Sim {
         assert_eq!(replay(&self.log), in_full(&self.log, &self.state));
     }
 
+    /// Nothing passes a hard STOP: no attempt of the log began under one
+    /// (F4-J86).
+    pub fn assert_no_launch_under_a_hard_stop(&self) {
+        let mut state = State::default();
+        for event in &self.log {
+            if let EventBody::AttemptCreated(run) = &event.body {
+                assert!(!state.stop_is_on(&StopScope::Hard), "{run:?}");
+            }
+            state.apply(event);
+        }
+    }
+
     /// Lets `span` pass with every online host heartbeating, so that only
     /// the rule under test reacts to the time. Returns every decision made.
     pub fn wait(&mut self, span: Span) -> Vec<EventBody> {

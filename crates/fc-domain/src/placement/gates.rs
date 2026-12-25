@@ -8,31 +8,21 @@ use crate::model::{RuntimeChoice, StopScope, TaskClass};
 use crate::state::{Stop, Task};
 use std::cmp::Reverse;
 
-/// Gate 1: a STOP that is on holds the class of the candidate, or the
-/// candidate is a repair and the scope `repairs` holds it (F4-J84).
+/// Gate 1: a STOP that is on holds the candidate. A hard one holds everything
+/// (F4-J86). No other one holds a repair, but that on the repairs holds the fix
+/// rows (F4-J84).
 pub(super) fn stop(board: &Board<'_>, waiter: Waiter, class: &TaskClass) -> Result<(), Binding> {
-    let holding = board
-        .state
-        .stops_on()
-        .filter(|stop| stop.scope.holds(class));
-    let holding = last_to_end(holding);
-    let held_by = if board.state.is_repair(waiter) {
-        let of_repairs = board.state.stop(&StopScope::Repairs);
-        match waiter {
-            Waiter::Task { .. } => of_repairs,
-            // The end of either one frees the review of a repaired head.
-            Waiter::Job { .. } => of_repairs.zip(holding).map(|(of_repairs, held)| {
-                if held.until < of_repairs.until {
-                    held
-                } else {
-                    of_repairs
-                }
-            }),
-        }
-    } else {
-        holding
-    };
-    held_by.map_or(Ok(()), |stop| Err(stop.into()))
+    let is_repair = board.state.is_repair(waiter);
+    let is_fix_row = is_repair && matches!(waiter, Waiter::Task { .. });
+    let holding = board.state.stops_on().filter(|stop| match stop.scope {
+        StopScope::Hard => true,
+        StopScope::Repairs => is_fix_row,
+        StopScope::Landing
+        | StopScope::HostTag(_)
+        | StopScope::Area(_)
+        | StopScope::TaskClass(_) => !is_repair && stop.scope.holds(class),
+    });
+    last_to_end(holding).map_or(Ok(()), |stop| Err(stop.into()))
 }
 
 /// Of the STOPs that hold one thing, the one that frees it with its end

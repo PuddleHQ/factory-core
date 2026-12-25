@@ -380,7 +380,7 @@ verdict of a PR cannot change while a review of it runs.
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it. If that verdict is a `block`, the head is red by it, also when a newer verdict on another head answered its findings. The next head's review reads only the newest verdict of the PR, so it does not hear why the head that came back was red |
 | a head comes back while its cancelled review still ends | the order is final (F6-J51), so the head waits for that end and then gets a job of its own. `core status` shows `none (J-41 is cancelled and has not ended)` |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
-| a hard STOP is on | the job may be created, and it is not launched, unless a fixer row pushed the head ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J81). A running review ends normally, and its verdict is recorded and posted |
+| a hard STOP is on | the job may be created, and it is not launched, also when a fixer row pushed the head ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J86). A running review ends normally, and its verdict is recorded and posted |
 | a STOP on an area or a class is on | reviews run and heads land. It holds no review (F4-J58) |
 | a STOP on a host tag is on | the review goes to a host without the tag, or waits for one ([flow 4 §4](flow-04-scheduling.md#4-the-gates)), unless a fixer row pushed the head (F4-J80) |
 | the pace holds the pool | the review waits until the line has risen, unless its row is P0 or a P0 row waits for its row ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J59, F4-J64). `core status` shows what it waits for |
@@ -1070,9 +1070,11 @@ point fails the start of the core and of the daemon.
 7. The integration branch fails: no round for a failed check until it passes again, but one for a
    `block` and one for a conflict. That holds also when the poll that shows the red PR is the first one to
    show the branch. A merge and a later run in one poll end the fix row that waited for that run. A nightly workflow that fails beside a `ci` that passes holds none.
-8. A round starts under a hard STOP and under a landing STOP. The landing STOP holds its arm. Under a STOP
-   with the scope `repairs` none starts and no fix row launches, a run that lives goes on, and `pr-red`
-   names the STOP. After its end the round starts. With a hard STOP beside it nothing launches.
+8. A round starts under a landing STOP, which holds its arm. Under a STOP with the scope `repairs` none
+   starts and no fix row launches, a run that lives goes on, and `pr-red` names the STOP. After its end the
+   round starts. Under a hard STOP the row is created and waits, with no alert, and no run of any kind
+   starts, also not after a handover, a death or an `unstick`. After its end the row that the PR then needs
+   starts by itself. The rows that ended before it used up no round.
 9. A failed check runs again while the fix row waits, before its first run and between two: no run starts
    until it fails again, and the row is `done` once it passes. The same for a conflict that somebody
    resolved, for a head that the merge queue took out and for one that a person pushed over. A check that
@@ -1933,9 +1935,13 @@ of the checks that fail on that head when it starts.
 
 - **Not under a STOP with the scope `repairs`** ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J84). It
   stops the rounds of every PR: none starts, and no fix row launches. The alert of the PR says that the next
-  round starts after its end. No other STOP holds a round: a hard STOP exempts repairs, and a landing STOP
-  holds the arm of the repaired head. Closing the PR ends its repair, and its task then starts again
+  round starts after its end. A landing STOP holds only the arm of the repaired head, and a STOP on a host
+  tag, an area or a class holds no round. Closing the PR ends its repair, and its task then starts again
   (§7, J80).
+- **Not launched under a hard STOP** ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J86). The round gets
+  its row, which waits for the end of the STOP and then reads its PR again (below). So a long STOP uses up no
+  round and no head, and nothing starts for a fault that is gone. The PR has no alert meanwhile, and
+  `core queue` names the STOP.
 
 **When a fix row waits, and when nobody needs it any more** [MWE] (**judgment**, F6-J174 to F6-J176). A
 row that is `queued` reads its PR again before each launch, the first one and each relaunch:
@@ -1950,7 +1956,7 @@ row that is `queued` reads its PR again before each launch, the first one and ea
 | has another head, and the row had a run | launches, unless that head has failed checks (below). The run can have pushed that head and died, and only the next one attests it |
 | has failed checks and no conflict, while another PR of the repo has a repair of failed checks | waits for that one (below) |
 | was not read since the core started, or GitHub could not read it the last time | waits for an answer of GitHub |
-| is any of these, under a STOP with the scope `repairs` | does not launch before the end of the STOP |
+| is any of these, under a hard STOP or one with the scope `repairs` | does not launch before the end of the STOP |
 
 - **One repair of failed checks at a time.** When a service outside is down, every open PR of the repo is
   red at once, and the first repair is enough to find that out. The turn begins with the launch of the

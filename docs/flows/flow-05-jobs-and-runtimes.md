@@ -2365,7 +2365,7 @@ run ends. No scope names one task, so that STOP holds the other tasks of the cla
 person pushes help to the branch of the task, because the next run starts from its remote head, or
 drops the task, which is final. The last step is to clear the STOP.
 
-A fixer hands over in the same way. Only a STOP with the scope `repairs` holds its row
+A fixer hands over in the same way. No STOP on a class holds its row, and one with the scope `repairs` does
 ([flow 4 §4](flow-04-scheduling.md#4-the-gates)), so its alert names that one (**judgment**, F5-J126, F4-J84).
 
 **Who gets it** (**judgment**, F5-J100, F5-J101):
@@ -3351,8 +3351,8 @@ The next eight are of 2026-12-23, for the `review` job.
   empty commit, which passes the check of the head and says nothing.
 - **F5-J126** (2026-12-24, extends F5-J105): a fixer gets the directive at its budget and raises
   `handovers` at its fifth handover, as a worker does (§8.2). Its alert names a push to the branch and
-  the close of the pull request, because no STOP holds a repair (F4-J7). Rejected: the text of a
-  worker, whose first step would hold nothing back. Since F4-J84 a STOP holds the repairs, and the alert
+  the close of the pull request, because no STOP held a repair (F4-J7). Rejected: the text of a
+  worker, whose first step would hold nothing back. Since F4-J84 one holds the repairs, and the alert
   has the text of a worker with that scope.
 - **F5-J130** (2026-12-24): the tool profile is chosen for each kind by name (§4.1). A kind that is not
   named does not compile, and a test over all kinds fails until it says which tools the new one has. A

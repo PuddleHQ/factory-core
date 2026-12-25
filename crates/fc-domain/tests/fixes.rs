@@ -1505,6 +1505,13 @@ impl Walk {
             assert_eq!(rows, at_the_drop, "a round after the drop of one");
         }
         let is_stopped = self.sim.state.stop_is_on(&StopScope::Repairs);
+        let by_a_hard_stop = |held: Option<&state::Hold>| {
+            let binding = held.map(|held| &held.binding);
+            matches!(binding, Some(Binding::Stop { scope, .. }) if *scope == StopScope::Hard)
+        };
+        if rounds().any(|(row, _)| by_a_hard_stop(row.held.as_ref())) {
+            self.reached.insert("a repair that waits for a hard STOP");
+        }
         for body in decisions {
             if let EventBody::AttemptCreated(run) = body
                 && let Some(row) = self.sim.state.task_of(&self.sim.state.jobs[&run.at.job_id])
@@ -1596,7 +1603,7 @@ impl Walk {
     /// for the integration branch after the merge says so in `core status`.
     fn silent(&self) -> Vec<&state::Task> {
         let state = &self.sim.state;
-        let is_held = [StopScope::Landing, StopScope::Repairs]
+        let is_held = [StopScope::Hard, StopScope::Landing, StopScope::Repairs]
             .iter()
             .any(|scope| state.stop_is_on(scope));
         let is_moving = state.live_attempts().next().is_some();
@@ -1841,7 +1848,8 @@ impl Walk {
                 self.hub.head = self.one_of(&heads);
             }
             5 => {
-                let scope = self.one_of(&[StopScope::Landing, StopScope::Repairs]);
+                let scopes = [StopScope::Hard, StopScope::Landing, StopScope::Repairs];
+                let scope = self.one_of(&scopes);
                 self.command(if self.sim.state.stop_is_on(&scope) {
                     EventBody::StopCleared(StopCleared { scope })
                 } else {
@@ -1915,6 +1923,7 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
             walk.step();
         }
         walk.ends_with_a_word();
+        walk.sim.assert_no_launch_under_a_hard_stop();
         reached.append(&mut walk.reached);
     }
     let all = [
@@ -1929,6 +1938,7 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
         "a fix row that the next one ended",
         "a fix row that the owner overtook",
         "a lost run that holds a green head",
+        "a repair that waits for a hard STOP",
         "a round for a block",
         "a round for a check",
         "a round for a conflict",

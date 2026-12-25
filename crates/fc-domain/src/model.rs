@@ -1189,8 +1189,7 @@ pub enum StopScope {
     Hard,
     /// Holds arming (flow 6 §4, P5).
     Landing,
-    /// Holds what no other scope does: the fix rows, and with a hard STOP
-    /// beside it the reviews of what they pushed (F4-J84).
+    /// Holds the fix rows, which no narrower scope does (F4-J84).
     Repairs,
     /// Holds the rows that require the tag, and takes every host that has it
     /// out of placement.

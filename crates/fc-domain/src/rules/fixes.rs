@@ -12,8 +12,8 @@ use crate::state::{BranchRun, LandingRecord, State, Task};
 
 impl State {
     /// Whether what waits is a repair: a fix row, or the review of a head that
-    /// one pushed. No pace, no file and no area holds it, and no STOP but the
-    /// one that a person sets on the repairs (F4-J7, F4-J84).
+    /// one pushed. No pace, no file and no area holds it, and of the STOPs only a
+    /// hard one and the one on the repairs (F4-J7, F4-J84, F4-J86).
     pub(crate) fn is_repair(&self, waiter: Waiter) -> bool {
         let row = match waiter {
             Waiter::Task { task_id } => self.tasks.get(&task_id),

@@ -14,8 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 enum End<'a> {
     /// The core knows when, and the whole factory waits for it.
     ForAll,
-    /// The core knows when, and everything but the repairs waits for it.
-    ForAllButRepairs,
     /// The core knows when.
     Known,
     /// It ends once each of these rows goes on.
@@ -30,7 +28,7 @@ enum End<'a> {
 fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
     match binding {
         // The STOP that is named can be another one that ends later (F4-J55).
-        Binding::Stop { .. } if state.stop_is_on(&StopScope::Hard) => End::ForAllButRepairs,
+        Binding::Stop { .. } if state.stop_is_on(&StopScope::Hard) => End::ForAll,
         Binding::Stop { .. } | Binding::Backoff { .. } => End::Known,
         // The end on record is that of the first pass with this binding, so the
         // pool has to name its current one.
@@ -73,36 +71,21 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
 /// The fold stores what follows from it, so another answer here needs a new
 /// `STATE_VERSION` as well as a new `RULES_VERSION`.
 pub(crate) fn goes_on_by_itself(state: &State) -> bool {
-    let holds = state.waits().filter_map(|(_, hold)| hold);
-    let ends: Vec<End<'_>> = holds.map(|hold| end_of(state, &hold.binding)).collect();
-    if ends.iter().any(|end| matches!(end, End::ForAll)) {
+    let mut holds = state.waits().filter_map(|(_, hold)| hold);
+    if holds.any(|hold| matches!(end_of(state, &hold.binding), End::ForAll)) {
         return true;
     }
-    let open = open_rows(state);
+    let open = state.tasks.values().filter(|row| !row.state.is_terminal());
+    let open: Vec<&Task> = open.collect();
     let rows = OpenRows::of(state, &open);
-    if ends.iter().any(|end| matches!(end, End::ForAllButRepairs)) {
-        // The end of the STOP starts no repair, so each needs its own (F4-J82).
-        return rows.repairs_without_an_end().next().is_none();
-    }
     // Only new work ends the wait of a factory with nothing in it.
     let mut waits = state.waits().peekable();
     (!open.is_empty() || waits.peek().is_some())
         && rows.going.len() == open.len()
-        && waits.all(|(waiter, hold)| rows.goes_on(waiter, hold))
-}
-
-/// What holds the first repair that has no end ahead. No STOP does, because
-/// each has an end.
-pub(crate) fn holds_a_repair(state: &State) -> Option<&Binding> {
-    let open = open_rows(state);
-    let rows = OpenRows::of(state, &open);
-    rows.repairs_without_an_end()
-        .find_map(|hold| Some(&hold?.binding))
-}
-
-fn open_rows(state: &State) -> Vec<&Task> {
-    let open = state.tasks.values().filter(|row| !row.state.is_terminal());
-    open.collect()
+        && waits.all(|(waiter, hold)| match waiter {
+            Waiter::Task { .. } => true,
+            Waiter::Job { .. } => rows.ends(hold, None),
+        })
 }
 
 struct OpenRows<'a> {
@@ -201,30 +184,11 @@ impl<'a> OpenRows<'a> {
                 .all(|record| matches!(rounds::due(self.state, record), Err(NoRound::Stopped(_))))
     }
 
-    /// Whether what waits has an end ahead.
-    fn goes_on(&self, waiter: Waiter, hold: Option<&Hold>) -> bool {
-        match waiter {
-            Waiter::Task { task_id } => self.going.contains(&task_id),
-            Waiter::Job { .. } => self.ends(hold, None),
-        }
-    }
-
-    /// What is on record for each repair that waits for somebody.
-    fn repairs_without_an_end(&self) -> impl Iterator<Item = Option<&'a Hold>> {
-        let repairs = self
-            .state
-            .waits()
-            .filter(|(waiter, _)| self.state.is_repair(*waiter));
-        repairs
-            .filter(|(waiter, hold)| !self.goes_on(*waiter, *hold))
-            .map(|(_, hold)| hold)
-    }
-
     /// `repo` is that of the row. A job of no row waits for no place.
     fn ends(&self, hold: Option<&Hold>, repo: Option<&RepoName>) -> bool {
         let goes_on = |row: &TaskId| self.going.contains(row);
         hold.is_some_and(|hold| match end_of(self.state, &hold.binding) {
-            End::ForAll | End::ForAllButRepairs | End::Known => true,
+            End::ForAll | End::Known => true,
             End::WithEach(rows) => rows.iter().all(goes_on),
             End::WithAPlace { area } => repo
                 .and_then(|repo| self.places.get(&(repo, area)))

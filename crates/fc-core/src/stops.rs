@@ -205,22 +205,18 @@ pub(crate) fn effect(state: &State, set: &StopSet) -> String {
         )
     };
     match &set.scope {
-        StopScope::Hard if state.stop_is_on(&StopScope::Repairs) => {
-            "nothing new is launched, and no repair of a pull request before the `repairs` STOP \
-             ends. Jobs that are assigned or running go on, merging goes on"
-                .into()
-        }
-        StopScope::Hard => {
-            "nothing new is launched but the repairs of pull requests, with the reviews of what \
-             they push. Jobs that are assigned or running go on, merging goes on. To stop the \
-             repairs too: `core stop set --scope repairs --until <end> --reason <text>`"
-                .into()
-        }
+        StopScope::Hard => format!(
+            "nothing is launched: no task, no repair of a pull request, no review and no \
+             `unstick`. Runs that are assigned or running go on until they end, {} now, and none \
+             follows them, also not after a handover. Merging goes on. All of them have ended \
+             when `core queue` starts with `0 running`. What waits starts by itself after the end \
+             of the STOP",
+            state.live_attempts().count()
+        ),
         StopScope::Repairs => {
             "the core starts no repair of a pull request by itself, and launches none that waits. \
              A repair that is assigned or running goes on, and what it pushes is reviewed and \
-             merged. Under a hard STOP that review waits too. `core task unstick` of the task \
-             itself still starts a run"
+             merged. `core task unstick` of the task itself still starts a run"
                 .into()
         }
         StopScope::Landing => {

@@ -3118,9 +3118,10 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
 const FREEZE: [&str; 3] = ["landing", "2099-12-24T18:00:00+01:00", "release freeze"];
 /// The end of `FREEZE`.
 const END: Timestamp = Timestamp(4_101_814_800_000);
-const HARD_EFFECT: &str = "nothing new is launched but the repairs of pull requests, with the reviews of what they push. \
-    Jobs that are assigned or running go on, merging goes on. To stop the repairs too: \
-    `core stop set --scope repairs --until <end> --reason <text>`";
+const HARD_EFFECT: &str = "nothing is launched: no task, no repair of a pull request, no review and no `unstick`. \
+    Runs that are assigned or running go on until they end, 0 now, and none follows them, also \
+    not after a handover. Merging goes on. All of them have ended when `core queue` starts with \
+    `0 running`. What waits starts by itself after the end of the STOP";
 const LANDING_EFFECT: &str = "the core arms nothing, also no repaired pull request, and takes \
     out the heads that it armed. Jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still \
     merge: look at its merged pull requests in a few minutes";
@@ -3175,30 +3176,32 @@ async fn a_stop_is_set_and_cleared_once_per_key_as_the_user() {
 }
 
 #[tokio::test]
-async fn a_stop_on_the_repairs_says_what_it_holds_and_changes_what_a_hard_one_says() {
+async fn a_stop_on_the_repairs_says_what_it_holds() {
     let core = core().await;
 
     let repairs = core.stop("r1", ["repairs", FREEZE[1], "too many"]).await;
-    let hard = core.stop("h1", ["hard", FREEZE[1], "a pause"]).await;
-    let on = core.status().await.stops;
-    core.clear("c1", "repairs").await.unwrap();
-    let later = core.stop("h2", ["hard", FREEZE[1], "a pause again"]).await;
 
     assert_eq!(
         repairs.unwrap().effect,
         "the core starts no repair of a pull request by itself, and launches none that waits. A \
          repair that is assigned or running goes on, and what it pushes is reviewed and merged. \
-         Under a hard STOP that review waits too. `core task unstick` of the task itself still \
-         starts a run"
+         `core task unstick` of the task itself still starts a run"
     );
-    assert_eq!(
-        hard.unwrap().effect,
-        "nothing new is launched, and no repair of a pull request before the `repairs` STOP ends. \
-         Jobs that are assigned or running go on, merging goes on"
-    );
-    let scopes: Vec<&str> = on.iter().map(|stop| stop.scope.as_str()).collect();
-    assert_eq!(scopes, ["hard", "repairs"]);
-    assert_eq!(later.unwrap().effect, HARD_EFFECT);
+}
+
+/// A person who winds down for a reboot reads what still runs, and how to see
+/// that all of it has ended.
+#[tokio::test]
+async fn a_hard_stop_says_how_many_runs_go_on_and_the_queue_shows_their_end() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "runs")).await.unwrap();
+
+    let set = core.stop("s1", ["hard", FREEZE[1], "a reboot"]).await;
+    let shown = core.queue_as(USER).await.unwrap();
+
+    let effect = HARD_EFFECT.replace(", 0 now,", ", 1 now,");
+    assert_eq!((set.unwrap().effect, shown.running), (effect, 1));
 }
 
 #[tokio::test]

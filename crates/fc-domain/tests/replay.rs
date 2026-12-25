@@ -1655,15 +1655,15 @@ fn ended_fix_rows(state: PrState) -> Sim {
     sim
 }
 
-/// Under a hard STOP and over the pacing line a fix row launches and another P0
-/// row waits. Then the pool stops, and holds the relaunch of the fix row.
+/// Under a STOP on its tag and over the pacing line a fix row launches and another
+/// P0 row waits. Then the pool stops, and holds the relaunch of the fix row.
 fn repaired_under_a_stop() -> Sim {
     let mut sim = Sim::ready_on_subscription();
     sim.input(sample(10, 10, sim.clock));
     open_pr(&mut sim, 1, 7, HEAD);
     sim.input(sample(85, 10, sim.clock));
     sim.input(EventBody::StopSet(StopSet {
-        scope: StopScope::Hard,
+        scope: StopScope::HostTag("linux".into()),
         until: T0 + Span::hours(9),
         reason: "maintenance".into(),
     }));
@@ -1682,23 +1682,29 @@ fn repaired_under_a_stop() -> Sim {
     sim
 }
 
-/// A STOP on the repairs holds the round of a red pull request, and then the
-/// relaunch of that round. A person clears it in between.
-fn repairs_under_their_own_stop() -> Sim {
+/// The STOP holds the round of a red pull request, and then the relaunch of that
+/// round. A person clears it in between. Under a hard one the row is made and
+/// waits.
+fn repairs_that_a_stop_holds(scope: &StopScope) -> Sim {
+    let rows = if *scope == StopScope::Hard { 2 } else { 1 };
     let mut sim = Sim::ready();
     open_pr(&mut sim, 1, 7, HEAD);
     let set = |sim: &mut Sim| {
         sim.input(EventBody::StopSet(StopSet {
-            scope: StopScope::Repairs,
+            scope: scope.clone(),
             until: sim.clock + Span::hours(1),
             reason: "too many repairs".into(),
         }));
     };
     set(&mut sim);
     sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
-    assert_eq!(sim.state.tasks.len(), 1);
-    let scope = StopScope::Repairs;
-    sim.input(EventBody::StopCleared(StopCleared { scope }));
+    assert_eq!(
+        (sim.state.tasks.len(), sim.state.live_attempts().count()),
+        (rows, 0)
+    );
+    sim.input(EventBody::StopCleared(StopCleared {
+        scope: scope.clone(),
+    }));
     let at = sim.current(2);
     sim.start(at);
     set(&mut sim);
@@ -2405,7 +2411,8 @@ fn every_run() -> Vec<Sim> {
     runs.push(handed_over());
     runs.extend([PrState::Merged, PrState::Closed].map(ended_fix_rows));
     runs.push(repaired_under_a_stop());
-    runs.push(repairs_under_their_own_stop());
+    let scopes = [StopScope::Repairs, StopScope::Hard];
+    runs.extend(scopes.iter().map(repairs_that_a_stop_holds));
     runs.push(fix_round());
     runs.push(commands_on_no_decision());
     runs.push(three_rounds());

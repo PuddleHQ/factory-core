@@ -1268,47 +1268,126 @@ fn repaired_under_a_stop(until: Timestamp) -> (Sim, Waiter) {
 }
 
 #[test]
-fn the_review_of_a_repaired_head_waits_only_under_a_hard_stop_beside_it() {
+fn the_review_of_a_repaired_head_goes_on_under_it_and_waits_for_a_hard_one_beside_it() {
     let (mut alone, review) = repaired_under_a_stop(hour(1));
     slots(&mut alone, 9);
     assert_eq!(binding(&alone, review), None);
 
-    // It goes on with the end of either one, so the first of them is named.
-    for (of_repairs, hard, named) in [
-        (1, 2, StopScope::Repairs),
-        (2, 1, StopScope::Hard),
-        (1, 1, StopScope::Repairs),
-    ] {
+    for of_repairs in [1, 2, 3] {
         let (mut sim, review) = repaired_under_a_stop(hour(of_repairs));
-        stop(&mut sim, StopScope::Hard, hour(hard));
+        stop(&mut sim, StopScope::Hard, hour(2));
         slots(&mut sim, 9);
-        assert_eq!(binding(&sim, review), Some(stopped(named, hour(1))));
+        let under_it = binding(&sim, review);
+        sim.wait(Span::hours(2));
+        slots(&mut sim, 9);
 
-        sim.wait(Span::hours(1));
-        slots(&mut sim, 9);
-        assert_eq!(binding(&sim, review), None, "{of_repairs} h, {hard} h");
+        assert_eq!(under_it, Some(stopped(StopScope::Hard, hour(2))));
+        assert_eq!(binding(&sim, review), None, "{of_repairs} h");
         sim.assert_replays();
     }
 }
 
 #[test]
-fn a_hard_stop_beside_it_holds_every_launch() {
+fn a_repair_waits_for_the_last_of_a_hard_stop_and_one_on_the_repairs() {
+    for (of_repairs, hard, named) in [
+        (1, 2, StopScope::Hard),
+        (2, 1, StopScope::Repairs),
+        (2, 2, StopScope::Hard),
+    ] {
+        let (mut sim, at) = being_repaired();
+        stop(&mut sim, StopScope::Repairs, hour(of_repairs));
+        stop(&mut sim, StopScope::Hard, hour(hard));
+
+        sim.input(death(at, Cause::InvalidResult));
+
+        assert_eq!(binding(&sim, of_row(2)), Some(stopped(named, hour(2))));
+    }
+}
+
+// ---------- a hard STOP (F4-J86) ----------
+
+/// The pull request needs nobody, so it has no alert.
+#[test]
+fn a_round_under_a_hard_stop_waits_for_its_end_and_starts_by_itself() {
     let mut sim = opened(1);
-    stop(&mut sim, StopScope::Hard, hour(2));
+    stop(&mut sim, StopScope::Hard, hour(30));
     show_red(&mut sim, 7, HEAD);
-    let at = sim.current(2);
-    sim.start(at);
-    stop(&mut sim, StopScope::Repairs, hour(1));
-    sim.input(EventBody::TaskCreated(without_area(3)));
+    let under_it = (runs(&sim, 2), binding(&sim, of_row(2)), on_prs(&sim));
 
-    sim.input(death(at, Cause::InvalidResult));
+    sim.advance(Span::hours(30));
+    slots(&mut sim, 4);
 
-    assert_eq!(sim.state.live_attempts().count(), 0);
-    let scopes = [2, 3].map(|n| match binding(&sim, of_row(n)) {
-        Some(Binding::Stop { scope, .. }) => Some(scope),
-        _ => None,
+    let by_the_stop = Some(stopped(StopScope::Hard, hour(30)));
+    assert_eq!(under_it, (0, by_the_stop, vec![]));
+    assert_eq!((runs(&sim, 2), sim.state.tasks.len()), (1, 2));
+    sim.assert_no_launch_under_a_hard_stop();
+    sim.assert_replays();
+}
+
+/// The run of T-2 goes on under the STOP, and what it pushes fails. None of the
+/// rows that came and went after it had a run, so they used up no round and not
+/// the head.
+#[test]
+fn what_the_pull_request_needs_at_the_end_of_a_long_hard_stop_is_what_starts() {
+    let (mut sim, _) = being_repaired();
+    stop(&mut sim, StopScope::Hard, hour(30));
+    pushes(&mut sim, 2, 1, HEAD2);
+    let shows: [Shows; 4] = [show_red, show_green, show_red, show_conflict];
+    let made = shows.map(|shows| {
+        sim.advance(Span::hours(6));
+        let decisions = shows(&mut sim, 7, HEAD2);
+        titles(&decisions).join(", ")
     });
-    assert_eq!(scopes, [Some(StopScope::Repairs), Some(StopScope::Hard)]);
+    let under_it = sim.state.live_attempts().count();
+
+    sim.advance(Span::hours(6));
+    slots(&mut sim, 4);
+
+    let second = "fix round 2 of acme/widgets#7";
+    assert_eq!(made, [second, "", second, second]);
+    assert_eq!(under_it, 0);
+    let ended = [3, 4].map(|n| (sim.task_state(n), runs(&sim, n)));
+    assert_eq!(ended, [(DONE, 0), (DONE, 0)]);
+    let fix = sim.state.tasks[&TaskId(5)].fix_of.as_ref().unwrap();
+    assert_eq!((&fix.reason, runs(&sim, 5)), (&FixReason::Conflict, 1));
+    sim.assert_no_launch_under_a_hard_stop();
+}
+
+/// The STOP was for a reboot, and ended while the core was down.
+#[test]
+fn after_a_hard_stop_and_a_restart_a_repair_waits_for_an_answer_of_github() {
+    let mut sim = opened(1);
+    stop(&mut sim, StopScope::Hard, hour(1));
+    show_red(&mut sim, 7, HEAD);
+    sim.advance(Span::hours(5));
+    sim.boot(config_with_complex(None));
+    sim.input(register("h1", 16, &[]));
+    let before = (runs(&sim, 2), held(&sim, 2));
+
+    show_green(&mut sim, 7, HEAD);
+
+    let waits = "waits for an answer of GitHub about acme/widgets#7".to_owned();
+    assert_eq!(before, (0, Some(waits)));
+    assert_eq!((sim.task_state(2), runs(&sim, 2)), (DONE, 0));
+}
+
+#[test]
+fn of_the_repairs_that_waited_for_a_hard_stop_one_starts_at_a_time() {
+    let mut sim = opened(3);
+    stop(&mut sim, StopScope::Hard, hour(1));
+    for number in [7, 8, 9] {
+        show_red(&mut sim, number, HEAD);
+    }
+    let under_it = [4, 5, 6].map(|n| is_live(&sim, n));
+
+    clear(&mut sim, StopScope::Hard);
+
+    assert_eq!(under_it, [false; 3]);
+    assert_eq!([4, 5, 6].map(|n| is_live(&sim, n)), [true, false, false]);
+    assert_eq!(
+        [5, 6].map(|n| held(&sim, n)),
+        [4, 4].map(|n| Some(behind(n)))
+    );
 }
 
 fn drop_row(sim: &mut Sim, n: u64) {
@@ -1341,19 +1420,23 @@ fn a_person_ends_the_repairs_of_one_pull_request_and_keeps_it_open() {
     assert_eq!(sim.state.live_attempts().count(), 0);
 }
 
+/// Once its pull request is closed T-1 would start again. A STOP holds it for
+/// the time that the drop takes, and one on its area is enough for that.
 #[test]
-fn a_person_ends_the_whole_task_under_a_hard_stop() {
-    let (mut sim, at) = being_repaired();
-    stop(&mut sim, StopScope::Hard, hour(1));
-    show(&mut sim, 7, HEAD, |shown| shown.state = PrState::Closed);
-    sim.input(death(at, Cause::Cancelled));
-    drop_row(&mut sim, 1);
-    clear(&mut sim, StopScope::Hard);
+fn a_person_ends_the_whole_task_under_a_stop_that_holds_it() {
+    for scope in [StopScope::Hard, StopScope::Area("core".into())] {
+        let (mut sim, at) = being_repaired();
+        stop(&mut sim, scope.clone(), hour(1));
+        show(&mut sim, 7, HEAD, |shown| shown.state = PrState::Closed);
+        sim.input(death(at, Cause::Cancelled));
+        drop_row(&mut sim, 1);
+        clear(&mut sim, scope);
 
-    let reasons = [DropReason::User, DropReason::PrClosed];
-    let dropped = reasons.map(|reason| TaskState::Dropped { reason });
-    assert_eq!([1, 2].map(|n| sim.task_state(n)), dropped);
-    assert_eq!(sim.state.live_attempts().count(), 0);
+        let reasons = [DropReason::User, DropReason::PrClosed];
+        let dropped = reasons.map(|reason| TaskState::Dropped { reason });
+        assert_eq!([1, 2].map(|n| sim.task_state(n)), dropped);
+        assert_eq!(sim.state.live_attempts().count(), 0);
+    }
 }
 
 /// Its pull request has an alert, and the round starts by itself.
