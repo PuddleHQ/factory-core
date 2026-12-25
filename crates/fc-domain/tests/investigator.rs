@@ -958,6 +958,229 @@ fn a_task_at_its_cap_with_one_pull_request_merged_and_one_open_stays_blocked() {
     sim.assert_replays();
 }
 
+/// Pull request 7 of T-1 merged while a run was at work, whose result opened pull
+/// request 8. T-2 waits for T-1.
+fn with_a_second_pull_request() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let mut waiting = task(2, Priority::P2);
+    waiting.deps = vec![Edge::done(TaskId(1))];
+    sim.input(EventBody::TaskCreated(waiting));
+    sim.input(observed(observation(HEAD, STOPPED)));
+    sim.input(unstick(1, "red PR"));
+    let at = sim.current(1);
+    sim.start(at);
+    sim.input(finish_with_branch(at, HEAD2));
+    merged(&mut sim);
+    sim.input(pr_opened(8, HEAD2));
+    sim
+}
+
+fn shows_8(sim: &mut Sim, state: PrState, ci: Option<Conclusion>) -> Vec<EventBody> {
+    shows(sim, 8, state, ci)
+}
+
+fn shows(sim: &mut Sim, pr: u64, state: PrState, ci: Option<Conclusion>) -> Vec<EventBody> {
+    sim.wait(Span::mins(2));
+    let mut seen = seen(pr, HEAD2);
+    seen.state = state;
+    seen.checks[0].conclusion = ci;
+    seen.observed_at = sim.clock;
+    sim.input(observed(seen))
+}
+
+/// The work of pull request 8 is nowhere on the integration branch (F6-J194).
+#[test]
+fn a_task_whose_last_pull_request_was_closed_unmerged_is_not_done_at_its_cap() {
+    let mut sim = with_a_second_pull_request();
+    shows_8(&mut sim, PrState::Closed, None);
+
+    reach_the_cap(&mut sim, 1);
+    assert_eq!(sim.task_state(1), CAPPED);
+    judge(&mut sim, 0);
+
+    assert_eq!(sim.state.tasks[&TaskId(1)].prs, [pr(7)]);
+    assert_eq!(sim.task_state(1), CAPPED);
+    assert_eq!(kinds(&sim), [AlertKind::RelaunchCap]);
+    assert!(
+        alerts_of(&sim, AlertKind::RelaunchCap)[0]
+            .1
+            .ends_with(WAYS_OUT)
+    );
+    assert!(matches!(sim.task_state(2), TaskState::Queued { .. }));
+    sim.assert_replays();
+}
+
+/// The close comes after the cap, and the alert of the cap stands on.
+#[test]
+fn a_task_at_its_cap_is_not_done_by_the_close_of_its_last_pull_request() {
+    let mut sim = with_a_second_pull_request();
+    shows_8(&mut sim, PrState::Open, STOPPED);
+    sim.input(unstick(1, "red PR"));
+    reach_the_cap(&mut sim, 1);
+    judge(&mut sim, 0);
+    let told = alerts_of(&sim, AlertKind::RelaunchCap);
+
+    let on_close = shows_8(&mut sim, PrState::Closed, STOPPED);
+
+    assert_eq!(told.len(), 1);
+    assert!(names(&on_close).contains(&"task.pr_unlinked"));
+    assert_eq!(sim.task_state(1), CAPPED);
+    assert_eq!(kinds(&sim), [AlertKind::RelaunchCap]);
+    assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap), told);
+    assert_eq!(investigators(&sim).len(), 1);
+    sim.assert_replays();
+}
+
+/// T-1 at its cap, after somebody closed its last pull request unmerged.
+fn lost_its_last_pull_request() -> Sim {
+    let mut sim = with_a_second_pull_request();
+    shows_8(&mut sim, PrState::Closed, None);
+    reach_the_cap(&mut sim, 1);
+    assert_eq!(sim.task_state(1), CAPPED);
+    judge(&mut sim, 0);
+    sim
+}
+
+/// Whoever closed the pull request because nothing of it is needed can delete the
+/// branch as well. The next run then finds nothing left, and T-2 starts.
+#[test]
+fn a_run_that_finds_nothing_left_ends_a_task_whose_last_pull_request_was_closed() {
+    let mut sim = lost_its_last_pull_request();
+
+    assert_eq!(sim.state.admit(&unstick(1, "nothing is missing")), Ok(()));
+    sim.input(unstick(1, "nothing is missing"));
+    let run = sim.current(1);
+    sim.start(run);
+    sim.input(result(
+        run,
+        worker_payload(&json!({"outcome": "finish"})),
+        None,
+    ));
+
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    assert_eq!(sim.task_state(2), TaskState::Running);
+    assert_eq!(sim.state.alerts, []);
+    sim.assert_replays();
+}
+
+#[test]
+fn a_later_pull_request_that_merged_ends_a_task_that_lost_one_before() {
+    let mut sim = lost_its_last_pull_request();
+    sim.input(unstick(1, "bring it again"));
+    let run = sim.current(1);
+    sim.start(run);
+    sim.input(finish_with_branch(run, HEAD2));
+    sim.input(pr_opened(9, HEAD2));
+    let mut red = seen(9, HEAD2);
+    red.checks[0].conclusion = STOPPED;
+    sim.input(observed(red));
+    sim.input(unstick(1, "red PR"));
+    reach_the_cap(&mut sim, 1);
+    let before = sim.task_state(1);
+
+    let mut landed = seen(9, HEAD2);
+    landed.state = PrState::Merged;
+    landed.observed_at = sim.clock;
+    sim.input(observed(landed));
+
+    assert_eq!(before, CAPPED);
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+}
+
+/// T-1 lost the pull request at the close. Its work lands all the same once somebody
+/// opens it again and merges it.
+#[test]
+fn a_closed_pull_request_that_is_opened_again_ends_its_task_only_by_its_merge() {
+    let mut sim = lost_its_last_pull_request();
+
+    shows_8(&mut sim, PrState::Open, Some(Conclusion::Success));
+    let while_open = sim.task_state(1);
+    shows_8(&mut sim, PrState::Merged, Some(Conclusion::Success));
+
+    assert_eq!(while_open, CAPPED);
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    sim.assert_replays();
+}
+
+/// The next run of T-1 ends with a push, and the core links pull request `pr` for it.
+fn brings(sim: &mut Sim, pr: u64) {
+    let run = sim.current(1);
+    sim.start(run);
+    sim.input(finish_with_branch(run, HEAD2));
+    sim.input(pr_opened(pr, HEAD2));
+}
+
+/// Somebody opened pull request 7 again after 8 was closed, and T-1 has it once more.
+/// So 7 is the last one, though 8 has the higher number.
+#[test]
+fn a_pull_request_that_is_linked_again_is_the_last_one_of_its_task() {
+    let mut sim = landing_on(&["ci"]);
+    shows(&mut sim, 7, PrState::Closed, None);
+    brings(&mut sim, 8);
+    shows(&mut sim, 8, PrState::Closed, None);
+    brings(&mut sim, 7);
+    shows(&mut sim, 7, PrState::Open, STOPPED);
+    sim.input(unstick(1, "red PR"));
+    reach_the_cap(&mut sim, 1);
+    let before = sim.task_state(1);
+    let of_t1 = sim.state.landings.iter().map(|record| record.pr.number);
+    assert_eq!(of_t1.collect::<Vec<_>>(), [8, 7]);
+
+    shows(&mut sim, 7, PrState::Merged, STOPPED);
+
+    assert_eq!(before, CAPPED);
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    sim.assert_replays();
+}
+
+/// T-1 has no other pull request, so it has none at all after the close.
+#[test]
+fn the_only_pull_request_of_a_task_ends_it_when_it_is_opened_again_and_merges() {
+    let mut sim = capped_with_a_red_pr();
+    judge(&mut sim, 0);
+    shows(&mut sim, 7, PrState::Closed, STOPPED);
+    let after_the_close = sim.task_state(1);
+    shows(&mut sim, 7, PrState::Open, Some(Conclusion::Success));
+    let while_open = sim.task_state(1);
+
+    shows(&mut sim, 7, PrState::Merged, Some(Conclusion::Success));
+
+    assert_eq!(sim.state.tasks[&TaskId(1)].prs, []);
+    assert_eq!([after_the_close, while_open], [CAPPED, CAPPED]);
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    assert_eq!(sim.state.alerts, []);
+    sim.assert_replays();
+}
+
+/// T-2 has a later pull request, which is open.
+#[test]
+fn a_pull_request_of_another_task_says_nothing_of_a_task_at_its_cap() {
+    let mut sim = capped_with_a_red_pr();
+    open_pr(&mut sim, 2, 9, HEAD2);
+
+    merged(&mut sim);
+
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    assert_eq!(sim.task_state(2), TaskState::Running);
+}
+
+#[test]
+fn a_drop_ends_a_task_whose_last_pull_request_was_closed_and_tells_who_waits() {
+    let mut sim = lost_its_last_pull_request();
+    let ends = EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "it is not needed".into(),
+    });
+
+    assert_eq!(sim.state.admit(&ends), Ok(()));
+    sim.input(ends);
+
+    let reason = DropReason::User;
+    assert_eq!(sim.task_state(1), TaskState::Dropped { reason });
+    assert_eq!(kinds(&sim), [AlertKind::DepDropped]);
+    sim.assert_replays();
+}
+
 fn merged_elsewhere(sim: &mut Sim) -> Vec<EventBody> {
     sim.advance(Span::mins(2));
     let mut seen = observation(HEAD, Some(Conclusion::Success));
