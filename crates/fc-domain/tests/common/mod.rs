@@ -572,6 +572,7 @@ pub fn unread(at: AttemptRef, payload: Value) -> EventBody {
 /// that has commits that the integration branch lacks.
 pub fn branch_read(at: AttemptRef, head: Option<(&str, bool)>) -> EventBody {
     EventBody::BranchRead(BranchRead {
+        lacks_merged: false,
         at,
         repo: REPO.into(),
         branch: "task/T-1".into(),

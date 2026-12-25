@@ -279,6 +279,35 @@ async fn execute<G: GitHub>(
     }
 }
 
+/// Whether the integration branch lacks what a pull request of the task brought
+/// to another branch (F6-J186). It has that work with the merge commit, or with
+/// the head that was merged.
+async fn lacks_merged<G: GitHub>(
+    gh: &G,
+    state: &State,
+    at: AttemptRef,
+    repo: &RepoName,
+    base: &str,
+) -> Result<bool, GitHubError> {
+    let job = state.jobs.get(&at.job_id);
+    let task = job.and_then(|job| state.task_of(job));
+    for record in task
+        .into_iter()
+        .flat_map(|task| state.merged_elsewhere(task))
+    {
+        let seen = record.observation.as_ref();
+        let merge = seen.and_then(|seen| seen.merge_commit_sha.as_deref());
+        let mut has_it = false;
+        for sha in merge.into_iter().chain([record.head_sha.as_str()]) {
+            has_it = has_it || gh.has_commit(repo, base, sha).await?;
+        }
+        if !has_it {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 async fn read_branch<G: GitHub>(
     gh: &G,
     state: &State,
@@ -288,7 +317,10 @@ async fn read_branch<G: GitHub>(
 ) -> Result<EventBody, GitHubError> {
     let base = integration_branch(state, &repo);
     let head = gh.branch_head(&repo, &branch, &base).await?;
+    let has_unmerged = head.as_ref().is_some_and(|head| head.unmerged);
+    let lacks_merged = !has_unmerged && lacks_merged(gh, state, at, &repo, &base).await?;
     Ok(EventBody::BranchRead(BranchRead {
+        lacks_merged,
         at,
         repo,
         branch,

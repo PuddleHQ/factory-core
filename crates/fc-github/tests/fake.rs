@@ -367,6 +367,28 @@ async fn a_branch_holds_work_until_a_pull_request_merges_its_head() {
     assert_eq!(read("task/T-1").await, head(QUEUE_COMMIT, true));
 }
 
+/// F6-J186: only what is on the branch itself counts.
+#[tokio::test]
+async fn a_branch_has_its_head_and_the_merges_into_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = fake_with_branches(&dir);
+    let has = async |base: &str, sha: &str| fake.has_commit(&repo(), base, sha).await.unwrap();
+
+    assert!(has("master", BASE).await);
+    assert!(!has("master", HEAD).await);
+    assert!(!has("release", BASE).await);
+
+    fake.create_pr(&new_pr()).await.unwrap();
+    let merged = |world: &mut World| {
+        let pr = &mut world.repos.get_mut(&repo()).unwrap().prs[0];
+        pr.state = PrState::Merged;
+        pr.merge_commit = Some(QUEUE_COMMIT.into());
+    };
+    fake.with_world(merged).unwrap();
+    assert!(has("master", QUEUE_COMMIT).await);
+    assert!(!has("release", QUEUE_COMMIT).await);
+}
+
 #[tokio::test]
 async fn a_merged_head_can_open_a_new_pr() {
     let dir = tempfile::tempdir().unwrap();

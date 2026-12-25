@@ -570,3 +570,53 @@ fn a_head_that_goes_out_for_another_reason_does_not_name_the_stop() {
         EventBody::LanderDisarmRequested(disarm) if disarm.reason == DisarmReason::HeadMoved)));
     assert_eq!(sim.state.landing_stop_of(record(&sim)), None);
 }
+
+/// A required check of the armed head runs again when the STOP starts. The head
+/// waits for that check after the STOP, as any other one (F6-J188).
+#[test]
+fn a_head_that_was_taken_out_while_a_check_runs_is_armed_again_once_the_check_passes() {
+    let mut runs_again = waiting();
+    runs_again.checks[0].conclusion = None;
+    let mut sim = armed_and(runs_again);
+    let mut out = free();
+    out.checks[0].conclusion = None;
+
+    sim.input(stop());
+    sim.input(disarmed());
+    let after_the_disarm = record(&sim).state;
+    let on_the_end = sim.input(stop_ends());
+    let still_runs = poll(&mut sim, out);
+    let passes = poll(&mut sim, free());
+
+    assert_eq!(after_the_disarm, LandingState::Open);
+    assert_eq!(on_the_end, []);
+    assert_eq!(still_runs, []);
+    assert_eq!(passes, [arm_requested()]);
+    sim.assert_replays();
+}
+
+/// GitHub shows a conflict while the queue still holds the head by the core's
+/// arm, and no round starts, so `unstick` takes the row. The conflict goes away,
+/// and the queue could merge the old head before the run pushes its own
+/// (F6-J187).
+#[test]
+fn a_queued_head_is_taken_out_when_a_run_of_its_row_starts() {
+    let mut sim = armed_and(queued());
+    sim.input(stop_until(StopScope::Repairs, T0 + Span::hours(9)));
+    let mut conflict = queued();
+    conflict.mergeable = Mergeable::Conflicting;
+    poll(&mut sim, conflict);
+
+    let on_unstick = sim.input(unstick(1, "bring the branch in"));
+    let at = sim.current(1);
+    sim.start(at);
+    let while_it_runs = poll(&mut sim, queued());
+    sim.input(took_out(disarm(DisarmReason::LiveAttempt)));
+    let without_an_entry = poll(&mut sim, free());
+
+    assert!(on_unstick.contains(&disarm_requested(DisarmReason::LiveAttempt)));
+    assert_eq!(while_it_runs, []);
+    assert_eq!(without_an_entry, []);
+    assert_eq!(record(&sim).state, LandingState::Green);
+    sim.assert_replays();
+}

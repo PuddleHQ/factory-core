@@ -63,6 +63,9 @@ fn cap_of<'s>(state: &'s State, row: &Task) -> Option<(DeathsSubject, &'s Job)> 
 enum NoInvestigator<'s> {
     /// A person started a new run of the task, which waits for its launch.
     UnstickWaits,
+    /// Somebody merged its pull request into another branch, and the task waits for
+    /// a person. The alert on the pull request says so (F6-J186).
+    MergedElsewhere,
     /// One is at work, or the end of an older one is under way.
     Active,
     /// One waits, and the config names no model for its tier. So it waits until a
@@ -89,6 +92,9 @@ fn due<'s>(
 ) -> Result<DeathsSubject, NoInvestigator<'s>> {
     if row.unstick.is_some() {
         return Err(NoInvestigator::UnstickWaits);
+    }
+    if state.waits_after_merge_elsewhere(row) {
+        return Err(NoInvestigator::MergedElsewhere);
     }
     if let Some(job) = active(state, row) {
         return Err(if lacks_a_model(state, job) {
@@ -143,24 +149,27 @@ pub(crate) fn create(state: &State) -> Batch {
 }
 
 /// Whether the job is an investigator whose task is not blocked at the cap any
-/// more that it looks into.
-pub(super) fn has_left_the_cap(state: &State, job: &Job) -> bool {
+/// more that it looks into, or waits there for a person because its pull request
+/// was merged into another branch (F6-J186).
+pub(super) fn is_moot(state: &State, job: &Job) -> bool {
     deaths_of(job).is_some_and(|deaths| {
         let row = state.tasks.get(&deaths.task_id);
-        let cap = row.and_then(|row| cap_of(state, row));
+        let cap = row
+            .filter(|row| !state.waits_after_merge_elsewhere(row))
+            .and_then(|row| cap_of(state, row));
         cap.is_none_or(|(cap, _)| cap != *deaths)
     })
 }
 
-/// Whether the job is an investigator whose verdict nobody waits for: its task
-/// left the cap, a person started a new run of it, or a run repairs its pull
+/// Whether the job is an investigator whose verdict nobody waits for: it
+/// [`is_moot`], a person started a new run of it, or a run repairs its pull
 /// request. After the end of that run the cap gets a new one.
 pub(super) fn is_over(state: &State, job: &Job) -> bool {
     let has_a_writer = |deaths: &DeathsSubject| {
         let row = state.tasks.get(&deaths.task_id);
         row.is_some_and(|row| row.unstick.is_some() || state.live_fix_of(row).is_some())
     };
-    has_left_the_cap(state, job) || deaths_of(job).is_some_and(has_a_writer)
+    is_moot(state, job) || deaths_of(job).is_some_and(has_a_writer)
 }
 
 /// Cancels each investigator that is over.
@@ -236,6 +245,7 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
             Ok(_)
             | Err(
                 NoInvestigator::UnstickWaits
+                | NoInvestigator::MergedElsewhere
                 | NoInvestigator::Active
                 | NoInvestigator::BranchInUse
                 | NoInvestigator::Failed,

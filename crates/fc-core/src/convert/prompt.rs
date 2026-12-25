@@ -24,6 +24,7 @@ pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
     let findings = findings(state, task);
     let brief = brief_json(brief, BRIEF_SHOWN_MAX);
     let branch = task.branch();
+    let merged = merged_elsewhere(state, task);
     let unstick = task
         .unstuck_for
         .as_ref()
@@ -33,9 +34,33 @@ pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
          after each verified step with `git push`. Do not open a pull request: the factory opens \
          it from the pushed branch.\n\nWhen the work is pushed, return the structured result: \
          `outcome` is `finish`, `branch.name` is {branch} and `branch.head_sha` is what \
-         `git rev-parse HEAD` prints.\n\n{decisions}{findings}## Brief\n\n{brief}\n{unstick}",
+         `git rev-parse HEAD` prints.\n\n{decisions}{findings}{merged}## Brief\n\n{brief}\n{unstick}",
         task.task_id, task.title, task.text,
     )
+}
+
+/// What a run has to know of the pull requests of its task that somebody merged
+/// into another branch, or nothing (F6-J186).
+fn merged_elsewhere(state: &State, task: &Task) -> String {
+    let Some(repo) = state.repos.get(&task.repo) else {
+        return String::new();
+    };
+    let branch = task.branch();
+    let onto = &repo.integration_branch;
+    let merged = state.merged_elsewhere(task).filter_map(|record| {
+        let (pr, head) = (&record.pr, &record.head_sha);
+        let into = &record.observation.as_ref()?.base;
+        Some(format!(
+            "## Merged into another branch\n\nSomebody merged {pr} of this task into `{into}` and \
+             not into `{onto}`, at the head {head}. The task is done when the work is on `{onto}`, \
+             and this run brings it there. {branch} can be gone from GitHub since that merge. The \
+             branch that is checked out here can then start from `{onto}`, without the work. `git \
+             fetch origin refs/pull/{}/head` gets that head. If `{onto}` has the work already, push \
+             nothing and return `finish` with no `branch`: the factory checks that at GitHub.\n\n",
+            pr.number
+        ))
+    });
+    merged.collect()
 }
 
 /// What was decided on the questions that the row waited for, or nothing when it

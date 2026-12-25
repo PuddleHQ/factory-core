@@ -1397,6 +1397,9 @@ pub enum LandingState {
     Armed,
     Queued,
     Merged,
+    /// Merged into a branch that is not the integration branch, so the work of
+    /// its row has not landed (F6-J186).
+    MergedElsewhere,
     Red,
     QueueFailed,
     Conflict,
@@ -1487,7 +1490,8 @@ pub enum DisarmReason {
     HeadMoved,
     /// A live attempt holds the PR and may push a head nobody attested.
     LiveAttempt,
-    /// Auto-merge is on with no arm of the core behind it.
+    /// Auto-merge is on with no arm of the core behind it. One ends when its
+    /// row does, and while the base is not the integration branch.
     NotArmed,
     /// The core armed the head, and its repo came to require `review` before
     /// the core had a passing verdict on it (F6-J61).
@@ -1608,6 +1612,7 @@ pub enum PrecheckRule {
 #[serde(rename_all = "kebab-case")]
 pub enum UnlinkReason {
     ClosedUnmerged,
+    MergedElsewhere,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1649,6 +1654,9 @@ pub enum AlertKind {
     PrNotQueued,
     /// The lander's pre-check refuses the head (F6-J71).
     PrRefused,
+    /// Somebody merged the PR into a branch that is not the integration branch,
+    /// and its row waits for a person (F6-J186).
+    PrMergedElsewhere,
     PrUnreadable,
     /// Rows wait because GitHub does not show which files the PR changes
     /// (F4-J52).
@@ -1720,6 +1728,7 @@ impl AlertKind {
             | Self::PrQueueFailed
             | Self::PrNotQueued
             | Self::PrRefused
+            | Self::PrMergedElsewhere
             | Self::PrUnreadable
             | Self::PrFilesUnknown
             | Self::PrUnjudged

@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 53;
+pub const STATE_VERSION: u32 = 54;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -895,6 +895,9 @@ pub enum Leftover {
     Nothing,
     /// Commits that no merged pull request brought to the integration branch.
     Commits,
+    /// Nothing, but the integration branch lacks what a pull request of the
+    /// task brought to another branch (F6-J186).
+    MergedElsewhere,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1139,7 +1142,10 @@ impl LandingRecord {
     /// Whether GitHub neither merged nor closed the PR, as last observed.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        !matches!(self.state, LandingState::Merged | LandingState::Closed)
+        !matches!(
+            self.state,
+            LandingState::Merged | LandingState::MergedElsewhere | LandingState::Closed
+        )
     }
 
     /// The `pr.close_requested` that waits for its `pr.closed`. Until then the
@@ -1490,6 +1496,26 @@ impl State {
             .is_some_and(|(_, attempt)| attempt.state.is_live())
     }
 
+    /// The pull requests of the row that somebody merged into a branch that is
+    /// not the integration branch, with no later one that brings the work there
+    /// (F6-J186). Also those that the row lost since, because it ran again.
+    pub fn merged_elsewhere<'a>(
+        &'a self,
+        task: &'a Task,
+    ) -> impl Iterator<Item = &'a LandingRecord> {
+        self.landings.iter().filter(|record| {
+            record.task_id == task.task_id
+                && record.state == LandingState::MergedElsewhere
+                && !task.prs.iter().any(|pr| pr.number > record.pr.number)
+        })
+    }
+
+    /// Whether the row waits for a person because of such a merge.
+    pub(crate) fn waits_after_merge_elsewhere(&self, task: &Task) -> bool {
+        let mut merged = self.merged_elsewhere(task);
+        merged.any(|record| task.prs.contains(&record.pr))
+    }
+
     /// The row whose live attempt can push to the branch of `owner`: `owner`
     /// itself, or a fix row of its pull request (F6-J160). While there is one,
     /// nothing on that branch is armed, reviewed or called stuck.
@@ -1746,9 +1772,10 @@ impl State {
     /// clears a `blocked: not-reproducible` row with such a PR too (F6-J103), and
     /// a `running` one whose armed PR does not get into the merge queue (F6-J95),
     /// whose PR GitHub does not let the core open (F6-J36), whose head does not
-    /// get its `review` status (F6-J44), or whose head's last review failed
-    /// (F6-J34). It needs a task with no live attempt, since the new job writes
-    /// the task's branch (G11).
+    /// get its `review` status (F6-J44), whose head's last review failed
+    /// (F6-J34), or whose PR somebody merged into another branch (F6-J186). It
+    /// needs a task with no live attempt, since the new job writes the task's
+    /// branch (G11).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -1768,6 +1795,7 @@ impl State {
                             | LandingState::Conflict
                             | LandingState::QueueFailed
                             | LandingState::Refused
+                            | LandingState::MergedElsewhere
                     ) || landing.stall().is_some()
                 })
         };
@@ -1810,7 +1838,8 @@ impl State {
             | TaskState::Done { .. }
             | TaskState::Dropped { .. }) => Err(Refused(format!(
                 "{task_id} is {other:?}: unstick needs blocked relaunch-cap, or running or \
-                 blocked with a red, conflicting, queue-failed, refused or unqueued PR"
+                 blocked with a red, conflicting, queue-failed, refused or unqueued PR, or \
+                 one that was merged into another branch"
             ))),
         }
     }

@@ -914,6 +914,46 @@ fn a_draft_or_a_wrong_base_is_refused_once_per_change_and_armed_when_it_is_right
     }
 }
 
+/// GitHub would merge the pull request into the other branch by the arm of the core
+/// (F6-J186).
+#[test]
+fn a_change_of_the_base_ends_the_arm_until_the_base_is_back() {
+    let queued = PrObserved {
+        queue_entry: Some(QueueEntry {
+            state: "QUEUED".into(),
+            commit_sha: None,
+        }),
+        ..observation(HEAD, Some(Conclusion::Success))
+    };
+    for held in [auto_merge_on(HEAD, Some(Conclusion::Success)), queued] {
+        let (mut sim, _) = armed_at_head();
+        sim.input(observed(held.clone()));
+
+        let on_change = sim.input(observed(PrObserved {
+            base: "release".into(),
+            ..held
+        }));
+        let mut on_disarm = sim.input(disarmed(HEAD, DisarmReason::NotArmed));
+        on_disarm.extend(sim.input(observed(PrObserved {
+            base: "release".into(),
+            ..observation(HEAD, Some(Conclusion::Success))
+        })));
+        let on_return = sim.input(green(HEAD));
+
+        let fact = "base release, integration branch main";
+        assert_eq!(on_change, [disarm_requested(HEAD, DisarmReason::NotArmed)]);
+        assert_eq!(on_disarm, stuck(HEAD, PrecheckRule::P2, fact));
+        assert_eq!(
+            on_return,
+            [
+                arm_requested(HEAD),
+                stuck_cleared(HEAD, PrecheckRule::P2, fact)
+            ]
+        );
+        sim.assert_replays();
+    }
+}
+
 /// The new fact is in the log, and its alert replaces the old one.
 #[test]
 fn a_refusal_for_another_reason_replaces_the_first() {
@@ -1227,6 +1267,27 @@ fn a_live_attempt_on_an_armed_pr_disarms_it_before_it_can_push() {
     assert_eq!(on_read_back, vec![]);
     assert_eq!(landing_state(&sim), LandingState::Green);
     assert_eq!(auto_merge(&sim), AutoMerge::Off);
+}
+
+/// GitHub shows the arm that the core asked for, and the core has no read-back of
+/// it yet when the run starts.
+#[test]
+fn a_live_attempt_ends_an_arm_that_has_no_read_back_yet() {
+    let (mut sim, _) = linked();
+    let on_green = sim.input(green(HEAD));
+    let on_red = sim.input(observed(auto_merge_on(HEAD, STOPPED)));
+
+    let on_unstick = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "red PR".into(),
+    }));
+
+    assert_eq!(on_green, vec![arm_requested(HEAD)]);
+    assert_eq!(disarms(&on_red), vec![]);
+    assert_eq!(
+        disarms(&on_unstick),
+        vec![disarm_requested(HEAD, DisarmReason::LiveAttempt)]
+    );
 }
 
 #[test]

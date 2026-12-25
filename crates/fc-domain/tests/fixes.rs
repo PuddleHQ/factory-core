@@ -1307,9 +1307,12 @@ fn the_end_of_the_pull_request_clears_the_wait_of_a_fix_row_for_room() {
 
 // ---------- random runs ----------
 
-/// PR 7 as GitHub has it.
+/// The last pull request of T-1 as GitHub has it.
 struct Hub {
+    number: u64,
     head: String,
+    /// Somebody can merge the pull request into another branch than `main`.
+    base: &'static str,
     state: PrState,
     auto_merge: bool,
     ci: Option<Conclusion>,
@@ -1317,6 +1320,12 @@ struct Hub {
     is_queued: bool,
     last_removal: LastRemoval,
     removals: usize,
+    /// The merges of the pull requests before it that no poll has shown.
+    unseen: Vec<PrObserved>,
+    /// The last head that a run of T-1 named.
+    named: String,
+    /// What `named` was at the last merge into `main`.
+    on_main: Option<String>,
 }
 
 impl Hub {
@@ -1328,6 +1337,31 @@ impl Hub {
             reason: reason.into(),
             failed: vec![],
         };
+    }
+
+    /// Somebody merges it into `base`. The branch can move on after that.
+    fn merges(&mut self, base: &'static str) {
+        self.state = PrState::Merged;
+        self.base = base;
+        if base == "main" {
+            self.on_main = Some(self.named.clone());
+        }
+        let mut merged = seen(self.number, &self.head);
+        merged.state = PrState::Merged;
+        merged.base = base.into();
+        self.unseen.push(merged);
+    }
+
+    /// What the core opens at the end of a run. GitHub never opens a merged one again.
+    fn opens(&mut self) {
+        if self.state == PrState::Merged {
+            self.number += 1;
+            self.auto_merge = false;
+            self.is_queued = false;
+            self.last_removal = LastRemoval::Never;
+        }
+        self.state = PrState::Open;
+        self.base = "main";
     }
 
     /// The branch of T-1 is at `head` now. GitHub merges no other one.
@@ -1343,6 +1377,8 @@ impl Hub {
 struct Walk {
     sim: Sim,
     dice: Dice,
+    /// Says which pull requests GitHub refuses to open.
+    refusals: Dice,
     hub: Hub,
     /// Whether the repo requires `review`.
     is_reviewed: bool,
@@ -1381,8 +1417,11 @@ impl Walk {
         Self {
             sim,
             dice: Dice(seed),
+            refusals: Dice(seed + 3),
             hub: Hub {
+                number: 7,
                 head: HEAD.into(),
+                base: "main",
                 state: PrState::Open,
                 auto_merge: false,
                 ci: None,
@@ -1390,6 +1429,9 @@ impl Walk {
                 is_queued: false,
                 last_removal: LastRemoval::Never,
                 removals: 0,
+                unseen: vec![],
+                named: HEAD.into(),
+                on_main: None,
             },
             is_reviewed,
             runs: Vec::new(),
@@ -1418,6 +1460,10 @@ impl Walk {
         .collect()
     }
 
+    fn pr(&self) -> PrRef {
+        pr(self.hub.number)
+    }
+
     fn input(&mut self, body: EventBody) {
         let decisions = self.sim.input(body);
         self.check(&decisions);
@@ -1437,7 +1483,7 @@ impl Walk {
         self.check_silence();
         let writers = self.writers();
         assert!(writers.len() <= 1, "two runs on one branch: {writers:?}");
-        let Some(record) = self.sim.state.landing(&pr(7)) else {
+        let Some(record) = self.sim.state.landing(&self.pr()) else {
             return;
         };
         let later = self.runs.iter().skip(self.runs_then);
@@ -1465,12 +1511,13 @@ impl Walk {
         }
         if let [(row, _)] = writers[..] {
             assert!(!record.arm_requested, "an arm while T-{row} can push");
-            // An `unstick` of the owner leaves a head in the queue (F6-J70).
-            let is_on = record.is_armed() || record.was_armed && row > 1;
+            let is_on = record.is_armed() || record.was_armed;
             let is_off = record.disarm_requested.is_some() || !record.is_open();
             assert!(!is_on || is_off, "{record:?} while T-{row} can push");
-            if row > 1 && is_on {
+            if is_on && row > 1 {
                 self.reached.insert("a fix row of an armed head");
+            } else if is_on {
+                self.reached.insert("a run of the owner of an armed head");
             }
         }
         for row in self.sim.state.tasks.values().filter(|t| t.fix_of.is_some()) {
@@ -1500,12 +1547,55 @@ impl Walk {
             };
             self.reached.insert(end);
         }
+        self.check_merged_elsewhere();
+        let record = self.sim.state.landing(&self.pr()).unwrap();
         let pr_is_closed = record.state == LandingState::Closed;
         let owner = &self.sim.state.tasks[&TaskId(1)];
-        if pr_is_closed && owner.prs.contains(&pr(7)) && !owner.state.is_terminal() {
+        if pr_is_closed && owner.prs.contains(&self.pr()) && !owner.state.is_terminal() {
             assert!(!writers.is_empty(), "nobody requeues T-1");
             self.reached
                 .insert("a close that waits for the end of a fix row");
+        }
+    }
+
+    /// The work is not on `main`. So the task is not done by that merge, and it
+    /// keeps the pull request only until it runs again or has a later one.
+    fn check_merged_elsewhere(&mut self) {
+        let state = &self.sim.state;
+        let owner = &state.tasks[&TaskId(1)];
+        let landings = || state.landings.iter().filter(|l| l.task_id == TaskId(1));
+        let last = landings().max_by_key(|record| record.pr.number).unwrap();
+        let mut merged = landings().filter(|l| l.state == LandingState::MergedElsewhere);
+        if last.state == LandingState::MergedElsewhere {
+            assert_ne!(owner.state, DONE, "the work is not on main");
+        }
+        if owner.state == DONE {
+            let on_main = self.hub.on_main.as_ref();
+            assert_eq!(on_main, Some(&self.hub.named), "not on main: {owner:?}");
+        }
+        let is_kept = merged.any(|record| owner.prs.contains(&record.pr));
+        let kind = AlertKind::PrMergedElsewhere;
+        let is_told = state.alerts.iter().any(|told| told.kind == kind);
+        if is_kept {
+            assert!(owner.prs.ends_with(std::slice::from_ref(&last.pr)));
+            let runs = self.writers().iter().any(|(row, _)| *row == 1);
+            let intent = owner.pr_intent.as_ref();
+            let is_to_open = intent.is_some_and(|open| Some(open.at.job_id) == owner.current_job);
+            assert!(!runs && !is_to_open, "{owner:?}");
+            assert_eq!(is_told, state.can_unstick(TaskId(1)).is_ok(), "{owner:?}");
+        } else {
+            assert!(!is_told, "{owner:?}");
+        }
+        if is_told {
+            self.reached
+                .insert("a merge elsewhere that waits for a person");
+        }
+        if last.state == LandingState::Merged && owner.state == DONE {
+            let mut earlier = landings().filter(|l| l.state == LandingState::MergedElsewhere);
+            if earlier.next().is_some() {
+                self.reached
+                    .insert("a task that lands after a merge elsewhere");
+            }
         }
     }
 
@@ -1514,10 +1604,12 @@ impl Walk {
     /// starts on a head that is not red any more.
     fn check_rounds(&mut self, decisions: &[EventBody]) {
         let tasks = &self.sim.state.tasks;
+        let last = self.pr();
         let rounds = || {
-            tasks
+            let all = tasks
                 .values()
-                .filter_map(|row| Some((row, row.fix_of.as_ref()?)))
+                .filter_map(|row| Some((row, row.fix_of.as_ref()?)));
+            all.filter(|(_, fix)| fix.pr == last.number)
         };
         let jobs = &self.sim.state.jobs;
         let has_run = |row: &state::Task| {
@@ -1556,7 +1648,7 @@ impl Walk {
                 if run.reason == AttemptReason::Unstick {
                     continue;
                 }
-                let record = self.sim.state.landing(&pr(7)).unwrap();
+                let record = self.sim.state.landing(&self.pr()).unwrap();
                 let head = Some(&fix.head_sha);
                 assert_ne!(head, self.taken_out.as_ref(), "a person took it out");
                 let is_red = matches!(
@@ -1595,7 +1687,7 @@ impl Walk {
     /// a push.
     fn check_silence(&mut self) {
         let state = &self.sim.state;
-        let Some(record) = state.landing(&pr(7)) else {
+        let Some(record) = state.landing(&self.pr()) else {
             return;
         };
         let is_stuck = matches!(
@@ -1606,7 +1698,7 @@ impl Walk {
                 | LandingState::Refused
         );
         let owner = &state.tasks[&TaskId(1)];
-        if !is_stuck || !owner.prs.contains(&pr(7)) || owner.state.is_terminal() {
+        if !is_stuck || !owner.prs.contains(&self.pr()) || owner.state.is_terminal() {
             return;
         }
         // The red integration branch holds the repair, and a person ends that.
@@ -1623,7 +1715,7 @@ impl Walk {
         let is_moving = !self.writers().is_empty()
             || state.tasks.values().any(launches)
             || looked_into.any(|(_, _, state)| state == at_work);
-        let subject = Subject::Pr { pr: pr(7) };
+        let subject = Subject::Pr { pr: self.pr() };
         let is_told = state.alerts.iter().any(|alert| alert.subject == subject);
         // No round starts on what the core knows from before its start.
         let seen = record.observation.as_ref().map(|seen| seen.observed_at);
@@ -1658,6 +1750,9 @@ impl Walk {
             let Subject::Task { task_id } = alert.subject else {
                 return true;
             };
+            if alert.kind == AlertKind::EffectFailing {
+                return true;
+            }
             matches!(state.tasks[&task_id].state, TaskState::Blocked { .. })
         });
         if is_held || is_moving || is_told {
@@ -1676,7 +1771,7 @@ impl Walk {
         self.effects();
         let merges = self.hub.auto_merge || self.hub.is_queued;
         if merges && self.hub.state == PrState::Open {
-            self.hub.state = PrState::Merged;
+            self.hub.merges("main");
         }
         self.poll();
         self.main_runs(Conclusion::Success);
@@ -1684,7 +1779,7 @@ impl Walk {
             let decisions = self.sim.wait(Span::hours(4));
             self.check(&decisions);
         }
-        let landing = self.sim.state.landing(&pr(7));
+        let landing = self.sim.state.landing(&self.pr());
         assert_eq!(self.silent(), Vec::<&state::Task>::new(), "{landing:?}");
     }
 
@@ -1715,7 +1810,14 @@ impl Walk {
     }
 
     fn poll(&mut self) {
-        let mut shown = seen(7, &self.hub.head);
+        for mut merged in std::mem::take(&mut self.hub.unseen) {
+            merged.observed_at = self.sim.clock;
+            self.input(observed(merged));
+        }
+        if self.hub.state == PrState::Merged {
+            return;
+        }
+        let mut shown = seen(self.hub.number, &self.hub.head);
         shown.observed_at = self.sim.clock;
         shown.state = self.hub.state;
         shown.auto_merge = self.hub.auto_merge;
@@ -1774,7 +1876,7 @@ impl Walk {
         if word == "manual" {
             // Of a head that the core never saw, GitHub does not say which head the
             // removal was of.
-            let record = self.sim.state.landing(&pr(7)).unwrap();
+            let record = self.sim.state.landing(&self.pr()).unwrap();
             let is_known = record.head_sha == self.hub.head;
             let mut shown = record.observation.clone().unwrap();
             shown.observed_at = self.sim.clock;
@@ -1831,6 +1933,11 @@ impl Walk {
             self.input(death(at, cause));
             return;
         }
+        // Somebody merges what is there while the run of T-1 works on the next head.
+        if row == 1 && self.hub.state == PrState::Open && self.dice.below(2) == 0 {
+            let base = self.one_of(&["main", "release", "release"]);
+            self.hub.merges(base);
+        }
         let sha = self.new_head();
         self.moves_to(sha.clone());
         self.attested.clone_from(&sha);
@@ -1840,13 +1947,66 @@ impl Walk {
         self.hub.conflicts = false;
         if row == 1 {
             self.input(finish_with_branch(at, &sha));
-            if self.sim.state.tasks[&TaskId(1)].pr_intent.is_some() {
-                self.hub.state = PrState::Open;
-                self.input(pr_opened(7, &sha));
+            let intent = self.sim.state.tasks[&TaskId(1)].pr_intent.as_ref();
+            if intent.is_some_and(|open| open.head_sha == sha) {
+                self.hub.named.clone_from(&sha);
+                // The merge can show while the core opens the next one.
+                if self.dice.below(3) == 0 {
+                    self.poll();
+                }
+                self.an_open(at);
             }
         } else {
-            let decisions = pushes(&mut self.sim, at, &sha);
+            let decisions = self.sim.input(fixer_pushed(at, "task/T-1", &sha));
+            assert!(decisions.contains(&head_attested(self.hub.number, &sha, at)));
             self.check(&decisions);
+        }
+    }
+
+    /// The core opens a pull request for the result of `at`. GitHub refuses one of
+    /// three until the core gives it up.
+    fn an_open(&mut self, at: AttemptRef) {
+        if self.refusals.below(3) == 0 {
+            let task_id = TaskId(1);
+            self.input(EventBody::EffectFailed(EffectFailed {
+                effect: Effect::OpenPr { task_id, at },
+                refusals: 12,
+                failing_s: 1_111,
+                reason: "GitHub answered 403: Forbidden".into(),
+            }));
+            self.reached.insert("an open that the core gave up");
+            if self.refusals.below(3) > 0 {
+                self.runs_in_vain();
+            }
+            return;
+        }
+        let before = self.hub.number;
+        self.hub.opens();
+        if self.hub.number > before {
+            self.rounds_at_the_drop = None;
+        }
+        let head = self.hub.head.clone();
+        self.input(pr_opened(self.hub.number, &head));
+    }
+
+    /// A person starts T-1 again, and each run of it dies until it is at its cap.
+    fn runs_in_vain(&mut self) {
+        self.command(unstick(1));
+        self.poll();
+        for _ in 0..3 {
+            let Some(&(1, at)) = self.writers().first() else {
+                return;
+            };
+            self.runs.push(at);
+            for body in [minted(at), accept("h1", at), started("h1", at)] {
+                self.input(body);
+            }
+            self.over.insert(at);
+            self.input(death(at, Cause::InvalidResult));
+        }
+        if self.hub.state == PrState::Merged {
+            self.reached
+                .insert("a cap after an open that the core gave up");
         }
     }
 
@@ -1888,7 +2048,7 @@ impl Walk {
     }
 
     fn a_review(&mut self) {
-        let Some((job, subject)) = active_review(&self.sim, 7) else {
+        let Some((job, subject)) = active_review(&self.sim, self.hub.number) else {
             return;
         };
         let record = &self.sim.state.jobs[&JobId(job)];
@@ -1952,6 +2112,9 @@ impl Walk {
                     reason,
                 };
                 self.input(EventBody::LanderDisarmed(LanderDisarmed { disarm, entry }));
+            } else if let Intent::OpenPr { at, .. } = intent {
+                // A core that started again tries what the last one gave up.
+                self.an_open(at);
             }
         }
     }
@@ -2015,7 +2178,13 @@ impl Walk {
                     PrState::Open,
                     PrState::Merged,
                 ];
-                self.hub.state = self.one_of(&states);
+                match self.one_of(&states) {
+                    PrState::Merged => {
+                        let base = self.one_of(&["main", "release", "release"]);
+                        self.hub.merges(base);
+                    }
+                    state @ (PrState::Open | PrState::Closed) => self.hub.state = state,
+                }
                 self.hub.is_queued = false;
                 self.taken_out = None;
             }
@@ -2079,6 +2248,7 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
         reached.append(&mut walk.reached);
     }
     let all = [
+        "a cap after an open that the core gave up",
         "a close that waits for the end of a fix row",
         "a drop that left the rest to a person",
         "a fix row of a closed pull request",
@@ -2091,6 +2261,7 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
         "a fix row that the owner overtook",
         "a head that a person took out",
         "a lost run that holds a green head",
+        "a merge elsewhere that waits for a person",
         "a removal that GitHub names late",
         "a repair that waits for a hard STOP",
         "a round for a block",
@@ -2098,9 +2269,12 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
         "a round for a conflict",
         "a round for a queue removal",
         "a round that waits for the end of a STOP",
+        "a task that lands after a merge elsewhere",
+        "a run of the owner of an armed head",
         "a third round",
         "an arm",
         "an arm after a removal",
+        "an open that the core gave up",
     ];
     assert_eq!(reached, BTreeSet::from(all));
 }
@@ -2111,8 +2285,8 @@ fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_0_to_
 }
 
 #[test]
-fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_30_to_59() {
-    no_head_is_armed_beside_a_run(30..60);
+fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_28_to_59() {
+    no_head_is_armed_beside_a_run(28..60);
 }
 
 #[test]
@@ -2121,8 +2295,8 @@ fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_60_to
 }
 
 #[test]
-fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_90_to_125() {
-    no_head_is_armed_beside_a_run(90..126);
+fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_85_to_125() {
+    no_head_is_armed_beside_a_run(85..126);
 }
 
 #[test]

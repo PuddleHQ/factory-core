@@ -168,15 +168,17 @@ pub enum StopCommand {
 pub enum TaskCommand {
     Add(TaskAdd),
     /// Clear a red, conflicting, queue-failed or refused PR, one that cannot be
-    /// opened, one that GitHub does not queue, or a relaunch-cap block, with a
-    /// new worker job.
+    /// opened, one that GitHub does not queue, one that was merged into another
+    /// branch than the integration branch, or a relaunch-cap block, with a new
+    /// worker job.
     Unstick {
         task: String,
         /// Write a text that starts with a hyphen as `--reason=-x`.
         #[arg(long)]
         reason: String,
     },
-    /// End a queued, paused or blocked task whose work is not needed. This is
+    /// End a queued, paused or blocked task whose work is not needed, or a
+    /// running one whose pull request was merged into another branch. This is
     /// final. The drop of a task that repairs a pull request also ends the
     /// automatic repairs of that pull request, and leaves it open.
     Drop {

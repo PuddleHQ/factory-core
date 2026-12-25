@@ -302,6 +302,11 @@ impl GitHub for Scripted {
         self.fake.branch_head(repo, branch, base).await
     }
 
+    async fn has_commit(&self, repo: &RepoName, base: &str, sha: &str) -> fc_github::Result<bool> {
+        self.enter("has_commit")?;
+        self.fake.has_commit(repo, base, sha).await
+    }
+
     async fn create_pr(&self, pr: &NewPr) -> fc_github::Result<PrHandle> {
         self.enter("create_pr")?;
         let created = self.fake.create_pr(pr).await;
@@ -1130,6 +1135,13 @@ async fn finish_unnamed(writer: &Writer, base: &str) -> AttemptRef {
     enrol(writer).await;
     until(writer, settings_applied).await;
     let at = dispatch_one(writer).await;
+    report_unnamed(writer, at, base, false).await;
+    at
+}
+
+/// Runs the attempt `at` of T-1 to a `finish` that names no branch. The daemon
+/// found no branch, or could not read it.
+async fn report_unnamed(writer: &Writer, at: AttemptRef, base: &str, branch_absent: bool) {
     until(writer, |state| {
         state.attempt(at).is_some_and(|a| !a.tokens.is_empty())
     })
@@ -1164,13 +1176,12 @@ async fn finish_unnamed(writer: &Writer, base: &str) -> AttemptRef {
         payload,
         exit: Exit::default(),
         totals: Totals::default(),
-        branch_absent: false,
+        branch_absent,
         branch_attestation: None,
         result_resumed: false,
         raw_tail_ref: None,
     };
     input(writer, EventBody::ResultReceived(result)).await;
-    at
 }
 
 /// Issue 116: GitHub is away for the daemon's read and for the core's. The
@@ -1218,6 +1229,7 @@ async fn a_result_waits_for_github_to_say_what_is_on_its_branch() {
                 sha: TASK_HEAD.into(),
                 unmerged: true,
             }),
+            lacks_merged: false,
         })]
     );
     assert_eq!(gh.count("branch_head"), 9);
@@ -5642,6 +5654,127 @@ async fn a_linked_pr_with_another_base_is_updated_and_gets_no_second_one() {
     let world = gh.fake.world().unwrap();
     assert_eq!(world.repos[&repo()].prs.len(), 1);
     assert_eq!(writer.state().tasks[&TaskId(1)].prs, [pr()]);
+}
+
+/// Somebody merged the pull request into `release`, so the work is not on
+/// `main`. The next run opens a second pull request (F6-J186, issue 121).
+#[tokio::test]
+async fn a_pr_merged_into_another_branch_waits_for_an_unstick_that_opens_a_new_one() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    change_the_pr(&gh, |pr| pr.base = "release".into());
+    merge_the_head(&gh);
+
+    assert_eq!(poll_once(&db, &gh, &writer).await, "gh.pr_observed");
+    let shown = status_of_core(&writer).await.tasks[0].clone();
+    let alerts = alert_kinds(&writer.state());
+    let unstick = TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "main needs it".into(),
+    };
+    input(&writer, EventBody::TaskUnstuck(unstick)).await;
+    let state = writer.state();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    let second = AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    };
+    report_finish_at(&writer, &gh, second, 1, PUSHED_HEAD, serde_json::json!([])).await;
+    recorded_nth(&db, &writer, 1, |b| matches!(b, EventBody::PrOpened(_))).await;
+
+    assert_eq!(
+        (shown.state.as_str(), shown.prs[0].landing_state.as_str()),
+        ("running", "merged-elsewhere")
+    );
+    assert_eq!(alerts, [AlertKind::PrMergedElsewhere]);
+    let repo = repo();
+    assert_eq!(
+        writer.state().tasks[&TaskId(1)].prs,
+        [PrRef { repo, number: 2 }]
+    );
+}
+
+/// GitHub deletes the branch with the merge into `release`. So a run that starts
+/// from `main` finds no branch, and the core asks whether `main` has the work.
+#[tokio::test]
+async fn a_task_merged_into_another_branch_ends_without_a_push_only_once_main_has_the_work() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    change_the_pr(&gh, |pr| pr.base = "release".into());
+    merge_the_head(&gh);
+    let set_branch = |name: &str, head: Option<&str>| {
+        let change = |world: &mut fc_github::World| {
+            let branches = &mut world.repos.get_mut(&repo()).unwrap().branches;
+            branches.remove(name);
+            branches.extend(head.map(|head| (name.to_owned(), head.to_owned())));
+        };
+        gh.fake.with_world(change).unwrap();
+    };
+    set_branch("task/T-1", None);
+    assert_eq!(poll_once(&db, &gh, &writer).await, "gh.pr_observed");
+    let unstick = TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "look again".into(),
+    };
+    input(&writer, EventBody::TaskUnstuck(unstick)).await;
+    let current = |state: &fc_domain::State| {
+        let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+        AttemptRef {
+            job_id: job.job_id,
+            attempt: attempt.no,
+        }
+    };
+    let second = current(&writer.state());
+
+    report_unnamed(&writer, second, MAIN_HEAD, true).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::ResultRefused(_))).await;
+    let asked = gh.count("has_commit");
+    until(&writer, |state| current(state) != second).await;
+    set_branch("main", Some(MERGE_COMMIT));
+    report_unnamed(&writer, current(&writer.state()), MAIN_HEAD, true).await;
+
+    until(&writer, |state| is_done(state, 1)).await;
+    // The merge commit and the head, and then the merge commit alone.
+    assert_eq!((asked, gh.count("has_commit")), (2, 3));
+    assert_eq!(gh.count("create_pr"), 1);
+}
+
+/// Commits of its own decide on the result, so what was merged elsewhere is no
+/// question then.
+#[tokio::test]
+async fn a_branch_with_unmerged_commits_costs_no_question_about_the_merge_elsewhere() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    change_the_pr(&gh, |pr| pr.base = "release".into());
+    merge_the_head(&gh);
+    assert_eq!(poll_once(&db, &gh, &writer).await, "gh.pr_observed");
+    let unstick = TaskUnstuck {
+        task_id: TaskId(1),
+        reason: "look again".into(),
+    };
+    input(&writer, EventBody::TaskUnstuck(unstick)).await;
+    let state = writer.state();
+    let (job, attempt) = state.current_attempt(&state.tasks[&TaskId(1)]).unwrap();
+    let second = AttemptRef {
+        job_id: job.job_id,
+        attempt: attempt.no,
+    };
+
+    report_unnamed(&writer, second, MAIN_HEAD, false).await;
+    let read = recorded_nth(&db, &writer, 0, |b| matches!(b, EventBody::BranchRead(_))).await;
+
+    let EventBody::BranchRead(read) = read.body else {
+        panic!("not a read: {read:?}");
+    };
+    assert_eq!(read.head.map(|head| head.unmerged), Some(true));
+    assert!(!read.lacks_merged);
+    assert_eq!(gh.count("has_commit"), 0);
 }
 
 /// GitHub refused the pull request of T-1, and then the row ended. A person

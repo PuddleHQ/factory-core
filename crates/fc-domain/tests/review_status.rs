@@ -982,14 +982,15 @@ fn an_unstick_takes_a_task_whose_heads_status_cannot_be_posted() {
     assert!(sim.state.can_unstick(TaskId(2)).is_err());
 }
 
-/// The core armed the head and the queue holds it. Then its row leaves
-/// `running`, so the head is not the core's to land any more (F6-J70).
+/// The core armed the head and the queue holds it. Its status is given up, so
+/// `unstick` takes the row, and the queue is not to merge the head under that run
+/// (F6-J187). The row then leaves `running`, and the head stays out.
 #[test]
-fn a_queued_head_is_taken_out_once_when_its_row_leaves_running() {
+fn a_queued_head_is_taken_out_once_when_a_run_of_its_row_starts() {
     let mut sim = passed_and_armed();
     sim.input(in_queue(HEAD, None));
     sim.input(failed(HEAD, 12, 1_111));
-    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
+    let on_unstick = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "push another commit".into(),
     }));
@@ -999,16 +1000,18 @@ fn a_queued_head_is_taken_out_once_when_its_row_leaves_running() {
     let disarm = LanderDisarm {
         pr: pr(7),
         head_sha: HEAD.into(),
-        reason: DisarmReason::NotArmed,
+        reason: DisarmReason::LiveAttempt,
     };
 
     let on_death = sim.input(death(at, Cause::Network));
     sim.input(took_out(disarm.clone()));
     let after = sim.input(observed(seen(7, HEAD)));
 
-    assert!(!names(&while_live).contains(&"lander.disarm_requested"));
+    for later in [while_live, on_death] {
+        assert!(!names(&later).contains(&"lander.disarm_requested"));
+    }
     assert_eq!(
-        on_death
+        on_unstick
             .iter()
             .filter(|body| body.type_name() == "lander.disarm_requested")
             .collect::<Vec<_>>(),

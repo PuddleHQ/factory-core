@@ -665,6 +665,18 @@ impl GitHub for FileFake {
         })
     }
 
+    /// The fake knows no ancestry: a branch has its head, and the merge commit
+    /// of each pull request that merged into it.
+    async fn has_commit(&self, repo: &RepoName, base: &str, sha: &str) -> Result<bool> {
+        self.call(|world| {
+            let repo = repo_mut(world, repo)?;
+            let merged = repo.prs.iter().filter(|pr| pr.base == base);
+            let mut commits = merged.filter_map(|pr| pr.merge_commit.as_deref());
+            let is_head = repo.branches.get(base).is_some_and(|head| head == sha);
+            Ok(is_head || commits.any(|commit| commit == sha))
+        })
+    }
+
     async fn create_pr(&self, new: &NewPr) -> Result<PrHandle> {
         self.call(|world| {
             let repo = repo_mut(world, &new.repo)?;

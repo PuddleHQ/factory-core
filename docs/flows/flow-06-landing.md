@@ -62,7 +62,8 @@ core's own arm events (**judgment**, F6-J1):
 | `refused` | the pre-check refused the head (§4); holds until the head or the refused fact changes (F6-J71) |
 | `armed` | auto-merge enabled by the core's `lander.armed` for this head (the record keeps that head; GitHub pins none, J125), and the core's own review verdict on it passes [MWE] |
 | `queued` | in the merge queue, or just merged by it while GitHub still shows the PR as open (§5, F6-J120) |
-| `merged` | GitHub reports it merged, with the merge commit |
+| `merged` | GitHub reports it merged into the integration branch, with the merge commit |
+| `merged-elsewhere` | GitHub reports it merged into another branch, so the work has not landed (§7, F6-J186) |
 | `red` | a required check failed on the head, or the core's own review verdict on it is `block` [MWE] |
 | `queue-failed` | removed from the merge queue without a merge, also when no poll saw the entry (§5, F6-J120) |
 | `conflict` | GitHub reports a merge conflict with the base |
@@ -81,7 +82,7 @@ own pass, without a new observation. A PR that was seen before the ruleset was r
 not stay `open` until its next change. And a ruleset that starts to require `review` takes
 `green` and `armed` from a head without a verdict at once. Otherwise P8 would refuse that head, with an alert for one that only waits for its review (§4). An arm that was requested and not
 read back is forgotten then, and one that was read back is taken back (§5, F6-J61).
-When several states fit, the first of this order holds: `merged`, `closed`, `conflict`,
+When several states fit, the first of this order holds: `merged` or `merged-elsewhere`, `closed`, `conflict`,
 `queued`, `queue-failed`, `red`, `refused`, `armed`, `green`, `open`.
 
 **GitHub observation** — `{repo, pr, head_sha, base, state, mergeable, checks[{name,
@@ -517,7 +518,7 @@ and that includes the fix for a broken core
     alert clears when they agree again, the head changes, or the PR merges or closes. The PR keeps the
     landing state of the core's verdict.
   - The observation that shows the merge finds no `pass` or `notes` of the core on the merged
-    head, on a repo that requires `review`. This is judged once, at that observation, so a
+    head, on a repo that requires `review`. A merge into another branch is none (F6-J186). This is judged once, at that observation, so a
     repo that starts to require `review` later raises nothing for its old PRs. A PR that merged
     just before, and whose merge no poll had seen when one showed `review`, does get it. The alert
     does not clear, and the row is still `done`. Nobody can take this alert away in the MWE,
@@ -1119,6 +1120,18 @@ point fails the start of the core and of the daemon.
    when the STOP ends. The core stopped or lost GitHub's answer in between: no arm, and an alert.
 7. End to end: removed, armed again, removed, repaired, merged, with no word of a person.
 
+**17. What the landing rules left open** (F6-J186 to F6-J188):
+
+1. The PR of a `running` row merges into another branch: the row stays `running`, and one alert names both
+   branches. `unstick` brings a second PR, and the row is `done` with the merge of that one. A drop ends the
+   row. A run that finds the work on the integration branch ends it as `done`, and one that only says so does not.
+2. The same with a live run of the row, with one of a fix row, and with a `blocked` row. The merge shows while the
+   core opens the next PR, or after that: the row ends with the next one. An old log with both PRs in `prs` too.
+   A row that waits for a person holds no file and no place in its area.
+3. GitHub shows a conflict while the queue holds the head by the core's arm, and `unstick` starts a run: the
+   head goes out of the queue in that pass, and is not armed while the run lives.
+4. A required check of an armed head runs again, and a landing STOP starts and ends: no arm before the check passes.
+
 ## 4. Lander pre-check
 
 Run by the core on the PR's head **before arming**, and before its review where the repo
@@ -1220,16 +1233,19 @@ that has a landing record but no running task.
   if it is there, and records the read-back as `lander.disarmed`, which says whether
   it took an entry out (F6-J185), in four
   cases: the head is no longer the armed one (`head-moved`); a live attempt
-  holds the PR and could push a head nobody attested (`live-attempt`);
-  auto-merge is on with no arm of the core behind it (`not-armed`); the core armed
+  holds the PR and could push a head nobody attested (`live-attempt`), also when the queue holds
+  the head by the core's arm (F6-J187);
+  auto-merge is on with no arm of the core behind it, or the base of an armed PR is not the
+  integration branch any more (`not-armed`, F6-J186); the core armed
   the head, and the repo requires `review` with no passing verdict of the core on
   it (`unreviewed`, [MWE], F6-J61). An arm is the core's only while a `running`
   task links the PR, and its read-back counts only while its request stands. Any
   other auto-merge is `not-armed` (F6-J70). `unreviewed` and an arm that outlived its
-  `running` task also take a head out that the queue holds by the core's arm. No head is
-  armed while auto-merge is still on from before. After the read-back the new
+  `running` task or its base also take a head out that the queue holds by the core's arm. No head is
+  armed while auto-merge is still on from before. After the read-back the
   head is pre-checked like any other and armed when it is green
-  (**judgment**, F6-J7). A head the core took out of the queue this way is not
+  (**judgment**, F6-J7). A required check of the same head can run again by then. The head is `open`
+  until it passes (F6-J188). A head the core took out of the queue this way is not
   a queue failure, from the `lander.disarm_requested` on: an observation that
   comes between the dequeue and the `lander.disarmed` read-back finds the
   queue empty and is not read as `queue-failed`. A fifth case is an arm that
@@ -1237,8 +1253,8 @@ that has a landing record but no running task.
   (`landing-stop`, below).
 - **[MWE] A fixer row holds the PR like its owner** (**judgment**, F6-J160). While the owner or a
   fixer row of its PR has a live attempt, the core arms nothing on the branch, starts no review of
-  its head, and calls the PR neither red nor refused in an alert. A fixer row that starts also takes
-  a head out that the queue holds by the core's arm.
+  its head, and calls the PR neither red nor refused in an alert. A run that starts, of either row, also
+  takes a head out that the queue holds by the core's arm (F6-J187).
 - **[MWE] A lost run of a fixer row holds the head too** (**judgment**, F6-J167). A run is lost when
   the core ended it and its host never said that it is over: nobody answered its kill, its host or
   the session of its host was lost, or it got its order to start and never did. It can still push. So
@@ -1778,7 +1794,7 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   |---|---|
   | all but the last | a restart of the core, which is how a new token or a new config comes in; `core effect retry --reason <text>` |
   | the arm | a new head, or a head that turns green again: that is a new arm |
-  | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98) |
+  | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98). Once its job started, the request that was given up holds the row no more (**judgment**, F6-J189) |
   | the `review` status of a head | a new head, when that has its own verdict. `core task unstick` brings one: it takes a `running` task when this alert stands for the head of its PR (**judgment**, F6-J44) |
   | the `review` status of a queue commit | a new queue commit. The queue takes an entry out whose required check does not come in time, and the PR is then `queue-failed` (§5), which `unstick` takes |
   | the close of a pull request | the end of that pull request on GitHub. When somebody closes it there, or it merges, the core only has to read it (F6-J142) |
@@ -1812,11 +1828,13 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
 ## 7. Done semantics
 
 - **A task's PR work is done when GitHub says merged.** A `running` row whose
-  every PR in `prs` is `merged` and with no landing in progress closes `done` by
+  every PR in `prs` is `merged`, into the integration branch (**judgment**, F6-J186), and with no landing in progress closes `done` by
   the computed path, provided its brief validates (confirmed, flow 1 §2:
   "computed: every PR in `prs` merged and no land process"; brief, T-3029). A
   worker's `finish` result alone never closes a row that has a PR (refusal 6).
   A row that is `blocked` at its relaunch cap closes the same way (F5-J147).
+  It stays `blocked` when it lost a PR that was merged into another branch and no later PR brought that
+  work (F6-J186).
 - **[MWE] A fix counts only when the integration branch is green.** After the merge a fix row
   closes `done` at the first completed run that is news on the integration branch, when no workflow
   with such a run fails (**judgment**, F6-J10, F6-J165). A run is news when its commit
@@ -1835,6 +1853,27 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   the row links it again, a fresh landing record replaces the closed one (F6-J53).
   If no row links it again, the old record stands, and no task has the PR. The core
   then arms nothing on it, and turns off auto-merge that is on (F6-J70).
+- **A PR that somebody merged into another branch** (**judgment**, F6-J186). The work is not on the
+  integration branch, so the row is not `done`. It stays `running`. While it waits for a person, it holds no
+  file and no place in its area ([flow 4 §4](flow-04-scheduling.md#4-the-gates)). The core leaves the merge as it is and starts nothing by itself. The alert `pr-merged-elsewhere` names
+  both branches and the two ways on:
+  - `core task unstick` starts a run, which brings the work to the integration branch with a new PR. The
+    old PR leaves `prs` as the run starts (`task.pr_unlinked`, `merged-elsewhere`), because the row could never be `done` with
+    it. It also leaves when the merge shows while the core opens the next PR of the row, or once that one is linked. An
+    earlier PR of the row that landed does not bring the work of a later one, so the later one stays and waits.
+  - The prompt of the run names the PR, both branches and the merged head. It says that GitHub can have deleted the
+    branch of the row, and how to fetch that head.
+  - If somebody merged the other branch into the integration branch meanwhile, the run finds nothing left to do and
+    names no branch. The row is then `done` once GitHub shows that the integration branch has the merge commit or the
+    merged head ([flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload)). Otherwise the result is refused, and the third refusal
+    ends in `relaunch-cap`.
+  - `core task drop` ends the row, when the work belongs on the other branch alone.
+  - A row that is `blocked` as `not-reproducible` or at the relaunch cap gets the same alert. At the cap it gets no
+    investigator, and one at work is cancelled: its verdict could start the row before the person decides. The alerts
+    `relaunch-cap` and `subject-job-failed` of that cap end, so one alert stands. One that
+    is `queued`, or has a live attempt, gets none, because its run brings a PR of its own. A `paused` row waits
+    for the user anyway.
+  - The fix rows of the PR end as after a close.
 - **[MWE] The core closes the PRs of a row that ends without merging them**
   (**judgment**, F6-J14). A row can end with an open PR in two ways: it closes
   `done` with `finished_by`, for example after a redesign, or it is dropped. Its
@@ -1863,7 +1902,7 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
     (F6-J144).
   - *A PR that somebody opens again afterwards* stays open (F6-J141).
   - *A PR that a person opens from the branch* after the row ended is not the core's (F6-J140).
-- **[MWE] A `fix_of` row whose PR is closed, by anyone, is dropped** with reason
+- **[MWE] A `fix_of` row whose PR is closed, by anyone, or merged into another branch, is dropped** with reason
   `pr-closed`, also while it is `running`. The core cancels its attempt
   (**judgment**, F6-J14). A fix counts only after its PR has merged, so the row
   could never be `done`. The owner is unlinked and goes back to the queue once that
@@ -1955,6 +1994,7 @@ progress.)
 | `queue-failed` | an alert; the driver's `unstick` (J80) | the head is armed again, and then a fixer round. `pr-queue-failed` when neither starts (§5, F6-J180) | — |
 | `armed`, and not in the merge queue for too long (§5) | an alert, `pr-not-queued`; it ends when GitHub queues the head, or with the driver's `unstick` (F6-J95). A landing STOP, a conflict, a refusal and a missing `review` end it too, because then no arm of the head stands or follows | same | same |
 | `refused` by the pre-check (§4), and no live attempt on the PR | an alert, `pr-refused`; the driver's `unstick`, or the end of the fact, such as a draft made ready (F6-J71). For a row that rests or ended the alert says what is left (§4, F6-J103) | same, but for P3 | same |
+| `merged-elsewhere`: merged into another branch than the integration branch | an alert, `pr-merged-elsewhere`; the driver's `unstick` or `core task drop` (§7, F6-J186) | same; its open `fix_of` rows are dropped | same |
 | `closed` unmerged by a non-core actor | requeue fresh, not counted (§7; J80) | same; its open `fix_of` rows are dropped (F6-J14) | same |
 | precheck `refused` (P3) | — | a P0 fixer row (§4) | — |
 | red develop | an alert | an alert | a P0 red-develop fixer row at once (flow 1 §3) |
@@ -2077,11 +2117,12 @@ one, because no check failed. The command stays surgical and needs an open surge
 | `open` → `refused` [MWE] | pre-check | the head lacks only the core's verdict, and P1 to P7 refuse it | §4 | judgment (F6-J100) |
 | `refused` → `green` or `open` | any event | the pre-check no longer gives this refusal | pre-check again if it is green (§4) | judgment (F6-J71) |
 | `green` → `armed` | `lander.armed` | pre-check passed; no hold; auto-merge off before | auto-merge on, the armed head recorded | confirmed |
-| `armed` → `green` | `lander.disarmed` | the head moved, a live attempt holds the PR, the core did not arm it, no `running` task links it any more, GitHub did not queue it, or a landing STOP is on (§5) | auto-merge off; pre-check again | judgment (J125) |
+| `armed` → `green`, or `open` while a required check runs again (F6-J188) | `lander.disarmed` | the head moved, a live attempt holds the PR, the core did not arm it, no `running` task links it any more, its base is not the integration branch (F6-J186), GitHub did not queue it, or a landing STOP is on (§5) | auto-merge off; pre-check again | judgment (J125) |
 | `green`/`armed` → `open` | `gh.rules_observed` [MWE] | the ruleset starts to require `review`, and the core has no verdict on the head | the arm is taken back (§5) | judgment (F6-J27, F6-J61) |
 | `armed`/`queued` → `queue-failed` | `lander.disarmed` | the disarm took no entry out, and the head was in the queue or GitHub named a removal meanwhile | §5 | judgment (F6-J185) |
 | `armed` → `queued` | observation | queue entry present | — | judgment |
-| `queued` → `merged` | observation | `merged` with a merge commit | flow 1 computed `done`; cleanup | confirmed (G9) |
+| `queued` → `merged` | observation | `merged` with a merge commit, into the integration branch (**judgment**, F6-J186) | flow 1 computed `done`; cleanup | confirmed (G9) |
+| any open state → `merged-elsewhere` | observation | `merged`, and the base is not the integration branch | the row waits for a person (§7) | judgment (F6-J186) |
 | `queued` → `queue-failed` | observation | removed from the queue | §5 | verified (T-2870) |
 | `green`/`armed` → `queue-failed` | observation | GitHub names a new removal, and an arm of the core stands or is asked for | §5 | judgment (F6-J120) |
 | `queue-failed` → `green` | `lander.arm_requested` | green by itself, no person took it out, and no arm for that word yet (§5) | the word is kept, and the head is armed again | judgment (F6-J180) |
@@ -2103,7 +2144,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.open_requested` | decision | core | `task_id`, `job_id`, `attempt`, `repo`, `branch`, `head_sha` |
 | `pr.opened` / `pr.updated` | input (read-back) | GitHub via core | `task_id`, `repo`, `number`, `head_sha` |
 | `task.pr_linked` | decision | core | `task_id`, `repo`, `number` — the one event that adds a PR to `prs` (J93) |
-| `task.pr_unlinked` | decision | core | `task_id`, `repo`, `number`, `reason` (`closed-unmerged`) (J80) |
+| `task.pr_unlinked` | decision | core | `task_id`, `repo`, `number`, `reason`: `closed-unmerged` (J80) or `merged-elsewhere` (F6-J186) |
 | `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93). The landing record keeps the last one |
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14). `pr.closed` has the head that GitHub closed or merged, and `merge_commit_sha`, which is set when GitHub merged first (F6-J143) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (where it is posted: the head or the queue commit), `head_sha` (the head that was judged), `state`: `success` or `failure`, `judgment_id` (§3.3; F6-J28) [MWE] |
@@ -2123,7 +2164,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm`, `disarm` or `post-status`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
 | `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
 | `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-merged-elsewhere` (F6-J186), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -2153,7 +2194,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
    code path (verified, D-229; confirmed, merge queue; the fallback merge of §3
    only where the queue is not available, J84).
 6. **`done` for a row with a PR before GitHub reports the PR merged** — refused;
-   done is computed from recorded observations (confirmed, G9; flow 1 §2). A
+   done is computed from recorded observations (confirmed, G9; flow 1 §2). A merge into
+   another branch than the integration branch does not count (F6-J186). A
    `finished_by` close is the exception, and the core then closes the PR (F6-J14).
 7. **A fix row `done` before the next integration-branch run is green** — refused
    (verified, `ci-fix` trap; flow 1 refusal 14).
@@ -2866,8 +2908,7 @@ it.
   owner attests after it takes its place. Rejected: the head of the younger job, because the number of a job
   says when it was created and not who pushed last. Rejected: P1 takes any head that some attempt
   attested, because an older head can come back with a force-push. A fix row that starts also takes a head
-  out of the queue that the core armed. For an attempt of the owner that stays as it was, because an
-  `unstick` needs a PR that is not in the queue.
+  out of the queue that the core armed. F6-J187 does the same for an attempt of the owner.
 - **F6-J161** (2026-12-24): one row at a time writes the branch, in the order of §7. The run that
   lives goes first, so no run is ever stopped for a row that waits. The owner comes before a waiting
   fix row, because a person asked for that run or it began before the round. Rejected: the later fix row waits
@@ -3045,6 +3086,46 @@ it.
   and removes the head between two polls, before GitHub named the core's own. Or the removal is in the first answer
   about a new head, because GitHub does not say which head it was of. The core then arms the head once.
   An event stored before v2 reads as `taken-out`, which is how the core took it then.
+- **F6-J186** (2026-12-25, issue 121): a merge into another branch than the integration branch does not end the row, and
+  the row waits for a person. Before, it was `done`, and nobody heard that the work was missing. Somebody with write
+  access changed the base and merged, so it was a decision, and the core does not know whether the work is to go to
+  the integration branch as well. Rejected: a new run at once, as after a close (J80). It could bring to the
+  integration branch what a person kept from it, and its merge cannot be taken back. A wait costs one command. Rejected: `done` with an
+  alert, because rows that wait for this one would launch without its work. Rejected: the state `closed`, because `core status`
+  would then say what did not happen. Rejected: the PR leaves `prs` as soon as the row has any other one. If an
+  earlier one had landed, the row would be `done` without the last work. Rejected: the word of a run that names no
+  branch, when the daemon finds no branch. GitHub can delete the branch with the merge, and a run that starts from the
+  integration branch then sees no work. Rejected: an investigator for a row at its relaunch cap whose merged PR is still
+  in `prs`. A row whose run outlived the merge has lost that PR, and gets one at its cap as any other. `review-mismatch` stays away: the rules of the other branch asked for no
+  `review`. A run that was live or due before the merge goes on, and its PR goes to the integration branch: the core
+  does not stop work that was ordered before. A person can also change the base alone, with the arm of the core on. GitHub
+  would then merge the PR into the other branch by that arm. So the core disarms it (`not-armed`), P2 refuses the head, and
+  `pr-refused` names both branches. When the base is back, the head is
+  pre-checked again, and armed if it is green. A head that was in the merge queue can be `queue-failed` by then, and what follows
+  is that of a removal (F6-J180). Rejected: a reason of its own for that disarm,
+  because the refusal after it says why. Open: a row whose log says `done` by such a merge stays `done`. Open: a
+  squash or a cherry-pick that brings the work from the other branch makes other commits, so the core does not see that the
+  work is there. Three runs then end in `relaunch-cap`, whose alert comes after the verdict of an investigator, and `core
+  task drop` ends the row.
+- **F6-J187** (2026-12-25, narrows F6-J160): a run of the owner that starts takes out a head that the queue holds
+  by the core's arm, as a run of a fix row does. F6-J160 left it there, because an `unstick` needs a PR that is not in the
+  queue. That is not so. GitHub can show a conflict while the entry is still there, and the `review` status of a queued head can
+  be given up (F6-J44). `unstick` takes both. The queue could then merge the old head while the run works on the next one, and the
+  run's push came too late. Whoever gave the `unstick` wants another head. An entry of somebody else stays only
+  while the core has not taken it over. It takes over the entry of a head that is ready (F6-J184), and such an entry goes out as
+  its own. An entry that shows within 2 min after an arm of the core ended counts as that of the arm, and goes out too.
+- **F6-J189** (2026-12-25, extends F6-J36): a PR that the core gave up opening holds its row only until another job of the
+  row starts. Before, a run that found its work on the integration branch was refused until the relaunch cap, and
+  `drop` was refused too. The result of the new run says what is to be opened: commits that are still on the
+  branch get a new request. Rejected: to forget the old request. A PR can be there when GitHub refused only its update, so
+  `core status` still says on an ended row with no linked PR that one may be open (F6-J140). Such a row is `done` by its merged
+  PRs only when the last run ended well and nothing was left on the branch. Without that check, a row whose earlier PR merged
+  was `done` at its relaunch cap, with a head that was on no PR. A request that the core still tries holds the row,
+  because its call can be under way. So does one that `core effect retry` or a restart has tried again.
+- **F6-J188** (2026-12-25, narrows F6-J7): after `lander.disarmed` the state is computed from the last observation, as after
+  every other input. Before, an `armed` head became `green` without a look at its checks. When a required check ran again,
+  the core armed the head at the end of a landing STOP, and `core status` called it `green`. GitHub waits for the check, so nothing merged too
+  early.
 - **F6-J113**: for a minute after an arm ended, the repo is read every 10 s and not every 60 s, while
   no new arm of the core follows. GitHub can begin to queue the head just as auto-merge goes off, and
   the entry then shows after the last read of the disarm. A fast queue merged it before the next
@@ -3127,7 +3208,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 |---|---|---|
 | Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`: the verdict on the head, `V-3 block`; `running J-41`; `J-41 waits: <what it waits for>`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time>)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, that the PR has a conflict, is or failed in the merge queue or has ended, or that the repo does not require `review` (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43), and `held by landing STOP until <time>` (F4-J48) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | `core stop set --scope landing`, by the user alone ([flow 4 §4](flow-04-scheduling.md#4-the-gates)) |
-| Alerts | a disarm that fails, before all others; red, conflicting and refused PRs that no fix round repairs, armed PRs that GitHub does not queue, failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task; for `pr-not-queued`, `unstick`, or put the PR in the queue on GitHub |
+| Alerts | a disarm that fails, before all others; red, conflicting and refused PRs that no fix round repairs, armed PRs that GitHub does not queue, PRs that were merged into another branch, failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task; for `pr-not-queued`, `unstick`, or put the PR in the queue on GitHub |
 
 The `review` of a PR is that of its current head. A job for another head is not shown there,
 and has its own line under Jobs. `running J-41` names a job with a live attempt. Between two attempts

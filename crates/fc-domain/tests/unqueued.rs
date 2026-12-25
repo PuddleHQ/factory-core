@@ -153,7 +153,7 @@ const SCANNING: &str = "1111111111111111111111111111111111111111: it is armed, i
      or get a new head with `core task unstick T-1 --reason <text>`";
 
 const NOT_STUCK: &str = "T-1 is Running: unstick needs blocked relaunch-cap, or running or blocked with a \
-     red, conflicting, queue-failed, refused or unqueued PR";
+     red, conflicting, queue-failed, refused or unqueued PR, or one that was merged into another branch";
 
 fn landing_stop() -> EventBody {
     EventBody::StopSet(StopSet {
@@ -440,7 +440,7 @@ fn unstick_ends_the_alert_after_three_arms() {
     assert_eq!(sim.state.alerts, []);
 }
 
-/// The pre-check would refuse the head (P2).
+/// The arm ends, and the pre-check then refuses the head (P2, F6-J186).
 #[test]
 fn another_base_ends_the_alert_after_three_arms() {
     let mut sim = three_arms();
@@ -449,7 +449,13 @@ fn another_base_ends_the_alert_after_three_arms() {
 
     let decisions = poll(&mut sim, moved);
 
-    assert_eq!(decisions, [EventBody::AlertCleared(not_queued(AFTER_ARMS))]);
+    assert_eq!(
+        decisions,
+        [
+            disarm_requested(DisarmReason::NotArmed),
+            EventBody::AlertCleared(not_queued(AFTER_ARMS))
+        ]
+    );
 }
 
 #[test]

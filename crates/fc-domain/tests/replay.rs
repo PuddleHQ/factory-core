@@ -1833,6 +1833,160 @@ fn dropped_round() -> Sim {
     sim
 }
 
+/// Somebody merges the pull request into another branch. An `unstick` brings a
+/// new one, or a drop ends the row (F6-J186).
+fn merged_elsewhere(brings_a_new_one: bool) -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let merged = |number, base: &str| {
+        observed(PrObserved {
+            base: base.into(),
+            state: PrState::Merged,
+            ..seen(number, HEAD)
+        })
+    };
+    sim.input(merged(7, "release"));
+    if brings_a_new_one {
+        sim.input(unstick(1, "main needs it"));
+        let at = sim.current(1);
+        sim.start(at);
+        sim.input(finish_with_branch(at, HEAD));
+        sim.input(pr_opened(8, HEAD));
+        sim.input(merged(8, "main"));
+    } else {
+        sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+            task_id: TaskId(1),
+            reason: "it belongs there".into(),
+        }));
+    }
+    assert!(sim.task_state(1).is_terminal());
+    assert_eq!(sim.state.alerts, []);
+    sim
+}
+
+/// The merge into another branch shows once the next pull request is open. That
+/// one is merged there too, and GitHub deletes the branch. A run finds nothing to
+/// do, first without the work on the integration branch, and then with it.
+fn merged_elsewhere_twice() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let merged = |number| {
+        observed(PrObserved {
+            base: "release".into(),
+            state: PrState::Merged,
+            ..seen(number, HEAD)
+        })
+    };
+    sim.input(observed(observation(HEAD, STOPPED)));
+    sim.input(unstick(1, "ci is red"));
+    let at = sim.current(1);
+    sim.start(at);
+    sim.input(finish_with_branch(at, HEAD));
+    sim.input(pr_opened(8, HEAD));
+    sim.input(merged(7));
+    sim.input(merged(8));
+    sim.input(unstick(1, "main needs it"));
+    for lacks_merged in [true, false] {
+        let at = sim.current(1);
+        sim.start(at);
+        let payload = worker_payload(&json!({"outcome": "finish"}));
+        sim.input(result(at, payload, None));
+        assert_eq!(sim.task_state(1), TaskState::Running);
+        sim.input(EventBody::BranchRead(BranchRead {
+            at,
+            repo: REPO.into(),
+            branch: "task/T-1".into(),
+            head: None,
+            lacks_merged,
+        }));
+    }
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    sim
+}
+
+/// T-1 is at its cap when somebody merges its pull request into another branch.
+/// The investigator ends, and a person drops the task (F6-J186).
+fn merged_elsewhere_at_the_cap() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(observed(observation(HEAD, STOPPED)));
+    sim.input(unstick(1, "ci is red"));
+    reach_the_cap(&mut sim, 1);
+    let at = start_investigator(&mut sim);
+    sim.input(observed(PrObserved {
+        base: "release".into(),
+        state: PrState::Merged,
+        ..seen(7, HEAD)
+    }));
+    sim.input(death(at, Cause::Cancelled));
+    let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(alerts, [AlertKind::PrMergedElsewhere]);
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "it belongs there".into(),
+    }));
+    assert!(sim.task_state(1).is_terminal());
+    sim
+}
+
+/// The head that the core armed is taken out of the queue for a run of its row
+/// (F6-J187). A STOP takes the next one out while its check runs again (F6-J188).
+fn taken_out_for_a_run() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let take_out = |sim: &mut Sim, head_sha: &str, reason| {
+        let disarm = LanderDisarm {
+            pr: pr(7),
+            head_sha: head_sha.into(),
+            reason,
+        };
+        assert_eq!(
+            sim.state.landing(&pr(7)).unwrap().disarm_requested,
+            Some(disarm.clone())
+        );
+        sim.input(took_out(disarm));
+    };
+    let stop = |scope| {
+        EventBody::StopSet(StopSet {
+            scope,
+            until: T0 + Span::hours(9),
+            reason: "maintenance".into(),
+        })
+    };
+    sim.input(stop(StopScope::Repairs));
+    sim.input(green(HEAD));
+    sim.input(armed(HEAD));
+    let mut conflict = seen(7, HEAD);
+    conflict.queue_entry = Some(QueueEntry {
+        state: "QUEUED".into(),
+        commit_sha: None,
+    });
+    conflict.mergeable = Mergeable::Conflicting;
+    sim.input(observed(conflict));
+    sim.input(unstick(1, "bring the branch in"));
+    let at = sim.current(1);
+    take_out(&mut sim, HEAD, DisarmReason::LiveAttempt);
+    sim.start(at);
+    sim.input(finish_with_branch(at, HEAD2));
+    sim.input(pr_opened(7, HEAD2));
+    sim.input(green(HEAD2));
+    sim.input(armed(HEAD2));
+    let runs_again = |auto_merge| {
+        observed(PrObserved {
+            auto_merge,
+            ..observation(HEAD2, None)
+        })
+    };
+    sim.input(runs_again(true));
+    sim.input(stop(StopScope::Landing));
+    take_out(&mut sim, HEAD2, DisarmReason::LandingStop);
+    sim.input(EventBody::StopCleared(StopCleared {
+        scope: StopScope::Landing,
+    }));
+    let record = sim.state.landing(&pr(7)).unwrap();
+    assert_eq!(
+        (record.state, record.arm_requested),
+        (LandingState::Open, false)
+    );
+    sim
+}
+
 /// The ways in which an open pull request waited in silence: a head that has no
 /// verdict and cannot land, one that GitHub shows after its run, and a green
 /// one of a blocked row. A landing STOP then takes its arm back before the
@@ -2489,6 +2643,10 @@ fn every_run() -> Vec<Sim> {
     runs.push(dropped_round());
     runs.push(looked_into());
     runs.push(looked_into_in_vain());
+    runs.extend([true, false].map(merged_elsewhere));
+    runs.push(merged_elsewhere_twice());
+    runs.push(merged_elsewhere_at_the_cap());
+    runs.push(taken_out_for_a_run());
     runs
 }
 

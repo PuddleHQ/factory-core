@@ -9,7 +9,8 @@ use crate::payload::TaskStateChanged;
 use crate::state::{LandingRecord, Refused, State, Task};
 
 impl State {
-    /// The checks of a drop: a row that is not running, or one that waits for
+    /// The checks of a drop: a row that is not running, one whose pull request
+    /// somebody merged into another branch (F6-J186), or one that waits for
     /// a pull request of which a review failed (F6-J34), also while the next
     /// one waits or runs: the tick of the drop can create that one. It has no
     /// live attempt, no pull request that the core still opens, and none that it
@@ -30,12 +31,12 @@ impl State {
         let why = match (&task.state, open().next()) {
             (TaskState::Done { .. }, _) => format!("{task_id} is done already"),
             (TaskState::Dropped { .. }, _) => format!("{task_id} is dropped already"),
-            _ if task.pr_intent.is_some() && self.gave_up_opening(task_id) => format!(
+            _ if self.is_to_open(task) && self.gave_up_opening(task_id) => format!(
                 "the core gave up opening the pull request of {task_id}: `core effect retry \
                  --reason <text>` tries it again. {task_id} cannot be dropped before `core \
                  status` shows that pull request"
             ),
-            _ if task.pr_intent.is_some() => format!(
+            _ if self.is_to_open(task) => format!(
                 "the core still opens the pull request of {task_id}, which cannot be dropped \
                  before `core status` shows that pull request"
             ),
@@ -53,6 +54,9 @@ impl State {
             // A fix row at rest waits for its pull request or for a run of the
             // integration branch, and holds nothing (F6-J164).
             (TaskState::Running, None) if task.fix_of.is_some() => return Ok(()),
+            // Whoever merged the work into another branch can want it only there
+            // (F6-J186).
+            (TaskState::Running, None) if self.waits_after_merge_elsewhere(task) => return Ok(()),
             (TaskState::Running, None) => format!(
                 "{task_id} is running: only a queued, paused or blocked task can be dropped"
             ),
@@ -81,6 +85,16 @@ impl State {
             record.task_id == task.task_id && record.is_open() && !task.prs.contains(&record.pr)
         };
         self.landings.iter().find(is_lost).map(|record| &record.pr)
+    }
+
+    /// Whether the row waits for a pull request that the core is to open. One that the
+    /// core gave up holds it only until another job of the row starts, whose result
+    /// says what is to be opened (F6-J189). The request stays on record, because a
+    /// pull request can be there all the same (F6-J140).
+    pub(crate) fn is_to_open(&self, task: &Task) -> bool {
+        task.pr_intent.as_ref().is_some_and(|intent| {
+            task.current_job == Some(intent.at.job_id) || !self.gave_up_opening(task.task_id)
+        })
     }
 
     pub(crate) fn gave_up_opening(&self, task_id: TaskId) -> bool {

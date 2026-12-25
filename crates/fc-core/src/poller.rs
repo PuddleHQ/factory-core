@@ -89,7 +89,7 @@ fn reads_fast(state: &State, repo: &RepoName) -> bool {
         | LandingState::Conflict
         | LandingState::QueueFailed
         | LandingState::Refused => l.arm_ended.is_some() || state.awaits_head(l, now()),
-        LandingState::Merged | LandingState::Closed => false,
+        LandingState::Merged | LandingState::MergedElsewhere | LandingState::Closed => false,
     })
 }
 
@@ -113,7 +113,7 @@ async fn poll<G: GitHub>(
         .landings
         .iter()
         .filter(|l| l.pr.repo == *repo)
-        .filter(|l| !matches!(l.state, LandingState::Merged | LandingState::Closed))
+        .filter(|l| l.is_open())
         .map(|l| l.pr.number)
         .collect();
     let asked_at = now();

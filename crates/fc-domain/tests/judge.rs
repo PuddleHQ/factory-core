@@ -793,6 +793,42 @@ fn a_judge_goes_before_p2_work_while_a_row_needs_its_decision() {
     assert_eq!(queue(vec![]), Some(2));
 }
 
+/// The priority is that of now, and not the one that the job was made with.
+#[test]
+fn a_waiting_judge_changes_its_place_with_the_rows_that_need_its_decision() {
+    let mut sim = asked();
+    let drafter = start_drafter(&mut sim, "D-1", 1);
+    sim.input(sample(100, 10, T0));
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until: T0 + Span::hours(9),
+        reason: "maintenance".into(),
+    }));
+    sim.input(EventBody::TaskCreated(without_area(1)));
+    sim.input(drafter_result(drafter, &of_grade("moderate")));
+    let judge = Waiter::Job {
+        job_id: JobId(judges(&sim)[0].0),
+    };
+    let place = |sim: &Sim| {
+        let board = Board::of(&sim.state);
+        let mut waiting = board.queue().into_iter().map(|row| row.waiter());
+        waiting.position(|waiter| waiter == judge)
+    };
+
+    let unneeded = place(&sim);
+    sim.input(EventBody::TaskCreated(TaskCreated {
+        needs: vec!["D-1".into()],
+        ..without_area(2)
+    }));
+    let needed = place(&sim);
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(2),
+        reason: "not needed".into(),
+    }));
+
+    assert_eq!((unneeded, needed, place(&sim)), (Some(1), Some(0), Some(1)));
+}
+
 /// What is told of a host because of a judge ends when nobody waits for the judge.
 #[test]
 fn the_alerts_on_a_judge_end_with_its_decision() {

@@ -567,6 +567,12 @@ impl State {
             EventBody::ResultReceived(e) => {
                 self.stray_answered(e.at, &e.host_id);
                 self.ended_late(e.at, &e.host_id);
+                // GitHub can delete the branch with the merge, so a branch that
+                // is not there says nothing of the integration branch (F6-J186).
+                let job = self.jobs.get(&e.at.job_id);
+                let task = job.and_then(|job| self.task_of(job));
+                let is_elsewhere =
+                    task.is_some_and(|task| self.merged_elsewhere(task).next().is_some());
                 if let Some(attempt) = self.attempt_of(&e.host_id, e.at)
                     && attempt.state.is_live()
                     && attempt.result.is_none()
@@ -575,7 +581,7 @@ impl State {
                     attempt.result = Some(ReceivedResult {
                         payload: e.payload.clone(),
                         attestation: e.branch_attestation.clone(),
-                        left: if e.branch_absent {
+                        left: if e.branch_absent && !is_elsewhere {
                             Leftover::Nothing
                         } else {
                             Leftover::Unread
@@ -598,6 +604,8 @@ impl State {
                     let unmerged = e.head.as_ref().is_some_and(|head| head.unmerged);
                     received.left = if unmerged {
                         Leftover::Commits
+                    } else if e.lacks_merged {
+                        Leftover::MergedElsewhere
                     } else {
                         Leftover::Nothing
                     };
