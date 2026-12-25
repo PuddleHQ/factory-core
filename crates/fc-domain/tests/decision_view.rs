@@ -477,6 +477,9 @@ fn a_long_list_comes_in_parts_and_each_names_the_command_for_the_next() {
     assert_has(&second, &format!("\n1 {next} 100`.\n"));
     assert_has(&last, "\n101. Decision D-101\n");
     assert!(!last.contains("more come after"));
+    let ends_at_the_last = part(51);
+    assert_has(&ends_at_the_last, "\n101. Decision D-101\n");
+    assert!(!ends_at_the_last.contains("more come after"));
 
     let others = list(&sim, of(Person::Driver));
     assert_has(
