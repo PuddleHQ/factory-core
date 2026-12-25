@@ -325,28 +325,21 @@ pub(super) fn fifth_handover(
             format!("whether the branch {branch} has moved since the first of them is not known")
         }
     };
-    let way_out = if let Some(fix) = &task.fix_of {
-        // No STOP on launches holds a repair (F4-J7), and a row is not dropped
-        // while it runs.
-        format!(
-            "No STOP holds a repair. To help, push to {branch}. The run that works now has to merge \
-             your push before its own, and the next run starts from the remote head of that \
-             branch. To end the repair, close {} on GitHub: the core then \
-             stops the run and drops {task_id}, which is final, and {} starts again",
-            fix.pr_ref(),
-            fix.task_id
-        )
+    let (scope, others, end) = if let Some(fix) = &task.fix_of {
+        let no_more = format!("ends the automatic repairs of {}", fix.pr_ref());
+        (StopScope::Repairs, "every other repair", no_more)
     } else {
-        let scope = shell_word(&StopScope::TaskClass(task.class()).to_string());
-        format!(
-            "To step in, hold {task_id} back with `core stop set --scope {scope} --until <time> \
-             --reason <text>`, which holds the other tasks of its class too, and wait until its \
-             run ends. Then push the help to {branch}: the next run starts from the remote head \
-             of that branch. Or give the task up with `core task drop {task_id} --reason <text>`, \
-             which is final. After either one, clear the STOP with `core stop clear --scope \
-             {scope}`"
-        )
+        let class = StopScope::TaskClass(task.class());
+        (class, "the other tasks of its class", "is final".to_owned())
     };
+    let scope = shell_word(&scope.to_string());
+    let way_out = format!(
+        "To step in, hold {task_id} back with `core stop set --scope {scope} --until <time> \
+         --reason <text>`, which holds {others} too, and wait until its run ends. Then push the \
+         help to {branch}: the next run starts from the remote head of that branch. Or give the \
+         task up with `core task drop {task_id} --reason <text>`, which {end}. After either one, \
+         clear the STOP with `core stop clear --scope {scope}`"
+    );
     Some(EventBody::AlertRaised(Alert {
         kind: AlertKind::Handovers,
         subject: Subject::Task { task_id },

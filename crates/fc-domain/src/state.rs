@@ -1517,6 +1517,12 @@ impl State {
         Some(opened.clamp(since, since + knobs::HOST_LOST) + knobs::START_DEADLINE)
     }
 
+    /// Whether `at` is no earlier than the start of this core.
+    #[must_use]
+    pub fn is_since_start(&self, at: Option<Timestamp>) -> bool {
+        at >= self.boot.as_ref().map(|boot| boot.at)
+    }
+
     /// When the core stops waiting for the death of a `running` attempt that
     /// it told the host to kill (F5-J55): `KILL_DEADLINE` after the order,
     /// counted from no earlier than the core's boot and the time since when

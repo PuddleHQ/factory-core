@@ -115,6 +115,7 @@ impl Operator for Scripted {
         &self,
         request: Request<pb::TaskDropRequest>,
     ) -> Result<Response<pb::TaskDropReply>, Status> {
+        let repairs = request.get_ref().task_id == "T-5";
         self.take(request)?;
         Ok(Response::new(pb::TaskDropReply {
             event_seq: 12,
@@ -123,6 +124,11 @@ impl Operator for Scripted {
                 vec!["acme/widgets#7".into(), "acme/widgets#8".into()]
             } else {
                 Vec::new()
+            },
+            unrepaired: if repairs {
+                "acme/widgets#7".into()
+            } else {
+                String::new()
             },
         }))
     }
@@ -689,6 +695,11 @@ async fn task_drop_sends_the_reason_and_prints_its_event() {
     let with_reason = [&line[..], &["--reason", "not needed"]].concat();
     let out = core.cli(&with_reason).await;
     assert_eq!(out.unwrap(), "dropped T-3 as event 12\n");
+    let of_a_repair = ["task", "drop", "T-5", "--reason", "I repair it"];
+    assert_eq!(
+        serve().await.cli(&of_a_repair).await.unwrap(),
+        "dropped T-5 as event 12: the core repairs acme/widgets#7 no more by itself\n"
+    );
     let no_reason = core.cli(&line).await.unwrap_err();
     assert!(no_reason.contains("--reason <REASON>"), "{no_reason}");
     let request = pb::TaskDropRequest {

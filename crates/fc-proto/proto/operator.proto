@@ -101,6 +101,7 @@ message TaskDropRequest {
 message TaskDropReply {
   uint64 event_seq = 1; bool duplicate = 2;
   repeated string closes = 3;          // the pull requests that the core closes
+  string unrepaired = 4;               // the pull request that the core repairs no more
 }
 
 message TaskRemoveDepRequest {
@@ -210,7 +211,8 @@ message TaskStatus {
   string task_id = 1; string title = 2; string priority = 3;
   string state = 4;                    // queued, running, paused, blocked, done, dropped
   string blocked_reason = 5;
-  string wait = 6;                     // what holds a queued row or a waiting unstick
+  string wait = 6;                     // what holds a queued row or a waiting unstick, or what a
+                                       // fix row at rest waits for
   string current_job = 7; uint32 attempt = 8; string attempt_state = 9;
   string host_id = 10; uint32 counted_deaths = 11;
   repeated PrStatus prs = 12;

@@ -26,7 +26,7 @@ fn an_attempt_of_a_job_the_task_moved_on_from_is_not_current() {
     let (mut sim, first) = Sim::running();
     sim.input(finish_with_branch(first, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),

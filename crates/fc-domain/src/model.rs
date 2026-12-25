@@ -167,6 +167,8 @@ pub enum TransitionCause {
     PrsMerged,
     /// `core task drop`.
     Dropped,
+    /// The pull request needs no repair any more (F6-J174).
+    NotNeeded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1209,6 +1211,8 @@ pub enum StopScope {
     Hard,
     /// Holds arming (flow 6 §4, P5).
     Landing,
+    /// Holds the fix rows, which no narrower scope does (F4-J84).
+    Repairs,
     /// Holds the rows that require the tag, and takes every host that has it
     /// out of placement.
     HostTag(String),
@@ -1224,7 +1228,8 @@ impl StopScope {
     pub fn holds(&self, class: &TaskClass) -> bool {
         match self {
             Self::Hard => true,
-            Self::Landing => false,
+            // A repair is told by its row and not by its class.
+            Self::Landing | Self::Repairs => false,
             Self::HostTag(tag) => class.tags.contains(tag),
             Self::Area(area) => class.area == *area,
             Self::TaskClass(held) => held == class,
@@ -1238,6 +1243,7 @@ impl fmt::Display for StopScope {
         match self {
             Self::Hard => f.write_str("hard"),
             Self::Landing => f.write_str("landing"),
+            Self::Repairs => f.write_str("repairs"),
             Self::HostTag(tag) => write!(f, "host-tag={tag}"),
             Self::Area(area) => write!(f, "area={area}"),
             Self::TaskClass(TaskClass { kind, area, tags }) => {
@@ -1321,6 +1327,14 @@ impl Conclusion {
     #[must_use]
     pub fn passes(self) -> bool {
         matches!(self, Self::Success | Self::Skipped | Self::Neutral)
+    }
+
+    /// Whether the check ran and says that something is wrong with the commit.
+    /// The others that do not pass were stopped or never ran, so no change of
+    /// the code ends them (F6-J172).
+    #[must_use]
+    pub fn faults_the_commit(self) -> bool {
+        matches!(self, Self::Failure | Self::TimedOut)
     }
 }
 

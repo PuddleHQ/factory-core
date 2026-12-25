@@ -114,14 +114,20 @@ pub fn bins() -> &'static Bins {
 }
 
 pub fn result_line(head: &str) -> String {
+    let payload = json!({
+        "outcome": "finish",
+        "branch": {"name": "task/T-1", "head_sha": head},
+        "pr": {"title": "add a health endpoint", "body_md": "GET /healthz answers 200"}
+    });
+    result_line_of("worker", &payload)
+}
+
+/// The last line of a run of this `kind` whose result has this payload.
+pub fn result_line_of(kind: &str, payload: &Value) -> String {
     let envelope = json!({
-        "schema": "worker/1",
-        "kind": "worker",
-        "payload": {
-            "outcome": "finish",
-            "branch": {"name": "task/T-1", "head_sha": head},
-            "pr": {"title": "add a health endpoint", "body_md": "GET /healthz answers 200"}
-        },
+        "schema": format!("{kind}/1"),
+        "kind": kind,
+        "payload": payload,
         "brief_final": {
             "finished": "the endpoint answers 200",
             "done": ["added the route"],

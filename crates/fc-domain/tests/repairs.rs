@@ -1,6 +1,7 @@
 //! Flow 4 §4, the column "P0 fixer" of the gates: what holds a repair, which is
-//! a fix row or the review of a head that one pushed, and what does not. No rule
-//! makes a fix row yet, so these tests fold `task.created` (`tests/fixes.rs`).
+//! a fix row or the review of a head that one pushed, and what does not. The
+//! core starts no round for the pull requests here, so that a test says when a
+//! row comes, and what it needs.
 
 #![expect(
     clippy::indexing_slicing,
@@ -18,6 +19,7 @@ use fc_domain::payload::*;
 use fc_domain::placement::{Band, Board, Candidate, SortKey};
 use fc_domain::state::AttemptState;
 use fc_domain::*;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 const HOUR: Span = Span::hours(1);
@@ -81,8 +83,17 @@ fn show(sim: &mut Sim, number: u64, sha: &str, ci: Conclusion) -> Vec<EventBody>
     sim.input(observed(shown))
 }
 
-/// T-1 and T-2 of the area `core` are at their pull requests 7 and 8, which are
-/// red and change `FILE`. Every tier runs on `pool`, and `h1` has room for all.
+/// The core then makes the row that repairs it.
+fn in_conflict(sim: &mut Sim, number: u64, sha: &str) {
+    let mut shown = seen(number, sha);
+    shown.observed_at = sim.clock;
+    shown.mergeable = Mergeable::Conflicting;
+    shown.changed_files = Some(vec![FILE.into()]);
+    sim.input(observed(shown));
+}
+
+/// T-1 and T-2 of the area `core` are at their pull requests 7 and 8, whose `ci`
+/// was stopped (F6-J172), and which change `FILE`. Every tier runs on `pool`, and `h1` has room for all.
 fn two_red_prs(pool: Option<&str>) -> Sim {
     let mut sim = Sim::ready_with(config_with_complex(pool));
     sim.input(requiring(&["ci", "review"]));
@@ -92,7 +103,7 @@ fn two_red_prs(pool: Option<&str>) -> Sim {
     }
     for (n, number) in [(1, 7), (2, 8)] {
         open_pr(&mut sim, n, number, HEAD);
-        show(&mut sim, number, HEAD, Conclusion::Failure);
+        show(&mut sim, number, HEAD, Conclusion::Cancelled);
     }
     sim
 }
@@ -115,7 +126,11 @@ fn plain(n: u64, priority: Priority) -> TaskCreated {
 }
 
 fn add(sim: &mut Sim, row: TaskCreated) -> Vec<EventBody> {
-    sim.input(EventBody::TaskCreated(row))
+    if row.fix_of.is_some() {
+        add_repair(sim, row)
+    } else {
+        sim.input(EventBody::TaskCreated(row))
+    }
 }
 
 fn of_row(n: u64) -> Waiter {
@@ -157,17 +172,6 @@ fn unstick(sim: &mut Sim, n: u64) {
     }));
 }
 
-/// Folds an event that no rule decides yet.
-fn fold(sim: &mut Sim, body: EventBody) {
-    sim.state.apply(&Event {
-        seq: sim.state.last_seq + 1,
-        recorded_at: sim.clock,
-        actor: Actor::Core,
-        idem_key: None,
-        body,
-    });
-}
-
 /// The run of fix row `n` ends. It pushed `HEAD2` to the pull request of
 /// `owner`, and GitHub shows that head with a green check.
 fn pushes(sim: &mut Sim, n: u64, owner: u64) {
@@ -200,9 +204,9 @@ fn is_reviewed(sim: &Sim, number: u64) -> bool {
 // ---------- a STOP ----------
 
 #[test]
-fn no_stop_on_launches_holds_a_fix_row_and_each_holds_a_plain_p0_row() {
+fn no_scoped_stop_on_launches_holds_a_fix_row_and_each_holds_a_plain_p0_row() {
     let class = StopScope::TaskClass(worker_class());
-    for scope in [StopScope::Hard, area("core"), class, host_tag("linux")] {
+    for scope in [area("core"), class, host_tag("linux")] {
         let mut sim = two_red_prs(None);
         stop(&mut sim, scope.clone());
         stop(&mut sim, StopScope::TaskClass(fixer_class()));
@@ -218,17 +222,74 @@ fn no_stop_on_launches_holds_a_fix_row_and_each_holds_a_plain_p0_row() {
     }
 }
 
-/// The answer to `core stop set` names this way.
+/// "The hard stop not holding them is a bit troublesome, a hard stop is hard for
+/// a reason" (the user, F4-J86).
+#[test]
+fn a_hard_stop_holds_a_fix_row_and_a_plain_p0_row_until_it_ends() {
+    let mut sim = two_red_prs(None);
+    stop(&mut sim, StopScope::Hard);
+    add(&mut sim, plain(3, Priority::P0));
+    add(&mut sim, fix_row(4, 1));
+    let under_it = [3, 4].map(|n| held(&sim, of_row(n)));
+
+    clear_hard(&mut sim);
+
+    let by_the_stop = Some(stopped(StopScope::Hard));
+    assert_eq!(under_it, [by_the_stop.clone(), by_the_stop]);
+    assert_eq!([3, 4].map(|n| is_running(&sim, n)), [true, true]);
+    sim.assert_replays();
+}
+
+/// A run that lives goes on until it ends, and none follows it.
+#[test]
+fn a_hard_stop_lets_no_run_follow_one_that_hands_over_or_dies() {
+    let hands_over = |payload: Value| move |at| result(at, payload.clone(), None);
+    let checkpoint = json!({"outcome": "checkpoint"});
+    let fixer = hands_over(fixer_payload(&checkpoint));
+    let worker = hands_over(worker_payload(&checkpoint));
+    let dies = |cause| move |at| death(at, cause);
+    let ends: [(u64, &dyn Fn(AttemptRef) -> EventBody); 6] = [
+        (3, &worker),
+        (3, &dies(Cause::Network)),
+        (3, &dies(Cause::InvalidResult)),
+        (4, &fixer),
+        (4, &dies(Cause::Network)),
+        (4, &dies(Cause::InvalidResult)),
+    ];
+    for (n, end) in ends {
+        let mut sim = two_red_prs(None);
+        add(&mut sim, plain(3, Priority::P1));
+        add(&mut sim, fix_row(4, 1));
+        let at = sim.current(n);
+        sim.start(at);
+        stop(&mut sim, StopScope::Hard);
+        assert!(is_running(&sim, n));
+
+        sim.input(end(at));
+        sim.wait(HOUR);
+        let under_it = held(&sim, of_row(n));
+        clear_hard(&mut sim);
+
+        assert_eq!(under_it, Some(stopped(StopScope::Hard)), "T-{n}");
+        assert!(is_running(&sim, n), "T-{n}");
+    }
+}
+
+fn clear_hard(sim: &mut Sim) {
+    let scope = StopScope::Hard;
+    sim.input(EventBody::StopCleared(StopCleared { scope }));
+}
+
 #[test]
 fn a_person_stops_a_repair_under_a_hard_stop_by_closing_its_pull_request() {
     let mut sim = two_red_prs(None);
-    stop(&mut sim, StopScope::Hard);
     let mut waits = fix_row(4, 2);
     waits.required_tags = ["gpu".to_owned()].into();
     add(&mut sim, fix_row(3, 1));
     add(&mut sim, waits);
     let at = sim.current(3);
     sim.start(at);
+    stop(&mut sim, StopScope::Hard);
 
     let mut on_close = Vec::new();
     for number in [7, 8] {
@@ -260,20 +321,20 @@ fn a_person_stops_a_repair_under_a_hard_stop_by_closing_its_pull_request() {
 }
 
 #[test]
-fn the_stop_of_the_pool_holds_a_fix_row_that_a_hard_stop_lets_pass() {
+fn the_stop_of_the_pool_holds_a_fix_row_that_a_stop_on_its_tag_lets_pass() {
     let mut sim = two_red_prs(Some(POOL));
     let reset_at = T0 + Span::hours(5);
     use_pool(&mut sim, 95, reset_at);
-    stop(&mut sim, StopScope::Hard);
+    stop(&mut sim, host_tag("linux"));
     add(&mut sim, plain(3, Priority::P1));
     let on_row = add(&mut sim, fix_row(4, 1));
 
     let by_the_pool = usage(UsageHold::Stop {
         reset_at: Some(reset_at),
     });
-    assert_eq!(on_row[on_row.len() - 1], row_held(4, by_the_pool.clone()));
+    assert!(on_row.contains(&row_held(4, by_the_pool.clone())));
     // One row for each reason: the earlier gate is the one that is cited.
-    assert_eq!(sim.state.fill.binding, Some(stopped(StopScope::Hard)));
+    assert_eq!(sim.state.fill.binding, Some(stopped(host_tag("linux"))));
     let view = sim.state.queue_view();
     let shown = view.queue.iter().map(|waits| {
         let band = waits.held.place.map(SortKey::band);
@@ -352,7 +413,6 @@ fn a_fix_row_that_no_host_takes_waits_for_room_or_a_slot_and_names_no_stop() {
         let mut sim = two_red_prs(None);
         host(&mut sim, "h1", cores, slots, &["linux"]);
         stop(&mut sim, host_tag("linux"));
-        stop(&mut sim, StopScope::Hard);
 
         add(&mut sim, fix_row(3, 1));
 
@@ -537,14 +597,17 @@ fn two_reviews(pool: Option<&str>) -> Sim {
 }
 
 #[test]
-fn a_hard_stop_lets_the_review_of_a_repaired_head_pass_and_holds_another_one() {
+fn a_hard_stop_holds_the_review_of_a_repaired_head_like_any_other_one() {
     let mut sim = two_reviews(None);
     stop(&mut sim, StopScope::Hard);
 
     host(&mut sim, "h1", 64, 9, &["linux"]);
+    let under_it = [7, 8].map(|number| held(&sim, review(&sim, number)));
+    clear_hard(&mut sim);
 
-    assert!(is_reviewed(&sim, 7));
-    assert_eq!(held(&sim, review(&sim, 8)), Some(stopped(StopScope::Hard)));
+    let by_the_stop = Some(stopped(StopScope::Hard));
+    assert_eq!(under_it, [by_the_stop.clone(), by_the_stop]);
+    assert_eq!([7, 8].map(|number| is_reviewed(&sim, number)), [true, true]);
 }
 
 #[test]
@@ -592,7 +655,7 @@ fn the_review_keeps_the_exemptions_when_the_fix_row_has_ended() {
         reason: "nobody needs it".into(),
     }));
     assert!(sim.task_state(3).is_terminal());
-    stop(&mut sim, StopScope::Hard);
+    stop(&mut sim, host_tag("linux"));
 
     host(&mut sim, "h1", 64, 9, &["linux"]);
 
@@ -608,10 +671,13 @@ fn the_review_of_a_repaired_head_keeps_the_exemptions_after_a_later_lost_run() {
     host(&mut sim, "h2", 64, 9, &["gpu"]);
     let mut later = fix_row(5, 1);
     later.required_tags = ["gpu".to_owned()].into();
+    let fix = later.fix_of.as_mut().unwrap();
+    fix.head_sha = HEAD2.into();
+    show(&mut sim, 7, HEAD2, Conclusion::Cancelled);
     add(&mut sim, later);
     let at = sim.current(5);
     sim.start(at);
-    stop(&mut sim, StopScope::Hard);
+    stop(&mut sim, host_tag("linux"));
     while sim.state.attempt(at).unwrap().state.is_live() {
         sim.clock = sim.clock + Span::mins(1);
         sim.input(heartbeat("h1"));
@@ -624,7 +690,10 @@ fn the_review_of_a_repaired_head_keeps_the_exemptions_after_a_later_lost_run() {
     };
     let last = sim.state.jobs[&job_id].attempts.last();
     assert!(last.is_some_and(|run| run.state.is_live() && run.host_id == "h1".into()));
-    assert_eq!(held(&sim, review(&sim, 8)), Some(stopped(StopScope::Hard)));
+    assert_eq!(
+        held(&sim, review(&sim, 8)),
+        Some(stopped(host_tag("linux")))
+    );
 }
 
 /// T-3 pushed and GitHub does not show it yet: the review of the old head is
@@ -635,13 +704,14 @@ fn the_review_of_another_head_than_the_attested_one_is_no_repair() {
     host(&mut sim, "h1", 64, 0, &["linux"]);
     show(&mut sim, 7, HEAD, Conclusion::Success);
     let old = review(&sim, 7);
-    stop(&mut sim, StopScope::Hard);
-    add(&mut sim, fix_row(3, 1));
+    stop(&mut sim, host_tag("linux"));
+    in_conflict(&mut sim, 7, HEAD);
     host(&mut sim, "h1", 64, 1, &["linux"]);
     let at = sim.current(3);
-    fold(&mut sim, head_attested(7, HEAD2, at));
+    sim.start(at);
+    sim.input(fixer_pushed(at, "task/T-1", HEAD2));
 
-    assert_eq!(held(&sim, old), Some(stopped(StopScope::Hard)));
+    assert_eq!(held(&sim, old), Some(stopped(host_tag("linux"))));
 }
 
 // ---------- `core task unstick` ----------
@@ -660,9 +730,23 @@ fn blocked_fix_row(pool: Option<&str>) -> Sim {
 }
 
 #[test]
-fn the_unstick_of_a_fix_row_passes_a_stop_and_the_pace_and_waits_for_the_pool() {
+fn a_hard_stop_holds_the_unstick_of_a_fix_row_and_of_its_owner() {
+    for n in [1, 3] {
+        let mut sim = blocked_fix_row(None);
+        stop(&mut sim, StopScope::Hard);
+        unstick(&mut sim, n);
+        let under_it = held(&sim, of_row(n));
+        clear_hard(&mut sim);
+
+        assert_eq!(under_it, Some(stopped(StopScope::Hard)), "T-{n}");
+        assert!(is_running(&sim, n), "T-{n}");
+    }
+}
+
+#[test]
+fn the_unstick_of_a_fix_row_passes_a_scoped_stop_and_the_pace_and_waits_for_the_pool() {
     let mut sim = blocked_fix_row(Some(POOL));
-    stop(&mut sim, StopScope::Hard);
+    stop(&mut sim, area("core"));
     let reset_at = T0 + Span::hours(5);
     use_pool(&mut sim, 95, reset_at);
     unstick(&mut sim, 3);
@@ -681,7 +765,7 @@ fn the_unstick_of_a_fix_row_passes_a_stop_and_the_pace_and_waits_for_the_pool() 
 #[test]
 fn a_held_unstick_of_the_owner_ends_the_fix_row_and_stays_under_the_stop() {
     let mut sim = two_red_prs(None);
-    stop(&mut sim, StopScope::Hard);
+    stop(&mut sim, area("core"));
     unstick(&mut sim, 1);
 
     add(&mut sim, fix_row(3, 1));
@@ -689,69 +773,34 @@ fn a_held_unstick_of_the_owner_ends_the_fix_row_and_stays_under_the_stop() {
 
     let finished_by = Some(TaskId(1));
     assert_eq!(sim.task_state(3), TaskState::Done { finished_by });
-    assert_eq!(held(&sim, of_row(1)), Some(stopped(StopScope::Hard)));
+    assert_eq!(held(&sim, of_row(1)), Some(stopped(area("core"))));
     assert!(is_running(&sim, 4));
 }
 
 // ---------- `idle` ----------
 
-/// The reason that `idle` names after 3 h in which nothing ran, under a hard
-/// STOP that holds T-9.
-fn idle_beside_a_stopped_row(mut sim: Sim) -> Option<String> {
-    stop(&mut sim, StopScope::Hard);
-    add(&mut sim, plain(9, Priority::P1));
-    assert_eq!(held(&sim, of_row(9)), Some(stopped(StopScope::Hard)));
-    sim.wait(Span::hours(3));
-    assert_eq!(sim.state.fill.binding, Some(stopped(StopScope::Hard)));
-    let mut alerts = sim.state.alerts.iter();
-    let idle = alerts.find(|alert| alert.kind == AlertKind::Idle)?;
-    let (_, reason) = idle.detail.rsplit_once(": ").unwrap();
-    Some(reason.to_owned())
-}
-
-/// F4-J82: the end of the STOP starts the plain row, and no repair.
+/// The end of the STOP starts the repairs too, so nothing else that holds one
+/// has a word in it.
 #[test]
-fn a_hard_stop_hides_no_repair_that_waits_for_somebody() {
-    let without_repairs = two_red_prs(None);
-    assert_eq!(idle_beside_a_stopped_row(without_repairs), None);
-
+fn a_hard_stop_is_a_wait_of_the_whole_factory_with_its_repairs() {
     let mut no_host = two_red_prs(None);
     let mut row = fix_row(3, 1);
     row.required_tags = ["gpu".to_owned()].into();
+    stop(&mut no_host, StopScope::Hard);
     add(&mut no_host, row);
-    let reason = idle_beside_a_stopped_row(no_host);
-    assert_eq!(reason.as_deref(), Some("limit"));
 
     // T-3 waits for the review, and nobody knows when the pool takes that.
     let mut no_reset = two_reviews(Some(POOL));
     use_pool(&mut no_reset, 95, None);
-    let reason = idle_beside_a_stopped_row(no_reset);
-    assert_eq!(reason.as_deref(), Some("usage"));
-}
+    stop(&mut no_reset, StopScope::Hard);
 
-#[test]
-fn a_repair_with_an_end_of_its_own_is_no_idle_factory_under_a_hard_stop() {
-    let mut until_a_reset = two_red_prs(Some(POOL));
-    use_pool(&mut until_a_reset, 95, T0 + Span::hours(5));
-    add(&mut until_a_reset, fix_row(3, 1));
-    assert_eq!(idle_beside_a_stopped_row(until_a_reset), None);
-
-    let mut in_backoff = two_red_prs(None);
-    host(&mut in_backoff, "h1", 64, 9, &["linux"]);
-    add(&mut in_backoff, fix_row(3, 1));
-    let at = in_backoff.current(3);
-    in_backoff.start(at);
-    in_backoff.input(death(at, Cause::Network));
-    stop(&mut in_backoff, StopScope::Hard);
-    add(&mut in_backoff, plain(9, Priority::P1));
-    let kind = held(&in_backoff, of_row(3)).map(|binding| binding.kind());
-    assert_eq!(kind, Some(BindingKind::Backoff));
-    // It launches when the backoff ends, under the STOP.
-    in_backoff.wait(Span::hours(1));
-    assert_eq!(
-        in_backoff.attempt_state(in_backoff.current(3)),
-        AttemptState::Assigned
-    );
+    for mut sim in [no_host, no_reset] {
+        sim.wait(Span::hours(3));
+        let under_it = has_alert(&sim, AlertKind::Idle);
+        clear_hard(&mut sim);
+        sim.wait(Span::hours(3));
+        assert_eq!([under_it, has_alert(&sim, AlertKind::Idle)], [false, true]);
+    }
 }
 
 // ---------- random boards ----------
@@ -941,10 +990,14 @@ impl Walk {
         for held in Board::of(state).held() {
             let (waiter, kind) = (held.waiter(), held.binding.kind());
             if is_repair(waiter) {
-                let is_expected =
-                    kind == BindingKind::Backoff || (kind == BindingKind::Usage && pool.is_some());
+                let by_a_hard_stop = matches!(&held.binding, Binding::Stop { scope, .. } if *scope == StopScope::Hard);
+                let is_expected = by_a_hard_stop
+                    || kind == BindingKind::Backoff
+                    || (kind == BindingKind::Usage && pool.is_some());
                 assert!(is_expected, "{waiter:?} waits for {:?}", held.binding);
                 self.reached.insert(match (waiter, kind) {
+                    (Waiter::Task { .. }, BindingKind::Stop) => "a fix row waits for a hard STOP",
+                    (Waiter::Job { .. }, BindingKind::Stop) => "its review waits for a hard STOP",
                     (Waiter::Task { .. }, BindingKind::Usage) => "a fix row waits for the pool",
                     (Waiter::Job { .. }, BindingKind::Usage) => "its review waits for the pool",
                     _ => "a repair in backoff",
@@ -964,9 +1017,10 @@ impl Walk {
                     BindingKind::AreaCap => "another row waits for a place",
                     BindingKind::Usage => "another row waits for the pool",
                     BindingKind::Backoff => "another row in backoff",
-                    BindingKind::Deps | BindingKind::Runtime | BindingKind::Reservation => {
-                        "another row waits for something else"
-                    }
+                    BindingKind::Deps
+                    | BindingKind::Repair
+                    | BindingKind::Runtime
+                    | BindingKind::Reservation => "another row waits for something else",
                 });
             }
         }
@@ -980,16 +1034,18 @@ impl Walk {
 }
 
 #[test]
-fn only_the_pool_and_a_backoff_hold_a_repair_on_random_boards_and_it_holds_nobody_back() {
+fn a_hard_stop_holds_all_and_no_other_one_a_repair_which_holds_nobody_back_on_random_boards() {
     let mut reached = BTreeSet::new();
     for seed in 0..12 {
         let mut walk = Walk::new(seed);
         for _ in 0..60 {
             walk.step();
         }
+        walk.sim.assert_no_launch_under_a_hard_stop();
         reached.append(&mut walk.reached);
     }
     let all = [
+        "a fix row waits for a hard STOP",
         "a fix row waits for the pool",
         "a repair in backoff",
         "a repair runs under a hard STOP",
@@ -1000,6 +1056,7 @@ fn only_the_pool_and_a_backoff_hold_a_repair_on_random_boards_and_it_holds_nobod
         "another row waits for a place",
         "another row waits for the pace",
         "another row waits for the pool",
+        "its review waits for a hard STOP",
         "its review waits for the pool",
     ];
     assert_eq!(reached, BTreeSet::from(all));

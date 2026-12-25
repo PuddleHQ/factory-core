@@ -5,6 +5,7 @@ use super::{Board, Candidate, Waiting};
 use crate::binding::Binding;
 use crate::ids::Timestamp;
 use crate::model::{JobState, TaskState};
+use crate::rules::repair_holds;
 use crate::state::{Job, Owner, State, Task};
 
 impl<'a> Board<'a> {
@@ -44,7 +45,8 @@ fn waiting_row<'a>(state: &State, task: &'a Task) -> Option<Waiting<'a>> {
     };
     let filter = backoff(state, not_before)
         .or_else(|| unmet_deps(state, task))
-        .or_else(|| unmet_needs(state, task));
+        .or_else(|| unmet_needs(state, task))
+        .or_else(|| repair_holds::hold(state, task));
     Some(Waiting {
         candidate: Candidate::Row(task),
         filter,

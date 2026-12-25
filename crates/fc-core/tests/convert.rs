@@ -17,19 +17,20 @@ use fc_domain::brief::{Brief, Claim, LastFailure};
 use fc_domain::decision::{DecisionSource, Person, WordList, Words};
 use fc_domain::knobs;
 use fc_domain::model::{
-    AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, CleanupOf, CoreConfig,
-    Disposition, DispositionAction, Exit, FailedCheck, FinishedAttempt, FixOf, FixReason,
-    Footprint, GithubText, HostLoad, HostProperties, JobKind, KeptPath, KillReason, Priority,
-    ProbeDownReason, Protocol, RejectReason, Resources, ResultRefusal, ReviewSubject,
-    ReviewVerdict, RulingRef, RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource,
-    SpoolCursor, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
+    AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, Check, CleanupOf, Conclusion,
+    CoreConfig, Disposition, DispositionAction, Exit, FailedCheck, FinishedAttempt, FixOf,
+    FixReason, Footprint, GithubText, HostLoad, HostProperties, JobKind, KeptPath, KillReason,
+    LastRemoval, MergeState, Mergeable, PrState, Priority, ProbeDownReason, Protocol, RejectReason,
+    Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RulingRef, RunningAttempt,
+    RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, TaskKind, TaskSource, Taskless,
+    TasklessWork, Tier, Totals, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptRejected, AttemptResultResumed,
     AttemptStarted, BriefUpdated, CleanupDone, CoreBooted, DeathReported, DecisionAnswered,
     DecisionDefaulted, DecisionMarked, DecisionPosted, DecisionRaised, DirectiveDelivered,
     Evidence, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered, JobCreated, Judged,
-    JudgmentRecorded, ResourceSampled, ResultReceived, ResultRefused, RuntimeApiError,
+    JudgmentRecorded, PrObserved, ResourceSampled, ResultReceived, ResultRefused, RuntimeApiError,
     RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn,
     TaskCreated, TaskPrLinked, TokenRequested, UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
@@ -2549,6 +2550,67 @@ fn a_failed_check_without_a_run_is_named_as_one() {
         wrong.starts_with("Required checks failed on that head. `"),
         "{wrong}"
     );
+}
+
+/// The checks on the head of pull request 7 that GitHub names to a fixer whose
+/// row was made when `ci` had failed there, or `None` when it is told of none.
+fn checks_told(reason: FixReason, head: &str, failed_now: &[&str]) -> Option<Vec<String>> {
+    let repo = RepoName("acme/widgets".into());
+    let sent = fixer_assign(reason, &[("@ci", Some(1))], 1, |state| {
+        let linked = TaskPrLinked {
+            task_id: TaskId(1),
+            repo: repo.clone(),
+            number: 7,
+        };
+        apply(state, EventBody::TaskPrLinked(linked));
+        let checks = ["@ci", "@docs", "@lint"].map(|name| Check {
+            name: name.into(),
+            required: true,
+            conclusion: Some(if failed_now.contains(&name) {
+                Conclusion::Failure
+            } else {
+                Conclusion::Success
+            }),
+            run_id: Some(2),
+        });
+        let seen = PrObserved {
+            repo,
+            pr: 7,
+            head_sha: head.into(),
+            base: "main".into(),
+            state: PrState::Open,
+            draft: false,
+            mergeable: Mergeable::Mergeable,
+            merge_state: MergeState::Clean,
+            checks: checks.into(),
+            auto_merge: false,
+            queue_entry: None,
+            last_removal: LastRemoval::Never,
+            merge_commit_sha: None,
+            changed_files: None,
+            observed_at: Timestamp(1),
+        };
+        apply(state, EventBody::GhPrObserved(seen));
+    });
+    let files = &sent.worktree.as_ref().unwrap().files;
+    let file = files.iter().find(|file| file.name == "checks.txt")?;
+    let names = file.text.lines().filter_map(|line| line.strip_prefix("| "));
+    Some(names.map(str::to_owned).collect())
+}
+
+/// The row can wait for hours, and its checks go on in that time.
+#[test]
+fn a_fixer_is_told_of_the_checks_that_fail_when_it_starts() {
+    let told = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect());
+    let (checks, conflict) = (|| FixReason::Checks, || FixReason::Conflict);
+    let others = ["@docs", "@lint"];
+
+    assert_eq!(checks_told(checks(), "beef", &others), told(&others));
+    assert_eq!(checks_told(conflict(), "beef", &others), told(&others));
+    assert_eq!(checks_told(conflict(), "beef", &[]), None);
+    // It is told of its first reason, and of the head that its row was made for.
+    assert_eq!(checks_told(checks(), "beef", &[]), told(&["@ci"]));
+    assert_eq!(checks_told(checks(), "f00d", &others), told(&["@ci"]));
 }
 
 /// The failure of the last attempt can quote what the run returned.

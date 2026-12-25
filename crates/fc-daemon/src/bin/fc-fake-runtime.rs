@@ -7,7 +7,8 @@
 //!
 //! A prompt the core renders itself has no room for a script. When the
 //! content is not JSON, the script is the file `fake-script.json` of the
-//! judged head, which a test commits to the head the job checks out.
+//! judged head, or of the worktree of a run that writes. A test commits it to
+//! the head that the job checks out.
 //!
 //! Steps: `{"emit": <stream-json event>}`, `{"replay": "<fixture.jsonl>"}`,
 //! `{"commit_push": {"file": "f", "content": "c", "message": "m"}}`,
@@ -100,7 +101,8 @@ fn main() {
         let content = msg["message"]["content"].as_str().expect("string content");
         let script = serde_json::from_str::<Value>(content).unwrap_or_else(|_| {
             let checked_out = std::fs::read(Path::new(CHECKOUT).join("fake-script.json"))
-                .expect("a script as the prompt or in the judged head");
+                .or_else(|_| std::fs::read("fake-script.json"))
+                .expect("a script as the prompt or in the head");
             serde_json::from_slice(&checked_out).expect("json")
         });
         std::fs::write(&saved, script.to_string()).expect("save script");

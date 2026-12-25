@@ -118,7 +118,7 @@ fn show(sim: &mut Sim, number: u64, files: Option<&[&str]>) -> Vec<EventBody> {
 }
 
 fn show_as(sim: &mut Sim, number: u64, files: Option<&[&str]>, state: PrState) -> Vec<EventBody> {
-    let mut seen = observation(HEAD, Some(Conclusion::Failure));
+    let mut seen = observation(HEAD, STOPPED);
     seen.pr = number;
     seen.state = state;
     seen.observed_at = sim.clock;
@@ -579,7 +579,7 @@ fn files_that_stay_unknown_for_15_min_raise_one_alert_until_github_shows_them() 
     sim.tick();
     let raised = unlisted(&sim);
 
-    let mut next_head = observation(HEAD2, Some(Conclusion::Failure));
+    let mut next_head = observation(HEAD2, STOPPED);
     next_head.changed_files = None;
     sim.input(observed(next_head));
     sim.input(hard_stop());
@@ -861,7 +861,7 @@ fn stopped(state: &State, row: &state::Task) -> Option<Binding> {
     let (area, tags) = (&row.footprint.area, &row.required_tags);
     let names = |scope: &StopScope| match scope {
         StopScope::Hard => true,
-        StopScope::Landing => false,
+        StopScope::Landing | StopScope::Repairs => false,
         StopScope::HostTag(tag) => tags.contains(tag),
         StopScope::Area(stopped) => stopped == area,
         StopScope::TaskClass(class) => (&class.area, &class.tags) == (area, tags),
@@ -1261,6 +1261,7 @@ impl Walk {
                 match scope {
                     StopScope::Hard => "a hard STOP",
                     StopScope::Landing => "a landing STOP",
+                    StopScope::Repairs => "a STOP on the repairs",
                     StopScope::HostTag(_) => "a STOP on a host tag",
                     StopScope::Area(_) => "a STOP on an area",
                     StopScope::TaskClass(_) => "a STOP on a class",
@@ -1760,7 +1761,7 @@ impl Walk {
     }
 
     fn shows(&mut self, record: &state::LandingRecord, state: PrState) {
-        let mut seen = observation(&record.head_sha, Some(Conclusion::Failure));
+        let mut seen = observation(&record.head_sha, STOPPED);
         seen.pr = record.pr.number;
         seen.state = state;
         seen.observed_at = self.clock;

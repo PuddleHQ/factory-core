@@ -13,6 +13,7 @@ use crate::payload::{
     HostEnrolled, HostSpoolAcked, PrClose, RepoEnrolled, ReviewStatus, TaskCreated,
 };
 use crate::rules::dispatch::token_scope;
+use crate::rules::repair_holds;
 use crate::rules::reviews::{self, NoReview};
 use crate::state::{
     Attempt, AttemptState, FailingEffect, Handover, LandingRecord, Leftover, Owner, Refused, State,
@@ -464,6 +465,7 @@ impl State {
                 .filter_map(|(_, hold)| hold.filter(|hold| hold.lacks_room())?.no_room_since)
                 .map(|since| since + knobs::RESERVATION_WAIT_ALERT),
         );
+        due.extend(repair_holds::due_times(self));
         due.extend(
             self.idle_from()
                 .map(|since| since + knobs::IDLE_REASON_STALE),

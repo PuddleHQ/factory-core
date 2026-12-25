@@ -7,14 +7,15 @@
 //! once the decision does not wait for the draft that failed.
 
 use super::reviews::{self, NoReview};
+use super::rounds::{self, NoRound};
 use super::{Batch, drafts, edges, fill, name};
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
 use crate::landing::{may_arm, owns, requires_review};
 use crate::model::{
-    Alert, AlertKind, BlockedReason, JobState, LandingState, PoolState, RejectReason, RulingRef,
-    Subject, TaskState, TasklessWork, Tier,
+    Alert, AlertKind, BlockedReason, JobState, LandingState, PoolState, PrecheckRule, RejectReason,
+    RulingRef, Subject, TaskState, TasklessWork, Tier,
 };
 use crate::placement::{Board, Candidate};
 use crate::state::{Attempt, AttemptState, GivenUp, Job, LandingRecord, Owner, Repo, Stall, State};
@@ -275,11 +276,44 @@ fn unlisted_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
         })
 }
 
-/// A head that the lander does not arm, though its row links the PR and no
-/// attempt works on it. `unstick` takes a running row (F6-J71). One that rests
-/// says what to do about its PR, because nothing else would name it (F6-J103).
-/// A queued row launches again, a paused one waits for the user, and the other
-/// two blocked ones wait for a decision or are dropped.
+/// A red, conflicting or queue-failed pull request that needs a person (flow 6
+/// §9): the core starts no round for it, or no more of them. The pull request
+/// of a row that ended is not stuck: the core closes it, or somebody opened it
+/// again (F6-J144).
+fn stuck_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    state.landings.iter().filter_map(|record| {
+        let kind = match record.state {
+            LandingState::Red => AlertKind::PrRed,
+            LandingState::Conflict => AlertKind::PrConflict,
+            LandingState::QueueFailed => AlertKind::PrQueueFailed,
+            LandingState::Open
+            | LandingState::Green
+            | LandingState::Refused
+            | LandingState::Armed
+            | LandingState::Queued
+            | LandingState::Merged
+            | LandingState::Closed => return None,
+        };
+        let Err(NoRound::ForAPerson(detail) | NoRound::Stopped(detail)) =
+            rounds::due(state, record)
+        else {
+            return None;
+        };
+        let pr = record.pr.clone();
+        Some(Alert {
+            kind,
+            subject: Subject::Pr { pr },
+            detail,
+        })
+    })
+}
+
+/// A head that the lander does not arm, though its row links the PR and nobody
+/// repairs it. `unstick` takes a running row (F6-J71), and goes on from a head
+/// that no run attested. One that rests says what to do about its PR, because
+/// nothing else would name it (F6-J103). A queued row launches again, a paused
+/// one waits for the user, and the other two blocked ones wait for a decision or
+/// are dropped.
 fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     state.landings.iter().filter_map(|record| {
         let refusal = record.refusal.as_ref()?;
@@ -287,7 +321,7 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
         let is_stuck = record.state == LandingState::Refused
             && task.prs.contains(&record.pr)
             && record.close_requested().is_none()
-            && state.writer_of(task).is_none();
+            && !rounds::is_in_hand(state, record, task);
         // Nobody posts `review` on the queue commit of an ended row.
         let or_merge = if requires_review(state, &record.pr.repo) {
             ""
@@ -302,6 +336,11 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             )
         };
         let way_out = match &task.state {
+            TaskState::Running if refusal.rule == PrecheckRule::P1 => format!(
+                ". `core task unstick {0} --reason <text>` starts a run of {0}, which goes on from \
+                 that head",
+                task.task_id
+            ),
             TaskState::Running => String::new(),
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap | BlockedReason::NotReproducible { .. },
@@ -647,33 +686,7 @@ fn wanted(state: &State) -> Vec<Alert> {
         }
     }
 
-    // Flow 6 §9: the skeleton has no fixer, so a stuck PR is an alert, once
-    // no live attempt holds the PR (decision E). The PR of a row that ended is
-    // not stuck: the core closes it, or somebody opened it again (F6-J144).
-    for record in &state.landings {
-        let kind = match record.state {
-            LandingState::Red => AlertKind::PrRed,
-            LandingState::Conflict => AlertKind::PrConflict,
-            LandingState::QueueFailed => AlertKind::PrQueueFailed,
-            LandingState::Open
-            | LandingState::Green
-            | LandingState::Refused
-            | LandingState::Armed
-            | LandingState::Queued
-            | LandingState::Merged
-            | LandingState::Closed => continue,
-        };
-        if reviews::row(state, record).is_some_and(|task| state.writer_of(task).is_none()) {
-            out.push(Alert {
-                kind,
-                subject: Subject::Pr {
-                    pr: record.pr.clone(),
-                },
-                detail: record.head_sha.clone(),
-            });
-        }
-    }
-
+    out.extend(stuck_prs(state));
     out.extend(jobs_without_a_token(state));
     out.extend(unanswered_kills(state));
     out.extend(reconnecting_hosts(state));
