@@ -816,6 +816,24 @@ pub struct DeathClassified {
     pub next_attempt_at: Option<Timestamp>,
 }
 
+/// Deaths of a task's job that an investigator put down to the infrastructure
+/// (flow 5 §5.3). They count no longer, and the job goes on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeathsExcused {
+    pub task_id: TaskId,
+    pub job_id: JobId,
+    pub judgment_id: JudgmentId,
+    pub excused: Vec<ExcusedDeath>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcusedDeath {
+    pub attempt: u32,
+    /// What the investigator says it was. The cause that the core classified
+    /// stays with the attempt.
+    pub cause: Cause,
+}
+
 /// `core judgment flag`. It changes no state but the record (flow 2 §8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JudgmentFlagged {

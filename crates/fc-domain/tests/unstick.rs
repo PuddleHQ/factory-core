@@ -198,6 +198,7 @@ fn the_pre_check_waits_while_an_unstick_job_holds_the_pr() {
 #[test]
 fn unstick_at_the_relaunch_cap_starts_a_job_with_no_counted_deaths() {
     let mut sim = capped();
+    let (investigator, _, _) = deaths::investigators(&sim)[0];
 
     let decisions = sim.input(unstick());
 
@@ -206,8 +207,9 @@ fn unstick_at_the_relaunch_cap_starts_a_job_with_no_counted_deaths() {
         reason: BlockedReason::RelaunchCap,
     };
     assert_eq!(
-        decisions,
-        vec![
+        decisions[..7],
+        [
+            job_finished(investigator, JobOutcome::Cancelled),
             job_created(new.job_id.0, 1),
             attempt_created(new, "h1", AttemptReason::Unstick),
             charged(new, 1, "h1"),
@@ -222,12 +224,19 @@ fn unstick_at_the_relaunch_cap_starts_a_job_with_no_counted_deaths() {
 #[test]
 fn an_unstick_waits_for_a_host_and_is_placed_when_one_fits() {
     let mut sim = capped();
+    let (investigator, _, _) = deaths::investigators(&sim)[0];
     sim.advance(Span::secs(30)).tick();
 
     let waiting = sim.input(unstick());
     let placed = sim.input(heartbeat("h1"));
 
-    assert_eq!(waiting, vec![row_held(1, no_slot(&["linux"]))]);
+    assert_eq!(
+        waiting[..2],
+        [
+            job_finished(investigator, JobOutcome::Cancelled),
+            row_held(1, no_slot(&["linux"]))
+        ]
+    );
     assert_eq!(placed[1], job_created(sim.current(1).job_id.0, 1));
     assert_eq!(
         placed[2],

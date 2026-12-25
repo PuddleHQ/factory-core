@@ -169,6 +169,8 @@ pub enum TransitionCause {
     Dropped,
     /// The pull request needs no repair any more (F6-J174).
     NotNeeded,
+    /// An investigator put deaths of the task down to the infrastructure.
+    Investigated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -461,6 +463,7 @@ pub enum JobKind {
     Fixer,
     Review,
     DecisionDrafter,
+    Investigator,
 }
 
 impl fmt::Display for JobKind {
@@ -470,6 +473,7 @@ impl fmt::Display for JobKind {
             Self::Fixer => "fixer",
             Self::Review => "review",
             Self::DecisionDrafter => "decision-drafter",
+            Self::Investigator => "investigator",
         })
     }
 }
@@ -502,8 +506,7 @@ pub enum Checkout {
     WorktreeWithFiles,
     /// A commit somebody else wrote, with its diff.
     JudgedHead,
-    /// The head of a branch, to read. The judge of a decision and the
-    /// investigator of deaths will have it too.
+    /// The head of a branch, to read. The judge of a decision will have it too.
     ReadBranch,
 }
 
@@ -530,7 +533,7 @@ impl JobKind {
             Self::Worker => Checkout::Worktree,
             Self::Fixer => Checkout::WorktreeWithFiles,
             Self::Review => Checkout::JudgedHead,
-            Self::DecisionDrafter => Checkout::ReadBranch,
+            Self::DecisionDrafter | Self::Investigator => Checkout::ReadBranch,
         }
     }
 
@@ -552,7 +555,7 @@ impl JobKind {
     pub fn hands_over(self) -> bool {
         match self {
             Self::Worker | Self::Fixer => true,
-            Self::Review | Self::DecisionDrafter => false,
+            Self::Review | Self::DecisionDrafter | Self::Investigator => false,
         }
     }
 
@@ -561,7 +564,7 @@ impl JobKind {
     pub fn limits(self) -> Limits {
         match self {
             Self::Worker | Self::Fixer => knobs::WORKER_LIMITS,
-            Self::Review | Self::DecisionDrafter => knobs::READER_LIMITS,
+            Self::Review | Self::DecisionDrafter | Self::Investigator => knobs::READER_LIMITS,
         }
     }
 
@@ -573,6 +576,7 @@ impl JobKind {
             Self::Fixer => knobs::FIXER_SCHEMA,
             Self::Review => knobs::REVIEW_SCHEMA,
             Self::DecisionDrafter => knobs::DRAFTER_SCHEMA,
+            Self::Investigator => knobs::INVESTIGATOR_SCHEMA,
         }
     }
 }
@@ -597,6 +601,17 @@ impl ReviewSubject {
     }
 }
 
+/// The deaths that an investigator looks into (flow 5 §5.3): those of `job_id`,
+/// a job of the task, which reached its relaunch cap with the death of
+/// `attempt`. A job that goes on can reach its cap again, with a later one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename = "deaths")]
+pub struct DeathsSubject {
+    pub task_id: TaskId,
+    pub job_id: JobId,
+    pub attempt: u32,
+}
+
 /// What a job without a task works on: one variant per kind, each with the
 /// subject its kind has.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -610,6 +625,12 @@ pub enum TasklessWork {
         subject: DraftSubject,
         repo: RepoName,
     },
+    /// The deaths of a task's job. That task's row does not wait for it, and
+    /// nothing of it writes the row (F5-J140). `repo` is that of the task.
+    Investigator {
+        subject: DeathsSubject,
+        repo: RepoName,
+    },
 }
 
 impl TasklessWork {
@@ -618,6 +639,7 @@ impl TasklessWork {
         match self {
             Self::Review { .. } => JobKind::Review,
             Self::DecisionDrafter { .. } => JobKind::DecisionDrafter,
+            Self::Investigator { .. } => JobKind::Investigator,
         }
     }
 
@@ -626,7 +648,7 @@ impl TasklessWork {
     pub fn review(&self) -> Option<&ReviewSubject> {
         match self {
             Self::Review { subject } => Some(subject),
-            Self::DecisionDrafter { .. } => None,
+            Self::DecisionDrafter { .. } | Self::Investigator { .. } => None,
         }
     }
 
@@ -635,7 +657,17 @@ impl TasklessWork {
     pub fn draft(&self) -> Option<&DraftSubject> {
         match self {
             Self::DecisionDrafter { subject, .. } => Some(subject),
-            Self::Review { .. } => None,
+            Self::Review { .. } | Self::Investigator { .. } => None,
+        }
+    }
+
+    /// The deaths that an investigator looks into. `None` for work of another
+    /// kind.
+    #[must_use]
+    pub fn deaths(&self) -> Option<&DeathsSubject> {
+        match self {
+            Self::Investigator { subject, .. } => Some(subject),
+            Self::Review { .. } | Self::DecisionDrafter { .. } => None,
         }
     }
 
@@ -645,7 +677,7 @@ impl TasklessWork {
     pub fn repo(&self) -> Option<&RepoName> {
         match self {
             Self::Review { subject } => Some(&subject.repo),
-            Self::DecisionDrafter { repo, .. } => Some(repo),
+            Self::DecisionDrafter { repo, .. } | Self::Investigator { repo, .. } => Some(repo),
         }
     }
 
@@ -653,7 +685,9 @@ impl TasklessWork {
     #[must_use]
     pub fn tier(&self) -> Tier {
         match self {
-            Self::Review { .. } | Self::DecisionDrafter { .. } => Tier::Complex,
+            Self::Review { .. } | Self::DecisionDrafter { .. } | Self::Investigator { .. } => {
+                Tier::Complex
+            }
         }
     }
 }
@@ -987,6 +1021,7 @@ pub enum Applied {
     Fixer { outcome: FixerOutcome },
     Review { verdict: ReviewVerdict },
     DecisionDrafter,
+    Investigator,
 }
 
 impl Applied {
@@ -998,7 +1033,7 @@ impl Applied {
                 FixerOutcome::Finish => WorkerOutcome::Finish,
                 FixerOutcome::Checkpoint => WorkerOutcome::Checkpoint,
             }),
-            Self::Review { .. } | Self::DecisionDrafter => None,
+            Self::Review { .. } | Self::DecisionDrafter | Self::Investigator => None,
         }
     }
 }
@@ -1535,6 +1570,8 @@ pub enum AlertKind {
     /// A host registers again and again, and no session of it lasts (F5-J91).
     HostReconnects,
     UsageStale,
+    /// A task stays blocked at its relaunch cap, and no investigator is at work
+    /// on it or can still start (flow 5 §7.3).
     RelaunchCap,
     PrRed,
     PrConflict,
@@ -1605,6 +1642,7 @@ impl AlertKind {
             | Self::ReservationWait
             | Self::DepDropped
             | Self::UsageStale
+            | Self::RelaunchCap
             | Self::PrRed
             | Self::PrConflict
             | Self::PrQueueFailed
@@ -1626,7 +1664,6 @@ impl AlertKind {
             Self::InfraRequeues
             | Self::Handovers
             | Self::HostRejected
-            | Self::RelaunchCap
             | Self::StartDeadline
             | Self::InputRefused
             | Self::SubjectJobFailed

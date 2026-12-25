@@ -202,6 +202,7 @@ fn blocked(sim: &mut Sim, n: u64, id: &str) {
         sim.start(at);
         sim.input(death(at, Cause::InvalidResult));
     }
+    deaths::fail_investigator(sim);
     let reason = BlockedReason::RelaunchCap;
     assert_eq!(sim.task_state(n), TaskState::Blocked { reason });
 }

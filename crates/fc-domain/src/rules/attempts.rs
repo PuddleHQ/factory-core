@@ -3,7 +3,8 @@
 
 use super::dispatch::token_scope;
 use super::{
-    Batch, at, death, drafts, finished, fixer, landing, name, release, reviews, subject_job_failed,
+    Batch, at, death, drafts, finished, fixer, investigator, landing, name, release, reviews,
+    subject_job_failed,
 };
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
@@ -190,6 +191,9 @@ pub(crate) fn results(state: &State) -> Batch {
                     }
                     TasklessWork::DecisionDrafter { .. } => {
                         drafts::result(state, job, attempt, payload)
+                    }
+                    TasklessWork::Investigator { subject, .. } => {
+                        investigator::result(state, subject, job, attempt, payload)
                     }
                 },
             };

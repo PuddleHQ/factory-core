@@ -311,6 +311,7 @@ fn only_a_review_judges_a_head() {
     assert!(!JobKind::Worker.judges_a_head());
     assert!(!JobKind::Fixer.judges_a_head());
     assert!(!JobKind::DecisionDrafter.judges_a_head());
+    assert!(!JobKind::Investigator.judges_a_head());
 }
 
 #[test]
@@ -320,6 +321,7 @@ fn a_kind_of_job_has_the_name_that_its_schema_starts_with() {
         (JobKind::Fixer, "fixer"),
         (JobKind::Review, "review"),
         (JobKind::DecisionDrafter, "decision-drafter"),
+        (JobKind::Investigator, "investigator"),
     ] {
         assert_eq!(kind.to_string(), name);
         assert_eq!(kind.schema(), format!("{name}/1"));
@@ -348,7 +350,7 @@ fn an_older_daemon_places_no_judged_head_and_no_branch_to_read() {
         [
             JobKind::Worker.checkout(),
             JobKind::Review.checkout(),
-            JobKind::DecisionDrafter.checkout(),
+            JobKind::Investigator.checkout(),
             JobKind::Fixer.checkout(),
         ]
         .map(|checkout| daemon(minor).places(checkout))

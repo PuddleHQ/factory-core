@@ -28,6 +28,7 @@ pub(crate) mod fill;
 mod fixer;
 pub(crate) mod fixes;
 pub(crate) mod hosts;
+pub(crate) mod investigator;
 pub(crate) mod landing;
 pub(crate) mod repair_holds;
 pub(crate) mod reviews;
@@ -53,7 +54,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 30;
+pub const RULES_VERSION: u32 = 31;
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another
@@ -96,6 +97,7 @@ pub(crate) const RULES: &[Rule] = &[
     // of the job that it ends.
     reviews::cancel,
     drafts::cancel,
+    investigator::cancel,
     landing::job_cleanup,
     attempts::token_revokes,
     // After every rule that ends a review, so the next one starts in that pass.
@@ -106,6 +108,9 @@ pub(crate) const RULES: &[Rule] = &[
     // After every rule that raises a decision, ends one or orders a draft, and
     // after the rows of an option, which can wait for the decision too.
     drafts::create,
+    // After every rule that blocks a task at its relaunch cap or takes it away
+    // from there, and after the cancel, so that a task has one at a time.
+    investigator::create,
     // After everything that ends a row, and before anything that launches one.
     edges::moves,
     // After every rule that ends a row or takes a head on, and before the
@@ -227,11 +232,13 @@ fn cancel_first(
 
 /// A job without a task has no row to block: it fails (F5-J1).
 fn subject_job_failed(state: &State, job: &Job, why: String) -> Batch {
-    let alert = drafts::failure(state, job, &why).unwrap_or(Alert {
-        kind: AlertKind::SubjectJobFailed,
-        subject: Subject::Job { job_id: job.job_id },
-        detail: why,
-    });
+    let alert = drafts::failure(state, job, &why)
+        .or_else(|| investigator::failure(state, job, &why))
+        .unwrap_or(Alert {
+            kind: AlertKind::SubjectJobFailed,
+            subject: Subject::Job { job_id: job.job_id },
+            detail: why,
+        });
     vec![
         finished(job, JobOutcome::Failed),
         EventBody::AlertRaised(alert),
@@ -282,7 +289,13 @@ fn death(
         Owner::Task { .. } => {
             let mut out = vec![classified(None)];
             out.extend(released);
-            out.extend(row_after_death(state, job, cause, usage_reset, capped));
+            out.extend(row_after_death(
+                state,
+                job,
+                cause,
+                usage_reset,
+                capped.is_some(),
+            ));
             return out;
         }
         Owner::Own { wait, .. } => wait,
@@ -325,13 +338,14 @@ fn cap_reached(job: &Job, attempt: &Attempt, cause: Cause) -> Option<String> {
 }
 
 /// What the row of a task's job does after a death of its attempt: it
-/// queues for the relaunch, or blocks at the cap.
+/// queues for the relaunch, or blocks at the cap. `investigator::create` then
+/// starts the job that looks into the deaths.
 fn row_after_death(
     state: &State,
     job: &Job,
     cause: Cause,
     usage_reset: Option<Timestamp>,
-    capped: Option<String>,
+    capped: bool,
 ) -> Batch {
     let Some(task) = state.task_of(job).filter(|t| t.state == TaskState::Running) else {
         return Vec::new();
@@ -347,8 +361,7 @@ fn row_after_death(
     let subject = Subject::Task {
         task_id: task.task_id,
     };
-    // The skeleton has no investigator, so the row blocks and alerts (J98).
-    if let Some(why) = capped {
+    if capped {
         return vec![
             transition(
                 TaskState::Blocked {
@@ -357,11 +370,6 @@ fn row_after_death(
                 TransitionCause::RelaunchCap,
             ),
             finished(job, JobOutcome::Failed),
-            EventBody::AlertRaised(Alert {
-                kind: AlertKind::RelaunchCap,
-                subject,
-                detail: format!("{}: {why}", job.job_id),
-            }),
         ];
     }
     let not_before = backoff_end(state, cause, usage_reset, task.backoff_step, task.task_id.0);

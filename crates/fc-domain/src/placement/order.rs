@@ -46,8 +46,9 @@ impl<'a> Board<'a> {
         queue
     }
 
-    /// A review goes with the row of its pull request. One without such a row,
-    /// and any other job, has its own priority and age. The id of a job is the number of the event
+    /// A review goes with the row of its pull request, and an investigator with
+    /// the row whose deaths it looks into. One without such a row, and any other
+    /// job, has its own priority and age. The id of a job is the number of the event
     /// that created it (F5-J1).
     pub(super) fn sort_key(&self, candidate: &Candidate<'_>) -> SortKey {
         let id = candidate.waiter();
@@ -60,7 +61,7 @@ impl<'a> Board<'a> {
         match candidate {
             Candidate::Row(row) => of_row(row),
             Candidate::Job(job, taskless) => {
-                if let Some(row) = self.state.reviewed_row(taskless) {
+                if let Some(row) = self.state.row_behind(taskless) {
                     return of_row(row);
                 }
                 let priority = self.state.priority_of(taskless);

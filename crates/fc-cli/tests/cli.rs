@@ -1644,6 +1644,7 @@ async fn judgment_show_escapes_every_text() {
             }],
             flagged_by: x("driver"),
             flag_reason: x("wrong"),
+            evidence: vec![x("first"), x("second")],
         },
         page: page(),
     };
@@ -1652,6 +1653,8 @@ async fn judgment_show_escapes_every_text() {
     let expected = "V-3 kind~ verdict~ subject~ from job~\n\
          reason: reason~\n\
          flagged by the driver~: wrong~\n\
+         evidence: first~\n\
+         evidence: second~\n\
          id~ blocking file~:7\n  \
            what: what~\n  \
            why: why~\n  \

@@ -68,9 +68,23 @@ fn the_third_counted_death_blocks_the_task_at_the_relaunch_cap() {
         two[4],
         attempt_created(at(13, 3), "h1", AttemptReason::Relaunch)
     );
+    // The investigator of these deaths finds no model of its tier here, so a
+    // person has to go on.
+    let look_into = [
+        "token.revoke_ordered",
+        "job.created",
+        "queue.held",
+        "fill.stopped",
+        "alert.raised",
+    ];
+    assert_eq!(names(&three[4..]), look_into);
+    let [alert] = sim.state.alerts.as_slice() else {
+        panic!("one alert: {:?}", sim.state.alerts);
+    };
+    assert_eq!(alert.kind, AlertKind::RelaunchCap);
     assert_eq!(
-        three,
-        vec![
+        three[..4],
+        [
             classified(third, Cause::InvalidResult, AttestedBy::Daemon, true),
             released(third, ReleaseCause::Dead),
             changed(
@@ -82,8 +96,6 @@ fn the_third_counted_death_blocks_the_task_at_the_relaunch_cap() {
                 TransitionCause::RelaunchCap
             ),
             job_finished(13, JobOutcome::Failed),
-            alert(AlertKind::RelaunchCap, subject(), "J-13: 3 counted deaths"),
-            revoke_ordered(third),
         ]
     );
 }

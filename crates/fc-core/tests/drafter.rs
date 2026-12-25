@@ -314,7 +314,15 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
     }));
     let kind = TaskKind::Fixer;
     core.job(JobId(22), Work::Task { kind, task_id });
-    let sent: BTreeMap<String, pb::ToolProfile> = [JobId(5), DRAFTER, JobId(21), JobId(22)]
+    let subject = DeathsSubject {
+        task_id: TaskId(1),
+        job_id: JobId(5),
+        attempt: 1,
+    };
+    let repo = REPO.into();
+    core.taskless(JobId(23), TasklessWork::Investigator { subject, repo });
+    let jobs = [JobId(5), DRAFTER, JobId(21), JobId(22), JobId(23)];
+    let sent: BTreeMap<String, pb::ToolProfile> = jobs
         .map(|job_id| core.assign(job_id))
         .map(|sent| (sent.kind, sent.tools.expect("a tool profile")))
         .into();
@@ -327,7 +335,7 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
     };
     for (kind, tools) in sent {
         match kind.as_str() {
-            "decision-drafter" | "review" => assert_eq!(tools, reader, "{kind}"),
+            "decision-drafter" | "review" | "investigator" => assert_eq!(tools, reader, "{kind}"),
             "worker" | "fixer" => assert!(tools.tools.contains(&"Bash".to_owned())),
             other => panic!("which tools does a {other} have?"),
         }

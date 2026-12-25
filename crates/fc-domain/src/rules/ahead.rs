@@ -2,8 +2,8 @@
 //! asked while nothing runs, and reads every open row: one that waits for
 //! nothing that the core knows is a row that waits for somebody.
 
-use super::reviews;
 use super::rounds::{self, NoRound};
+use super::{investigator, reviews};
 use crate::binding::{Binding, RepairHold, UsageHold, Waiter};
 use crate::ids::{RepoName, TaskId};
 use crate::model::{StopScope, TaskState};
@@ -151,10 +151,9 @@ impl<'a> OpenRows<'a> {
                         || self.is_repaired_after_a_stop(row)
                 }
             },
-            TaskState::Paused { .. }
-            | TaskState::Blocked { .. }
-            | TaskState::Done { .. }
-            | TaskState::Dropped { .. } => false,
+            // At its relaunch cap, an investigator can send it back.
+            TaskState::Blocked { .. } => self.ends(investigator::hold_of(self.state, row), None),
+            TaskState::Paused { .. } | TaskState::Done { .. } | TaskState::Dropped { .. } => false,
         }
     }
 

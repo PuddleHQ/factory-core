@@ -18,7 +18,7 @@ impl Board<'_> {
         let row = match candidate {
             Candidate::Row(row) => Some(*row),
             Candidate::Job(_, taskless) if taskless.priority() == Priority::P0 => return false,
-            Candidate::Job(_, taskless) => self.state.reviewed_row(taskless),
+            Candidate::Job(_, taskless) => self.state.row_behind(taskless),
         };
         !row.is_some_and(|row| self.goes_as_p0(row))
     }

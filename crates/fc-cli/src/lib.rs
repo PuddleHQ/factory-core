@@ -806,6 +806,8 @@ fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
             judgment.flagged_by, judgment.flag_reason
         ));
     }
+    let evidence = judgment.evidence.iter();
+    lines.extend(evidence.map(|fact| format!("evidence: {fact}")));
     for f in &judgment.findings {
         let weight = if f.blocking { "blocking" } else { "note" };
         let line = f.line.map_or_else(String::new, |line| format!(":{line}"));

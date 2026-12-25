@@ -8,6 +8,7 @@
 )]
 
 mod common;
+use common::deaths::*;
 use common::decisions::*;
 use common::*;
 use fc_domain::binding::{Binding, BindingKind, Waiter};
@@ -1762,7 +1763,50 @@ fn three_rounds() -> Sim {
     let rounds = sim.state.tasks.values().filter(|row| row.fix_of.is_some());
     assert_eq!(rounds.count(), 3);
     let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
-    assert_eq!(alerts, [AlertKind::RelaunchCap, AlertKind::PrRed]);
+    assert_eq!(alerts, [AlertKind::PrRed]);
+    sim
+}
+
+/// The runs of T-1 die until it is at its cap. Its investigator puts all deaths
+/// down to the infrastructure, twice, and the third time a person has to look.
+fn looked_into() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.start_task(1);
+    reach_the_cap(&mut sim, 1);
+    for _ in 0..2 {
+        let at = start_investigator(&mut sim);
+        sim.input(result(at, finding(&[], "I saw nothing"), None));
+        let at = start_investigator(&mut sim);
+        let answer = verdict(&sim, 13, 3);
+        sim.input(result(at, answer, None));
+        while sim.task_state(1) != TaskState::Running {
+            sim.wait(Span::mins(1));
+        }
+        reach_the_cap(&mut sim, 1);
+    }
+    let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(alerts, [AlertKind::RelaunchCap]);
+    sim
+}
+
+/// T-1 caused its deaths. A person starts it again, and does not wait for the
+/// second investigator. The third one fails.
+fn looked_into_in_vain() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.start_task(1);
+    reach_the_cap(&mut sim, 1);
+    let at = start_investigator(&mut sim);
+    let answer = verdict(&sim, 13, 0);
+    sim.input(result(at, answer, None));
+    sim.input(unstick(1, "smaller steps"));
+    reach_the_cap(&mut sim, 1);
+    let at = start_investigator(&mut sim);
+    sim.input(unstick(1, "again"));
+    sim.input(death(at, Cause::Cancelled));
+    reach_the_cap(&mut sim, 1);
+    fail_investigator(&mut sim);
+    let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(alerts, [AlertKind::SubjectJobFailed]);
     sim
 }
 
@@ -2443,6 +2487,8 @@ fn every_run() -> Vec<Sim> {
     runs.push(commands_on_no_decision());
     runs.push(three_rounds());
     runs.push(dropped_round());
+    runs.push(looked_into());
+    runs.push(looked_into_in_vain());
     runs
 }
 

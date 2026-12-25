@@ -264,18 +264,21 @@ pub(crate) fn lander(state: &State) -> Batch {
 }
 
 /// The computed path to `done`: every PR in `prs` merged, by GitHub's word,
-/// and nothing of the task still in flight (flow 6 §7).
+/// and nothing of the task still in flight (flow 6 §7). A row at its relaunch
+/// cap ends too: a new run would start work that has landed (F5-J147).
 pub(crate) fn done(state: &State) -> Batch {
     let merged = |pr: &PrRef| {
         state
             .landing(pr)
             .is_some_and(|l| l.state == LandingState::Merged)
     };
+    let reason = BlockedReason::RelaunchCap;
+    let capped = TaskState::Blocked { reason };
     state
         .tasks
         .values()
         .find(|task| {
-            task.state == TaskState::Running
+            (task.state == TaskState::Running || task.state == capped)
                 && !task.prs.is_empty()
                 && task.prs.iter().all(merged)
                 && task.pr_intent.is_none()

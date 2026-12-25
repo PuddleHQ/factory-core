@@ -201,9 +201,9 @@ pub const BRIEF_FINAL_TEXT_MAX: usize = 32_000;
 pub const WORKER_SCHEMA: &str = "worker/1";
 pub const FIXER_SCHEMA: &str = "fixer/1";
 
-/// The default reservation of a `review` job and of a drafter. It reads a checkout
-/// of the repo and runs nothing, since it has no shell. It takes the worker's until its
-/// class is measured.
+/// The default reservation of a job that only reads. It has a checkout of the repo
+/// and runs nothing, since it has no shell. It takes the worker's until its class is
+/// measured.
 pub const REVIEW_SIZE: Size = WORKER_SIZE;
 
 /// §8.1: the budgets of a kind that writes no branch.
@@ -217,6 +217,18 @@ pub const READER_LIMITS: Limits = Limits {
 
 pub const REVIEW_SCHEMA: &str = "review/1";
 pub const DRAFTER_SCHEMA: &str = "decision-drafter/1";
+pub const INVESTIGATOR_SCHEMA: &str = "investigator/1";
+
+/// `INVESTIGATORS_MAX`: how many investigators one job of a task gets, one each
+/// time it reaches its relaunch cap (F5-J143). So a job has at most
+/// `(INVESTIGATORS_MAX + 1) * (RELAUNCH_MAX + 1)` deaths that counted. With 0
+/// the core starts none, and each task at its cap waits for a person.
+pub const INVESTIGATORS_MAX: usize = 2;
+
+/// The most characters of what an investigator says of all deaths together,
+/// which an alert repeats, and of what it says of each one (F5-J142).
+pub const ROOT_CAUSE_MAX: usize = 1_000;
+pub const DEATH_EVIDENCE_MAX: usize = 2_000;
 
 /// The most findings one review may have. The list is stored in the log and
 /// goes into the `Assign` of the PR's next review (F5-J43).

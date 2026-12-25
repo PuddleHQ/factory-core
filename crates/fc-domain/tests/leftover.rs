@@ -378,7 +378,7 @@ fn a_read_that_keeps_failing_is_told_and_goes_on() {
 
 /// GitHub refuses the read for good. The result does not wait for an answer
 /// that never comes: it is refused, whatever the daemon read, and the task
-/// gets to a state that `unstick` takes, with its alert.
+/// gets to a state that `unstick` takes, with its investigator.
 #[test]
 fn a_read_that_was_given_up_ends_in_the_relaunch_cap() {
     for read in [Some(HEAD), None] {
@@ -411,14 +411,21 @@ fn a_read_that_was_given_up_ends_in_the_relaunch_cap() {
         let reason = BlockedReason::RelaunchCap;
         assert_eq!(row.state, TaskState::Blocked { reason });
         assert_eq!(sim.state.unstick_applies(row).map_err(|r| r.0), Ok(()));
-        let alert = Alert {
-            kind: AlertKind::RelaunchCap,
-            subject: Subject::Task { task_id: TaskId(1) },
-            detail: "J-13: 3 counted deaths, the last one: result names no branch, and GitHub \
-                     does not say what is on task/T-1: GitHub answered 502"
-                .into(),
+        let last = sim.state.attempt(at).and_then(|run| run.refused.as_deref());
+        let why = "result names no branch, and GitHub does not say what is on task/T-1: GitHub \
+                   answered 502";
+        assert_eq!(last, Some(why), "{read:?}");
+        // Its investigator has no model here, so the alert has to say why.
+        let told = format!(
+            "J-13: 3 counted deaths, and its investigator waits: `tiers.complex` names no \
+             runtime. The last result of J-13 was refused: \"{why}\". "
+        );
+        let [alert] = sim.state.alerts.as_slice() else {
+            panic!("{read:?}: {:?}", sim.state.alerts);
         };
-        assert_eq!(sim.state.alerts, [alert], "{read:?}");
+        assert!(alert.detail.starts_with(&told), "{}", alert.detail);
+        let looked_into = deaths::investigators(&sim);
+        assert_eq!(looked_into[0].1, deaths::cap(1, 13, 3), "{read:?}");
     }
 }
 

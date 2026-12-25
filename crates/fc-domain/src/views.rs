@@ -641,6 +641,7 @@ impl State {
             | EventBody::DeathReported(_)
             | EventBody::AttemptKillOrdered(_)
             | EventBody::DeathClassified(_)
+            | EventBody::DeathsExcused(_)
             | EventBody::TaskStateChanged(_)
             | EventBody::TaskPrLinked(_)
             | EventBody::TaskPrUnlinked(_)

@@ -44,13 +44,18 @@ const PR_POINTS: &[&str] = &[
 /// Every value of `FC_KILL_AT`, so a typo in a test is caught.
 #[must_use]
 pub fn known() -> Vec<String> {
-    let of_jobs = [JobKind::Worker, JobKind::Review, JobKind::DecisionDrafter]
-        .into_iter()
-        .flat_map(|kind| {
-            JOB_POINTS
-                .iter()
-                .map(move |point| format!("{kind}:{point}"))
-        });
+    let of_jobs = [
+        JobKind::Worker,
+        JobKind::Review,
+        JobKind::DecisionDrafter,
+        JobKind::Investigator,
+    ]
+    .into_iter()
+    .flat_map(|kind| {
+        JOB_POINTS
+            .iter()
+            .map(move |point| format!("{kind}:{point}"))
+    });
     let of_prs = PR_POINTS.iter().map(ToString::to_string);
     of_jobs.chain(of_prs).collect()
 }
