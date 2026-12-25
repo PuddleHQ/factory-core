@@ -98,6 +98,15 @@ struct GoesOnFrom<'a> {
 }
 
 pub(super) fn brief_file(what: &str, brief: &Brief) -> String {
+    format!(
+        "{what}. {}\n\n{}",
+        whose("text of the runs that wrote it"),
+        quote(&brief_text(brief, BRIEF_FILE_MAX))
+    )
+}
+
+/// The brief in at most about `max` bytes, with what matters most first.
+pub(super) fn brief_text(brief: &Brief, max: usize) -> String {
     let first = GoesOnFrom {
         next_step: &brief.next_step,
         finished: brief.finished.as_deref(),
@@ -119,10 +128,6 @@ pub(super) fn brief_file(what: &str, brief: &Brief) -> String {
         "{}\n{rest:#}",
         serde_json::to_string_pretty(&first).unwrap_or_default()
     );
-    link::cut(&mut text, BRIEF_FILE_MAX);
-    format!(
-        "{what}. {}\n\n{}",
-        whose("text of the runs that wrote it"),
-        quote(&text)
-    )
+    link::cut(&mut text, max);
+    text
 }

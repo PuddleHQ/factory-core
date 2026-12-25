@@ -212,7 +212,8 @@ pub const FINDINGS_MAX: usize = 20_000;
 /// measured.
 pub const REVIEW_SIZE: Size = WORKER_SIZE;
 
-/// §8.1: the budgets of a kind that writes no branch.
+/// §8.1: the budgets of a kind that writes no branch, and of the investigator of a
+/// red pull request, which reads as much as they do.
 pub const READER_LIMITS: Limits = Limits {
     turn_budget: 75,
     turn_ceiling: 150,
@@ -239,10 +240,16 @@ pub const INVESTIGATOR_SCHEMA: &str = "investigator/1";
 /// the core starts none, and each task at its cap waits for a person.
 pub const INVESTIGATORS_MAX: usize = 2;
 
-/// The most characters of what an investigator says of all deaths together,
-/// which an alert repeats, and of what it says of each one (F5-J142).
+/// The most characters of what an investigator says of all deaths together, or
+/// of why a pull request stays red, which an alert can repeat, and of what it says
+/// of each death (F5-J142). The question for a redesign has as many as the first.
 pub const ROOT_CAUSE_MAX: usize = 1_000;
 pub const DEATH_EVIDENCE_MAX: usize = 2_000;
+
+/// The most steps of the plan for a red pull request, and the most characters of
+/// each one. All of them together have at most [`DECISION_TEXT_MAX`] bytes.
+pub const PLAN_STEPS_MAX: usize = 20;
+pub const PLAN_STEP_MAX: usize = 1_000;
 
 /// The most findings one review may have. The list is stored in the log and
 /// goes into the `Assign` of the PR's next review (F5-J43).
@@ -256,9 +263,14 @@ pub const REVIEW_NAME_MAX: usize = 500;
 pub const REVIEW_TEXT_MAX: usize = 2_000;
 
 /// `FIX_ROUNDS_MAX`: how many fix rounds the core starts by itself for one pull
-/// request, over all of its heads (flow 1 §4, J11). With 0 it starts none, and
-/// each red or conflicting pull request waits for a person.
+/// request, over all of its heads, before an investigator looks into it, and again
+/// after that (flow 1 §4, J11).
 pub const FIX_ROUNDS_MAX: usize = 3;
+
+/// `PR_INVESTIGATORS_MAX`: how many investigators one pull request gets, each
+/// after [`FIX_ROUNDS_MAX`] rounds since the one before it (flow 1 §4, G14). So a
+/// pull request has at most 3 + 1 + 3 + 1 + 1 rows before it needs a redesign.
+pub const PR_INVESTIGATORS_MAX: usize = 2;
 
 /// How often the core arms one head again that the merge queue took out, over all
 /// of GitHub's words for it (flow 6 §5, F6-J180). A word that comes a second time

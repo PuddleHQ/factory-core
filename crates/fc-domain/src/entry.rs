@@ -91,8 +91,8 @@ fn named<'j>(list: &'j [Value], name: &str) -> Vec<&'j str> {
 fn carries_out(kind: TaskKind) -> bool {
     match kind {
         TaskKind::Worker | TaskKind::Research => true,
-        // It repairs a pull request, and a draft names none.
-        TaskKind::Fixer => false,
+        // They repair a pull request, and a draft names none.
+        TaskKind::Fixer | TaskKind::Investigator => false,
     }
 }
 

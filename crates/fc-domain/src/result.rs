@@ -14,14 +14,14 @@ use crate::brief::BriefFinal;
 use crate::decision::{Rating, WordList, Words};
 use crate::ids::{OptionId, Tags, TaskId};
 use crate::knobs::{
-    DEATH_EVIDENCE_MAX, FINDINGS_MAX, MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX,
-    REVIEW_TEXT_MAX, ROOT_CAUSE_MAX,
+    DEATH_EVIDENCE_MAX, FINDINGS_MAX, MAX_FOLLOW_UPS, PLAN_STEP_MAX, PLAN_STEPS_MAX,
+    REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX, REVIEW_TEXT_MAX, ROOT_CAUSE_MAX,
 };
 use crate::line::is_visible;
 use crate::model::{
     Cause, FixerOutcome, Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome,
 };
-use crate::payload::{Agreement, Answer, Evidence, JudgmentRecorded, Repeats};
+use crate::payload::{Agreement, Answer, Evidence, Handoff, JudgmentRecorded, Repeats};
 use crate::questions::{self, Question};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -685,6 +685,93 @@ fn infra_cause(death: &RawDeath) -> Result<Option<Cause>, String> {
             quoted(other)
         )),
     }
+}
+
+/// What the investigator of a red pull request came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedVerdict {
+    /// At least one step.
+    Plan {
+        steps: Vec<String>,
+        handoff: Handoff,
+    },
+    /// No fix of the code is enough. Somebody has to decide this first.
+    NeedsRedesign { question: String },
+}
+
+/// The typed result of an `investigator` of a red pull request (§5.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedInvestigation {
+    pub root_cause: String,
+    pub verdict: RedVerdict,
+    /// The branch of the pull request as the run left it, whether it pushed or not.
+    pub branch: BranchClaim,
+    pub brief_final: BriefFinal,
+}
+
+/// The core's own validation of the result of an investigator of a red pull
+/// request (flow 5 §5.3, F5-J154).
+pub fn parse_red_investigation(payload: &Value) -> Result<RedInvestigation, String> {
+    let schema = JobKind::RedInvestigator.schema();
+    let (found, brief_final): (Value, BriefFinal) = envelope_of("investigator", schema, payload)?;
+    let mode = text_of(&found, "mode")?;
+    if mode != "red" {
+        return Err(format!("mode \"{}\", expected \"red\"", quoted(mode)));
+    }
+    let words =
+        |json: &Value, name: &str| said(name, text_of(json, name)?.to_owned(), ROOT_CAUSE_MAX);
+    let verdict = match text_of(&found, "verdict")? {
+        "plan" => plan(field_of(&found, "plan")?)?,
+        "needs-redesign" => RedVerdict::NeedsRedesign {
+            question: words(&found, "redesign_question")?,
+        },
+        other => {
+            return Err(format!(
+                "`verdict` \"{}\", expected plan or needs-redesign",
+                quoted(other)
+            ));
+        }
+    };
+    let branch = field_of(&found, "branch")?;
+    Ok(RedInvestigation {
+        root_cause: words(&found, "root_cause")?,
+        verdict,
+        branch: BranchClaim {
+            name: text_of(branch, "name")?.to_owned(),
+            head_sha: text_of(branch, "head_sha")?.to_owned(),
+        },
+        brief_final,
+    })
+}
+
+fn plan(plan: &Value) -> Result<RedVerdict, String> {
+    let steps = texts_of(plan, "steps")?;
+    let count = steps.len();
+    if count == 0 {
+        return Err("the plan has no step".into());
+    }
+    if count > PLAN_STEPS_MAX {
+        return Err(format!(
+            "the plan has {count} steps, at most {PLAN_STEPS_MAX}"
+        ));
+    }
+    let steps = steps
+        .into_iter()
+        .zip(1..)
+        .map(|(step, n)| said(&format!("step {n} of the plan"), step, PLAN_STEP_MAX));
+    let steps: Result<Vec<String>, String> = steps.collect();
+    let handoff = match text_of(plan, "handoff")? {
+        "fixer" => Handoff::Fixer,
+        "self" => Handoff::Itself,
+        other => {
+            return Err(format!(
+                "`handoff` \"{}\", expected fixer or self",
+                quoted(other)
+            ));
+        }
+    };
+    let steps = steps?;
+    Ok(RedVerdict::Plan { steps, handoff })
 }
 
 /// A text of a result that a person reads. A refusal never repeats a word of it.

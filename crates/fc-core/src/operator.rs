@@ -16,9 +16,9 @@ use fc_domain::model::{
     TaskKind, TaskSource, TaskState, TasklessWork, TransitionCause,
 };
 use fc_domain::payload::{
-    Answer, EffectRetried, HostEnrolled, Investigated, Judged, JudgmentRecorded, PrClose, Repeats,
-    RepoEnrolled, StopCleared, StopSet, TaskCreated, TaskDepChanged, TaskDropRequested,
-    TaskPriorityChanged, TaskUnstuck,
+    Answer, EffectRetried, HostEnrolled, Investigated, InvestigationVerdict, Judged,
+    JudgmentRecorded, PrClose, Repeats, RepoEnrolled, StopCleared, StopSet, TaskCreated,
+    TaskDepChanged, TaskDropRequested, TaskPriorityChanged, TaskUnstuck,
 };
 use fc_domain::placement::{Board, Candidate};
 use fc_domain::state::{Close, FailingEffect, Job, LandingRecord, Owner, State, Task};
@@ -807,12 +807,29 @@ fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
         Judged::Investigation {
             subject,
             verdict,
+            handoff,
             evidence,
             ..
-        } => pb::JudgmentShowReply {
-            evidence: evidence.to_vec(),
-            ..plain_shown(investigated_name(subject), *verdict)
-        },
+        } => {
+            let plain = plain_shown(investigated_name(subject), *verdict);
+            match verdict {
+                InvestigationVerdict::Plan => pb::JudgmentShowReply {
+                    plan: evidence.to_vec(),
+                    handoff: handoff.map(wire_name).unwrap_or_default(),
+                    ..plain
+                },
+                InvestigationVerdict::NeedsRedesign => pb::JudgmentShowReply {
+                    redesign_question: evidence.concat(),
+                    ..plain
+                },
+                InvestigationVerdict::Task | InvestigationVerdict::Infrastructure => {
+                    pb::JudgmentShowReply {
+                        evidence: evidence.to_vec(),
+                        ..plain
+                    }
+                }
+            }
+        }
     };
     pb::JudgmentShowReply {
         judgment_id: judgment.judgment_id.to_string(),
@@ -1279,9 +1296,8 @@ mod tests {
     use fc_domain::ids::AttemptRef;
     use fc_domain::model::{AttemptReason, DropReason, FixOf, FixReason, Taskless, Tier, Work};
     use fc_domain::payload::{
-        Agreement, AttemptCreated, DecisionMarked, DecisionRaised, InvestigationVerdict,
-        JobCreated, PrHeadAttested, PrReadBack, TaskPrLinked, TaskStateChanged, TickClock,
-        TickTrigger,
+        Agreement, AttemptCreated, DecisionMarked, DecisionRaised, Handoff, JobCreated,
+        PrHeadAttested, PrReadBack, TaskPrLinked, TaskStateChanged, TickClock, TickTrigger,
     };
     use tonic::Code;
 
@@ -1345,6 +1361,7 @@ mod tests {
             verdict,
             evidence: evidence(),
             reason: reason(),
+            handoff: None,
         };
 
         let drafted = shown(Judged::DecisionDraft {
@@ -1367,15 +1384,26 @@ mod tests {
             },
             InvestigationVerdict::Task,
         ));
-        let red = shown(found(
-            Investigated::Red {
-                task_id: TASK,
-                repo: "acme/widgets".into(),
-                pr: 7,
-                head_sha: "abc".into(),
-            },
-            InvestigationVerdict::NeedsRedesign,
-        ));
+        let red = |verdict, handoff| {
+            judgment_shown(&JudgmentRecorded {
+                judgment_id: JudgmentId(3),
+                job_id: JobId(9),
+                judged: Judged::Investigation {
+                    subject: Investigated::Red {
+                        task_id: TASK,
+                        repo: "acme/widgets".into(),
+                        pr: 7,
+                        head_sha: "abc".into(),
+                    },
+                    verdict,
+                    handoff,
+                    evidence: evidence(),
+                    reason: reason(),
+                },
+            })
+        };
+        let plan = red(InvestigationVerdict::Plan, Some(Handoff::Itself));
+        let redesign = red(InvestigationVerdict::NeedsRedesign, None);
 
         let line = |kind: &str, subject: &str, verdict: &str| {
             let looked_at = vec!["src/a.rs".to_owned()];
@@ -1391,13 +1419,29 @@ mod tests {
             deaths,
             line("investigation", "the deaths of T-2 in J-8", "task")
         );
+        let of_the_head = |verdict: &str| pb::JudgmentShowReply {
+            judgment_id: "V-3".into(),
+            kind: "investigation".into(),
+            job_id: "J-9".into(),
+            subject: "acme/widgets#7 of T-2 at abc".into(),
+            verdict: verdict.into(),
+            reason: "why".into(),
+            ..pb::JudgmentShowReply::default()
+        };
         assert_eq!(
-            red,
-            line(
-                "investigation",
-                "acme/widgets#7 of T-2 at abc",
-                "needs-redesign"
-            )
+            plan,
+            pb::JudgmentShowReply {
+                plan: vec!["src/a.rs".into()],
+                handoff: "self".into(),
+                ..of_the_head("plan")
+            }
+        );
+        assert_eq!(
+            redesign,
+            pb::JudgmentShowReply {
+                redesign_question: "src/a.rs".into(),
+                ..of_the_head("needs-redesign")
+            }
         );
     }
 
@@ -1574,6 +1618,7 @@ mod tests {
                         head_sha: "abc".into(),
                         reason: FixReason::Conflict,
                         checks: Vec::new(),
+                        plan: None,
                     }),
                 ),
                 changed(TaskId(3), TaskState::Running, TransitionCause::Dispatch),

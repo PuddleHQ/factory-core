@@ -327,6 +327,10 @@ pub struct FixOf {
     /// The required checks that failed on that head, whatever the reason: a
     /// head can be in conflict and red at once.
     pub checks: Vec<FailedCheck>,
+    /// On the first round after an investigator that hands its plan over: the
+    /// judgment with the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<JudgmentId>,
 }
 
 impl FixOf {
@@ -444,6 +448,9 @@ pub enum TaskKind {
     /// Finds something out and changes no code. What it found goes into its
     /// brief, for the rows that wait for it.
     Research,
+    /// Finds out why the fix rounds of a pull request, which [`FixOf`] names,
+    /// left it red. The investigator of deaths is the job of no row.
+    Investigator,
 }
 
 impl TaskKind {
@@ -452,6 +459,7 @@ impl TaskKind {
     pub fn tier(self) -> Tier {
         match self {
             Self::Worker | Self::Fixer => Tier::Standard,
+            Self::Investigator => Tier::Complex,
             Self::Research => Tier::Frontier,
         }
     }
@@ -469,7 +477,11 @@ pub enum JobKind {
     Review,
     DecisionDrafter,
     Judge,
+    /// Of deaths. It only reads.
     Investigator,
+    /// Of a red pull request. It is a kind of its own because the tools, the size
+    /// and the checkout follow the work: it can push a repair (flow 5 §4.1).
+    RedInvestigator,
 }
 
 impl fmt::Display for JobKind {
@@ -482,6 +494,7 @@ impl fmt::Display for JobKind {
             Self::DecisionDrafter => "decision-drafter",
             Self::Judge => "judge",
             Self::Investigator => "investigator",
+            Self::RedInvestigator => "red-investigator",
         })
     }
 }
@@ -492,6 +505,7 @@ impl From<TaskKind> for JobKind {
             TaskKind::Worker => Self::Worker,
             TaskKind::Fixer => Self::Fixer,
             TaskKind::Research => Self::Research,
+            TaskKind::Investigator => Self::RedInvestigator,
         }
     }
 }
@@ -540,7 +554,7 @@ impl JobKind {
     pub fn checkout(self) -> Checkout {
         match self {
             Self::Worker => Checkout::Worktree,
-            Self::Fixer => Checkout::WorktreeWithFiles,
+            Self::Fixer | Self::RedInvestigator => Checkout::WorktreeWithFiles,
             Self::Review => Checkout::JudgedHead,
             Self::Research | Self::DecisionDrafter | Self::Judge | Self::Investigator => {
                 Checkout::ReadBranch
@@ -560,10 +574,9 @@ impl JobKind {
     }
 
     /// Whether a run of this kind judges a head somebody else wrote (a
-    /// review, and later an exit check and the investigator of a red pull
-    /// request). The author of that head must not reach anything through the
-    /// run, so it gets a checkout of the commit, no shell, no settings, hooks
-    /// or instructions from the checkout, and no credential helper
+    /// review, and later an exit check). The author of that head must not reach
+    /// anything through the run, so it gets a checkout of the commit, no shell, no
+    /// settings, hooks or instructions from the checkout, and no credential helper
     /// (flow 5 §4.1, F5-J33).
     #[must_use]
     pub fn judges_a_head(self) -> bool {
@@ -581,7 +594,8 @@ impl JobKind {
             | Self::Review
             | Self::DecisionDrafter
             | Self::Judge
-            | Self::Investigator => false,
+            | Self::Investigator
+            | Self::RedInvestigator => false,
         }
     }
 
@@ -594,7 +608,8 @@ impl JobKind {
             | Self::Review
             | Self::DecisionDrafter
             | Self::Judge
-            | Self::Investigator => knobs::READER_LIMITS,
+            | Self::Investigator
+            | Self::RedInvestigator => knobs::READER_LIMITS,
         }
     }
 
@@ -608,7 +623,23 @@ impl JobKind {
             Self::Review => knobs::REVIEW_SCHEMA,
             Self::DecisionDrafter => knobs::DRAFTER_SCHEMA,
             Self::Judge => knobs::JUDGE_SCHEMA,
-            Self::Investigator => knobs::INVESTIGATOR_SCHEMA,
+            Self::Investigator | Self::RedInvestigator => knobs::INVESTIGATOR_SCHEMA,
+        }
+    }
+
+    /// The `kind` of a result (§5.1). The two investigators have one schema, and
+    /// the `mode` in its payload says which of them wrote it.
+    #[must_use]
+    pub fn result_kind(self) -> Self {
+        match self {
+            Self::RedInvestigator => Self::Investigator,
+            Self::Worker
+            | Self::Fixer
+            | Self::Research
+            | Self::Review
+            | Self::DecisionDrafter
+            | Self::Judge
+            | Self::Investigator => self,
         }
     }
 }
@@ -1083,6 +1114,7 @@ pub enum Applied {
     DecisionDrafter,
     Judge { verdict: Agreement },
     Investigator,
+    RedInvestigator,
 }
 
 impl Applied {
@@ -1095,7 +1127,7 @@ impl Applied {
                 FixerOutcome::Checkpoint => WorkerOutcome::Checkpoint,
             }),
             // It has no other end.
-            Self::Research => Some(WorkerOutcome::Finish),
+            Self::Research | Self::RedInvestigator => Some(WorkerOutcome::Finish),
             Self::Review { .. }
             | Self::DecisionDrafter
             | Self::Judge { .. }

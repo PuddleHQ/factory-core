@@ -327,6 +327,7 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
             head_sha: "cafe".into(),
             reason: FixReason::Conflict,
             checks: vec![],
+            plan: None,
         }),
         ..task()
     }));
@@ -352,6 +353,15 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
         ..task()
     }));
     core.job(JobId(24), Work::Task { kind, task_id });
+    let (kind, task_id) = (TaskKind::Investigator, TaskId(4));
+    let fix_of = core.0.tasks[&TaskId(2)].fix_of.clone();
+    core.apply(EventBody::TaskCreated(TaskCreated {
+        task_id,
+        kind,
+        fix_of,
+        ..task()
+    }));
+    core.job(JobId(25), Work::Task { kind, task_id });
     let jobs = [
         JobId(5),
         DRAFTER,
@@ -360,6 +370,7 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
         judge::JUDGE,
         JobId(23),
         JobId(24),
+        JobId(25),
     ];
     let sent: BTreeMap<String, pb::ToolProfile> = jobs
         .map(|job_id| core.assign(job_id))
@@ -378,7 +389,9 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
             "decision-drafter" | "judge" | "review" | "investigator" | "research" => {
                 assert_eq!(tools, reader, "{kind}");
             }
-            "worker" | "fixer" => assert!(tools.tools.contains(&"Bash".to_owned())),
+            "worker" | "fixer" | "red-investigator" => {
+                assert!(tools.tools.contains(&"Bash".to_owned()));
+            }
             other => panic!("which tools does a {other} have?"),
         }
     }

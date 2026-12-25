@@ -857,6 +857,7 @@ fn the_judgments_of_a_drafter_and_an_investigator_are_stored_by_kind() {
             verdict,
             evidence: bounded(vec!["J-12/1".to_owned()]),
             reason: words("r"),
+            handoff: None,
         })
     };
 

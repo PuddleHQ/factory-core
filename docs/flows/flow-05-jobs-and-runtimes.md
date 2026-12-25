@@ -110,7 +110,7 @@ recorded, never applied (refusal 5).
 |---|---|---|---|---|
 | `worker` | standard | yes, the task's PR branch | `worker` (§5.2) | **[S]** |
 | `fixer` | standard | yes, the PR's branch (the branch of the task in `fix_of`) | `fixer` (§5.2) | [MWE] |
-| `investigator` | complex | `deaths` mode: no; `red` mode: the PR's branch, pushed only when its plan hands the fix to itself (J79) | `investigator` (§5.3) | [MWE] |
+| `investigator` | complex | `deaths` mode: no; `red` mode: the PR's branch, pushed only when it carries out its own plan (J79). Its job has the kind `red-investigator` in the store and on the wire (F5-J154) | `investigator` (§5.3) | [MWE] |
 | `exit-check` (agent) | complex (confirmed, G25) | no | `exit_check` (§5.4) | [MWE] (flow 11) |
 | `decision-drafter` | complex | no | [flow 2 §4](flow-02-decisions.md#4-drafting) | [MWE] |
 | `judge` | per mode ([flow 2 §1.4](flow-02-decisions.md#14-judgment-record)): `decision-default` complex, `duplicate` standard, `comparison` one tier above the higher runner (J59) | no | §5.5 | [MWE]; `comparison` [v1] |
@@ -1115,7 +1115,8 @@ job needs, or a later one:
 | 3 | also places the head of a branch to read, with files (F5-J111, below) |
 | 4 | also writes files beside a worktree (F5-J122, below). Minor 3 rejects them, and an older one ignores them |
 
-The core asks for minor 2 for a judged head, 3 for a drafter and a judge, and 4 for a fixer. A job with no such
+The core asks for minor 2 for a judged head, 3 for a drafter and a judge, and 4 for a fixer and the investigator of a red
+pull request. A job with no such
 host waits with the binding `runtime` and raises `unfittable`, which names the minor. `core status` shows both, and the review of the PR as
 the waiting job. In the other direction nothing waits: a daemon of minor 2 under an older core
 gets two empty fields and writes no file.
@@ -1344,7 +1345,7 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   because they ran inside a Claude Code session and their flags were not
   recorded; the skeleton re-checks it from a clean shell.
 - **Tool profiles, per kind, in code** (**judgment**, F5-J18, revised
-  2026-12-20). `worker`/`fixer`: `--tools "Read Edit Write Glob Grep Bash"`;
+  2026-12-20). `worker`/`fixer`, and the `investigator` of a red pull request: `--tools "Read Edit Write Glob Grep Bash"`;
   pre-approved: those tools and `mcp__factory__brief_update`; denied:
   `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
   `curl *`. `exit-check`: `--tools "Read Glob Grep
@@ -1353,8 +1354,8 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   `--tools "Read Glob Grep"`, with nothing
   pre-approved, as for `review`. `research`: the same, and so no web (**judgment**, F5-J150). The code names every kind, so a new one has no tools until somebody
   chooses them (**judgment**, F5-J130). A kind that judges a head somebody else wrote
-  runs no shell (F5-J33); `review` is built that way, and F5-J33 says what is
-  open for `exit-check` and the `investigator` of a red pull request. **Consequence of the read-only `Bash`
+  runs no shell (F5-J33); `review` is built that way, and `exit-check` will be. The `investigator` of a
+  red pull request judges why the rounds failed, and writes the branch as a fixer does (**judgment**, F5-J155). **Consequence of the read-only `Bash`
   auto-approval:** a profile cannot forbid `cat` or `ls` by leaving them out
   of the allow list, so no profile is a read boundary. A job can read
   whatever the daemon's user can read; the boundary is the host account and
@@ -1708,9 +1709,10 @@ ask GitHub for this.
           "evidence": {"type": "string", "description": "which facts show the class"}}}},
     "verdict": {"enum": ["plan", "needs-redesign"], "description": "mode=red"},
     "root_cause": {"type": "string"},
-    "plan": {"type": "object", "properties": {
-       "steps": {"type": "array"}, "handoff": {"enum": ["fixer", "self"]}}},
-    "redesign_question": {"type": "string"}
+    "plan": {"type": "object", "description": "mode=red, with the verdict plan", "properties": {
+       "steps": {"type": "array", "items": {"type": "string"}}, "handoff": {"enum": ["fixer", "self"]}}},
+    "redesign_question": {"type": "string", "description": "with the verdict needs-redesign"},
+    "branch": {"description": "mode=red, always: the name and the head_sha of the PR's branch"}
   }
 }
 ```
@@ -1754,15 +1756,40 @@ ask GitHub for this.
   waits for any more is refused whatever it says, and its job ends `cancelled`. A drafter and a judge
   differ: their late result is refused only when it is bad (F2-J75).
 - `red` mode (confirmed, G14): `needs-redesign` → a redesign decision at once
-  (`blocked` with reason `redesign`); `plan` → the plan goes into the brief and
+  (`blocked` with reason `redesign`); `plan` → the plan goes into the brief (built: in its judgment, named by `fix_of.plan`, F6-J190) and
   the next fixer round, or the investigator fixes it itself: it runs as a
   `fix_of` row with a write token on the PR's branch, and a `self` hand-off
   result carries `branch` and follows the fixer rules of §5.2 (**judgment**,
-  J79). The 2-cycle backstop is flow 1's.
+  J79). The 2-cycle backstop is flow 1's. Built, apart from the redesign decision:
+  - **Each result carries `branch`** (**judgment**, F5-J156), also one that pushed nothing. The daemon reads the
+    branch on the remote. The run vouches for that head, and the core records it as `pr.head_attested`, with the
+    hand-off `self`, or when it is the head that the row began with. No round starts and nothing is armed on another
+    one (P1, [flow 6 §4](flow-06-landing.md#4-lander-pre-check)): somebody else pushed it, or the run did and does not
+    stand for it. The alert on the PR then names the judgment.
+  - **The check.** A result is refused as `invalid-result` when a plan has no step, an empty one, more than 20
+    (`PLAN_STEPS_MAX`) or one of more than 1,000 characters (`PLAN_STEP_MAX`), when all steps have more than 8,000 bytes,
+    and when `needs-redesign` has no question. One that names another branch or head than the daemon read is refused as
+    `unattested-head`, and `self` on the head that the row began with as `unmoved-head`. Each counts, and
+    the next attempt reads why. A result of the other mode is refused.
+  - **What it reads.** The page and the files of a fixer (§5.2), and `rounds.txt`: for each round and each
+    investigator before it what was wrong, how its runs ended, its brief, the head that it left and what was wrong after
+    that. Every file but `task.txt` ends at 512 KiB, and each part of an entry has a limit of its own, so the last round is
+    always in it. The page says what comes after the run, and what holds for the parts of `task.txt` below the text of
+    the task (F2-J142): a plan goes against no chosen option, and builds no part of another task.
+  - **A fault outside the PR** has no verdict of its own. It is `needs-redesign`, and the question says where the
+    fault is. The head stays as it is and can land once its checks pass. After a removal from the merge queue nothing
+    arms it again, so the page and the alert say that a person adds it to the queue on GitHub.
+  - **What the rounds after it read.** The fixer of a plan gets `plan.txt` with the root cause and the steps, and follows it.
+    The later rounds of that cycle get the same file as a report on what did not work. It ends at 10,000 bytes.
+  - **Its own cap.** An investigator whose row reaches the relaunch cap gets no investigator of its deaths. The
+    alerts `relaunch-cap` on its row and `pr-red` on the PR ask for a person at once: `core task unstick` on the row starts a
+    new run, and `core task drop` ends the repairs of the PR.
+  - A config that names no runtime for `tiers.complex` raises `unfittable` for the row, as for all work (F5-J153).
 - **The verdict is a judgment** (**judgment**, F2-J7). The core stores it as a
   [judgment record](flow-02-decisions.md#14-judgment-record) of kind
   `investigation`, so the driver can see and flag it. In `deaths` mode the verdict
-  is `task` or `infrastructure`.
+  is `task` or `infrastructure`. In `red` mode it is `plan`, with the hand-off, or `needs-redesign`. `evidence` then
+  holds the steps, or the question.
 
 ### 5.4 `exit-check` payload [MWE] (flow 11)
 
@@ -2808,8 +2835,8 @@ Reversible defaults, for the register in
 - **F5-J33** (2026-12-22, replaces the first read-only profile; revised the same
   day after its second review) — a kind that judges a head somebody else wrote
   runs under one rule, `JobKind::judges_a_head`. `review` is the first such kind.
-  `exit-check` and the `investigator` of a red pull request take the same property
-  when they are built. The `judge` of a draft and the `investigator` of deaths judge
+  `exit-check` takes the same property when it is built. The `investigator` of a red pull request does
+  not (amended 2026-12-25, F5-J155). The `judge` of a draft and the `investigator` of deaths judge
   no head (F5-J111), and have the same tools.
   - **Tools.** `Read`, `Glob` and `Grep`. No shell, and nothing pre-approved. A
     prefix rule on a shell command is no boundary: `git log --output=<file>` passed
@@ -3504,6 +3531,24 @@ The next eight are of 2026-12-23, for the `review` job.
   of a repo that requires one, because the alert of the repo says it. Rejected: a refusal to start, because the
   factory can do all other work. Rejected: to run it on `complex`, because the tier is the user's choice of
   model.
+- **F5-J154** (2026-12-25; hard to reverse: it is stored): the investigator of a red pull request has a kind of job of its
+  own, `red-investigator`, and its row the kind `investigator`. Both investigators share the schema `investigator/1` and the
+  `kind` of the envelope, and `mode` tells them apart. The tools, the checkout, the token and the class of sizes follow the kind of
+  a job, and here they differ. Rejected: one kind whose tools follow the subject, because each rule that asks for the kind would
+  have to ask for the subject too, and one that forgets it gives a shell to a run that only reads.
+- **F5-J155** (2026-12-25, amends F5-J33): that investigator has the tools and the worktree of a fixer. It has to let the
+  fault happen, and its plan can hand the repair to itself (J79). The harm that F5-J33 prevents, a verdict that
+  the head itself wrote, is not there: its verdict lands nothing, and each head that it pushes is checked and reviewed as any
+  other. It has 400k tokens of context, and no `checkpoint`: a run that ends early leaves its brief, and the next attempt goes on from there.
+- **F5-J156** (2026-12-25, extends J79): `branch` is in every result of `red` mode, and not only with the hand-off `self`.
+  Only a read of the remote says that a run with a shell and a token pushed nothing. The run vouches for the head that
+  it names in two cases: it hands off as `self`, or the head is the one that its row began with. Any other head can be the push of
+  a person beside it, or a try that the run does not stand for, so nothing lands or repairs it before a person looked
+  (F5-J60). With `self` the run names its own `git rev-parse HEAD`. A push on top of that is another head, and the result is
+  refused. The next run then starts from the head of that person, has read it, and can hand it off with `self`. What a run
+  merged into its own head it vouches for, as a fixer does. Rejected: to attest each head that a result
+  names, because that armed the push of a person, and an alert on it was lost with the question of a `needs-redesign`.
+  Rejected: to refuse a result that names another head without `self`, because the finding is paid for and still true.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

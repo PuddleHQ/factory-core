@@ -308,6 +308,7 @@ mod tests {
             head_sha: String::new(),
             reason: FixReason::Conflict,
             checks: Vec::new(),
+            plan: None,
         });
         assert!(!goes_on_by_itself(&state));
     }

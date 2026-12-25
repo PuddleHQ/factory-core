@@ -1672,6 +1672,9 @@ async fn judgment_show_escapes_every_text() {
             rated: x("rated"),
             irreversible_options: vec![x("B")],
             evidence: vec![x("seen"), x("seen too")],
+            plan: vec![x("do"), x("then")],
+            handoff: "self".into(),
+            redesign_question: x("which"),
         },
         page: page(),
     };
@@ -1684,6 +1687,10 @@ async fn judgment_show_escapes_every_text() {
          cannot be undone, option: B~\n\
          looked at: seen~\n\
          looked at: seen too~\n\
+         step 1 of the plan: do~\n\
+         step 2 of the plan: then~\n\
+         carried out by: the investigator itself\n\
+         to decide: which~\n\
          id~ blocking file~:7\n  \
            what: what~\n  \
            why: why~\n  \

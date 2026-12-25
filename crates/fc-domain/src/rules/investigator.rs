@@ -1,11 +1,16 @@
-//! The investigator of a task whose runs keep dying (flow 5 §5.3 and §7.3): one
-//! job each time a job of the task reaches its relaunch cap. It says of each
-//! death whether the task or the infrastructure caused it.
+//! The two investigators (flow 5 §5.3 and §7.3).
 //!
-//! Its job has no row and waits by itself. So nothing of it reaches the brief,
-//! the backoff or the current job of the task that it looks into (F5-J140).
+//! One is of a task whose runs keep dying: one job each time a job of the task
+//! reaches its relaunch cap. It says of each death whether the task or the
+//! infrastructure caused it. Its job has no row and waits by itself. So nothing of
+//! it reaches the brief, the backoff or the current job of the task that it looks
+//! into (F5-J140).
+//!
+//! The other is of a pull request that its fix rounds left red. It is the run of a
+//! row that `rounds::start` makes, so it waits, launches and ends as a fix round
+//! does. Only [`red_result`] is of its own.
 
-use super::attempts::{refuse, refuse_unwanted};
+use super::attempts::{attested, refuse, refuse_unwanted};
 use super::dispatch::job_created;
 use super::{Batch, at, backoff_end, cancel_first, finished, release};
 use crate::decision::{Bounded, WordList, Words};
@@ -13,15 +18,18 @@ use crate::event::EventBody;
 use crate::knobs;
 use crate::model::{
     Alert, AlertKind, Applied, BlockedReason, Cause, DeathsSubject, JobOutcome, JobState,
-    KillReason, ReleaseCause, ResultRefusal, Subject, TaskState, Taskless, TasklessWork,
+    KillReason, ReleaseCause, ResultRefusal, Subject, TaskKind, TaskState, Taskless, TasklessWork,
     TransitionCause, Work,
 };
 use crate::payload::{
-    DeathsExcused, ExcusedDeath, Investigated, InvestigationVerdict, Judged, JudgmentRecorded,
-    ResultApplied, TaskStateChanged,
+    DeathsExcused, ExcusedDeath, Handoff, Investigated, InvestigationVerdict, Judged,
+    JudgmentRecorded, PrHeadAttested, ResultApplied, TaskStateChanged,
 };
-use crate::result::{Investigation, parse_investigator_result};
-use crate::state::{Attempt, Hold, Job, State, Task};
+use crate::result::{
+    Investigation, RedVerdict, parse_investigator_result, parse_red_investigation,
+};
+use crate::state::{Attempt, Hold, Job, ReceivedResult, State, Task};
+use serde::Serialize;
 use serde_json::Value;
 
 /// The deaths that the job looks into. `None` for a job of another kind.
@@ -80,6 +88,8 @@ enum NoInvestigator<'s> {
     Judged(&'s Job),
     /// The job had as many as it gets.
     Spent,
+    /// The row looks into a red pull request, and no investigator gets one itself.
+    IsOne,
 }
 
 /// Whether the row, which is at its cap, needs an investigator now. The rule, the
@@ -92,6 +102,9 @@ fn due<'s>(
 ) -> Result<DeathsSubject, NoInvestigator<'s>> {
     if row.unstick.is_some() {
         return Err(NoInvestigator::UnstickWaits);
+    }
+    if row.kind == TaskKind::Investigator {
+        return Err(NoInvestigator::IsOne);
     }
     if state.waits_after_merge_elsewhere(row) {
         return Err(NoInvestigator::MergedElsewhere);
@@ -208,9 +221,12 @@ fn last_refusal(job: &Job) -> String {
 /// What a person can do for a task that stays at its cap.
 fn ways_out(row: &Task) -> String {
     let task_id = row.task_id;
+    let too = row.fix_of.as_ref().map_or_else(String::new, |fix| {
+        format!(" and every repair of {} by the core", fix.pr_ref())
+    });
     format!(
         "`core task unstick {task_id} --reason <text>` starts a new run, which reads that reason. \
-         `core task drop {task_id} --reason <text>` ends the task"
+         `core task drop {task_id} --reason <text>` ends the task{too}"
     )
 }
 
@@ -275,6 +291,12 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
                     last_refusal(job)
                 )
             }
+            Err(NoInvestigator::IsOne) => {
+                format!(
+                    "it looks into a red pull request itself, so nobody looks into these{}",
+                    last_refusal(job)
+                )
+            }
         };
         Some(Alert {
             kind: AlertKind::RelaunchCap,
@@ -293,7 +315,7 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
 
 /// The words of a run in a sentence of the core. They hold no line end, no quote
 /// that ends them, and no command between backticks.
-fn in_quotes(text: &str) -> String {
+pub(super) fn in_quotes(text: &str) -> String {
     format!("{text:?}").replace('`', "\\u{60}")
 }
 
@@ -338,6 +360,7 @@ pub(super) fn result(
                     job_id: subject.job_id,
                 },
                 verdict,
+                handoff: None,
                 evidence: found.evidence,
                 reason: found.reason,
             },
@@ -396,12 +419,101 @@ fn found(dead: &Job, payload: &Value) -> Result<Found, String> {
             dead.job_id, death.attempt, death.evidence
         )
     });
-    let too_long = |what: &str, long: crate::decision::TooLong| format!("{what}: {long}");
     Ok(Found {
         excused,
         cause,
-        evidence: Bounded::new(evidence.collect())
-            .map_err(|long| too_long("the evidence of all deaths together", long))?,
-        reason: Bounded::new(root_cause).map_err(|long| too_long("root_cause", long))?,
+        evidence: bounded("the evidence of all deaths together", evidence.collect())?,
+        reason: bounded("root_cause", root_cause)?,
     })
+}
+
+fn bounded<T: Serialize, const MAX: usize>(
+    what: &str,
+    value: T,
+) -> Result<Bounded<T, MAX>, String> {
+    Bounded::new(value).map_err(|long| format!("{what}: {long}"))
+}
+
+/// Applies the result of the investigator of a red pull request, or refuses it,
+/// which counts. The row stays `running` until the pull request merges or another
+/// row writes its branch, as a fix row does. What comes next is for `rounds::due`.
+///
+/// It names the head of the branch, whether it pushed or not, and speaks for that head
+/// in two cases: it says that it pushed it, or it is the one that the row began with.
+/// Any other head is a push of somebody else, or a try that the run does not stand
+/// for. Nothing arms or repairs that one before a person looked (F5-J156).
+pub(super) fn red_result(
+    state: &State,
+    row: &Task,
+    job: &Job,
+    attempt: &Attempt,
+    received: &ReceivedResult,
+) -> Batch {
+    let refuse = |refusal, reason| refuse(state, job, attempt, refusal, reason);
+    let Some(fix) = &row.fix_of else {
+        let reason = format!("{} looks into no pull request", row.task_id);
+        return refuse(ResultRefusal::Schema, reason);
+    };
+    let found = match parse_red_investigation(&received.payload) {
+        Ok(found) => found,
+        Err(reason) => return refuse(ResultRefusal::Schema, reason),
+    };
+    if let Err(reason) = attested(row, received, &found.branch) {
+        return refuse(ResultRefusal::UnattestedHead, reason);
+    }
+    let head_sha = found.branch.head_sha;
+    let (verdict, handoff, evidence) = match found.verdict {
+        RedVerdict::Plan { steps, handoff } => (InvestigationVerdict::Plan, Some(handoff), steps),
+        RedVerdict::NeedsRedesign { question } => {
+            (InvestigationVerdict::NeedsRedesign, None, vec![question])
+        }
+    };
+    if handoff == Some(Handoff::Itself) && head_sha == fix.head_sha {
+        let reason = format!(
+            "the hand-off is self, and the head of {} did not move",
+            row.branch()
+        );
+        return refuse(ResultRefusal::UnmovedHead, reason);
+    }
+    let words = bounded("the plan", evidence).and_then(|evidence: WordList| {
+        let reason: Words = bounded("root_cause", found.root_cause)?;
+        Ok((evidence, reason))
+    });
+    let (evidence, reason) = match words {
+        Ok(words) => words,
+        Err(reason) => return refuse(ResultRefusal::Schema, reason),
+    };
+    let at = at(job, attempt);
+    let mut out = vec![
+        EventBody::ResultApplied(ResultApplied {
+            at,
+            outcome: Applied::RedInvestigator,
+        }),
+        EventBody::JudgmentRecorded(JudgmentRecorded {
+            judgment_id: state.next_judgment_id(),
+            job_id: job.job_id,
+            judged: Judged::Investigation {
+                subject: Investigated::Red {
+                    task_id: fix.task_id,
+                    repo: fix.repo.clone(),
+                    pr: fix.pr,
+                    head_sha: fix.head_sha.clone(),
+                },
+                verdict,
+                handoff,
+                evidence,
+                reason,
+            },
+        }),
+    ];
+    out.extend(release(job, attempt, ReleaseCause::Ended));
+    out.push(finished(job, JobOutcome::Succeeded));
+    if handoff == Some(Handoff::Itself) || head_sha == fix.head_sha {
+        out.push(EventBody::PrHeadAttested(PrHeadAttested {
+            pr: fix.pr_ref(),
+            head_sha,
+            at,
+        }));
+    }
+    out
 }

@@ -2124,6 +2124,87 @@ async fn a_person_sees_who_looks_into_the_deaths_of_a_task_and_what_it_found() {
     assert_eq!(judgment.evidence, facts);
 }
 
+/// Flow 1 §4: what a person sees of a pull request that three rounds left red, from
+/// the start of its investigator to the end of the repairs.
+#[tokio::test]
+async fn a_person_sees_who_looks_into_a_red_pull_request_and_what_it_found() {
+    let core = core_with(true, &[Tier::Standard, Tier::Complex], &[]).await;
+    core.ready().await;
+    core.register(4).await;
+    core.open_pr("abc").await;
+    core.observe(12, "abc", FAILED, false).await;
+    for (row, head) in [(2, "b2"), (3, "c3"), (4, "d4")] {
+        let at = core.start(row).await;
+        let finish = serde_json::json!({
+            "outcome": "finish",
+            "branch": {"name": "task/T-1", "head_sha": head}
+        });
+        core.result_on("task/T-1", at, "fixer", finish, head).await;
+        if row == 4 {
+            core.stop("h", ["hard", "2h", "release"]).await.unwrap();
+        }
+        core.observe(12, head, FAILED, false).await;
+    }
+
+    let held = core.status().await;
+    let row = held.tasks[4].clone();
+    assert_eq!(
+        (row.task_id.as_str(), row.title.as_str(), row.state.as_str()),
+        ("T-5", "investigator 1 of acme/widgets#12", "queued")
+    );
+    let of_the_pr = |status: pb::StatusReply| {
+        let of = status.alerts.into_iter();
+        let mut of = of.filter(|alert| alert.kind == "pr-red");
+        of.next().map(|alert| alert.detail)
+    };
+    assert_eq!(of_the_pr(held), None);
+    let queue = core.queue_as(USER).await.unwrap();
+    let line = &queue.queue[0];
+    let words = [&line.id, &line.title, &line.wait].map(String::as_str);
+    let title = "investigator 1 of acme/widgets#12";
+    assert_eq!(words[..2], ["T-5", title]);
+    assert!(words[2].starts_with("hard STOP"), "{line:?}");
+    let answer = core.standing("a", "T-5", "P1").await;
+    assert!(
+        answer.starts_with("it is number 1 of 1 in the queue: hard STOP"),
+        "{answer}"
+    );
+
+    core.clear("c", "hard").await.unwrap();
+    let at = core.start(5).await;
+    let while_it_runs = core.status().await.tasks[4].clone();
+    assert_eq!(
+        (while_it_runs.state.as_str(), while_it_runs.wait.as_str()),
+        ("running", "")
+    );
+    let finding = serde_json::json!({
+        "mode": "red",
+        "verdict": "needs-redesign",
+        "root_cause": "The two formats exclude each other.",
+        "redesign_question": "Which format stays?",
+        "branch": {"name": "task/T-1", "head_sha": "d4"},
+    });
+    core.result_on("task/T-1", at, "investigator", finding, "d4")
+        .await;
+
+    let status = core.status().await;
+    assert_eq!(
+        status.tasks[4].wait,
+        "waits for the merge of acme/widgets#12"
+    );
+    let told = of_the_pr(status).unwrap();
+    assert_eq!(
+        told,
+        "d4 after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-1, and no \
+         other repair starts by itself. The question to decide, in the words of the run: \"Which \
+         format stays?\". `core judgment show V-1` prints why. `core task unstick T-1 --reason \
+         <text>` starts a run of T-1"
+    );
+    let judgment = core.judgment_show("V-1").await.unwrap();
+    assert_eq!(judgment.redesign_question, "Which format stays?");
+    core.unstick("u", "T-1", "the old one stays").await.unwrap();
+}
+
 fn effect_failed(effect: Effect, refusals: u32) -> EventBody {
     EventBody::EffectFailed(EffectFailed {
         effect,
@@ -3285,6 +3366,8 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
     let commands = [
         "core effect retry --reason <text>",
         "core judgment show V-1",
+        "core judgment show V-2",
+        "core judgment show V-3",
         "core task drop T-1 --reason <text>",
         "core task drop T-2 --reason <text>",
         "core task drop T-4 --reason <text>",

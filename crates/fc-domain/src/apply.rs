@@ -770,6 +770,9 @@ impl State {
                 }
             }
             EventBody::PrHeadAttested(e) => {
+                if let Some(attempt) = self.attempt_mut(e.at) {
+                    attempt.reported_head_sha = Some(e.head_sha.clone());
+                }
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
                     record.attested = Some(e.clone());
                 }
@@ -1540,13 +1543,17 @@ impl State {
             | Applied::Review { .. }
             | Applied::DecisionDrafter
             | Applied::Judge { .. }
-            | Applied::Investigator => None,
+            | Applied::Investigator
+            | Applied::RedInvestigator => None,
         };
         // The fence of §3.7 lands the head that the attempt speaks for: the
         // one it named, or the one it started from and left in place. Any
-        // other head on the branch is somebody else's push (F5-J60).
-        let speaks =
-            outcome == WorkerOutcome::Finish && (named || attempt.unmoved_head().is_some());
+        // other head on the branch is somebody else's push (F5-J60). An investigator
+        // names a head that it need not speak for, and `pr.head_attested` says when it
+        // does (F5-J156).
+        let speaks = e.outcome != Applied::RedInvestigator
+            && outcome == WorkerOutcome::Finish
+            && (named || attempt.unmoved_head().is_some());
         if speaks {
             attempt.reported_head_sha.clone_from(&head);
         }

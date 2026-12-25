@@ -29,11 +29,11 @@ use fc_domain::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptRejected, AttemptResultResumed,
     AttemptStarted, BriefUpdated, CleanupDone, CoreBooted, DeathReported, DecisionAnswered,
     DecisionDefaulted, DecisionMarked, DecisionPosted, DecisionRaised, DecisionWithdrawn,
-    DirectiveDelivered, Evidence, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
-    JobCreated, Judged, JudgmentRecorded, PrObserved, RepoEnrolled, ResourceSampled,
-    ResultReceived, ResultRefused, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
-    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, TaskCreated, TaskPrLinked, TokenRequested,
-    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    DirectiveDelivered, Evidence, Handoff, HostCmdAcked, HostEnrolled, HostHeartbeat,
+    HostRegistered, Investigated, InvestigationVerdict, JobCreated, Judged, JudgmentRecorded,
+    PrObserved, RepoEnrolled, ResourceSampled, ResultReceived, ResultRefused, RuntimeApiError,
+    RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn,
+    TaskCreated, TaskPrLinked, TokenRequested, UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -2411,6 +2411,7 @@ fn fixer_assign(
                     run_id: *run_id,
                 })
                 .collect(),
+            plan: None,
         }),
         rulings: Vec::new(),
     };
@@ -2881,16 +2882,42 @@ fn the_largest_files_of_a_fixer_are_ones_that_a_daemon_takes() {
     let task = "\n".repeat(fc_proto::link::RESULT_PAYLOAD_MAX / 2);
     let brief = "\u{85}".repeat(1_048_576);
     let block = FixReason::Block {
-        judgment_id: JudgmentId(3),
+        judgment_id: JudgmentId(u64::MAX),
     };
     let checks = vec![(name.as_str(), Some(u64::MAX)); knobs::FIX_CHECKS_MAX];
 
+    // A U+0085 has two bytes in the JSON of a judgment as well.
+    let words = "\u{85}".repeat(1_000);
+    let found = JudgmentRecorded {
+        judgment_id: JudgmentId(u64::MAX - 1),
+        job_id: JobId(8),
+        judged: Judged::Investigation {
+            subject: Investigated::Red {
+                task_id: TaskId(1),
+                repo: RepoName("acme/widgets".into()),
+                pr: 7,
+                head_sha: "beef".into(),
+            },
+            verdict: InvestigationVerdict::Plan,
+            handoff: Some(Handoff::Fixer),
+            evidence: WordList::new(vec![words[..1_980].to_owned(); 4]).unwrap(),
+            reason: Words::new(words).unwrap(),
+        },
+    };
+
     let sent = fixer_assign(block, &checks, 2, |state| {
-        let judgment = state.judgments.get_mut(&JudgmentId(3)).unwrap();
+        apply(state, EventBody::JudgmentRecorded(found));
+        let row = state.tasks.get_mut(&TaskId(2)).unwrap();
+        row.fix_of.as_mut().unwrap().plan = Some(JudgmentId(u64::MAX - 1));
+        let mut judgment = state.judgments.remove(&JudgmentId(3)).unwrap();
         let Judged::Review { evidence: all, .. } = &mut judgment.judged else {
             panic!("a review");
         };
-        *all = vec![evidence([&name, &text, &text, &text], Some(1), true); 50];
+        // The file says `not blocking` of a finding that does not block.
+        *all = vec![evidence([&name, &text, &text, &text], Some(u32::MAX), false); 50];
+        all[0].blocking = true;
+        judgment.judgment_id = JudgmentId(u64::MAX);
+        state.judgments.insert(judgment.judgment_id, judgment);
         for row in state.tasks.values_mut() {
             row.text.clone_from(&task);
             row.unstuck_for = Some("x".repeat(256_000));
@@ -2926,7 +2953,7 @@ fn the_largest_files_of_a_fixer_are_ones_that_a_daemon_takes() {
     assert_eq!(fc_proto::checkout::check_files(&files), Ok(()));
     let bytes = files.iter().map(|file| file.name.len() + file.text.len());
     // `fc_proto::checkout` names this number.
-    assert_eq!(bytes.sum::<usize>(), 4_182_620);
+    assert_eq!(bytes.sum::<usize>(), 4_194_208);
 }
 
 /// T-1 followed an option that a person chose, asked D-2 and D-4, left T-5 to do a

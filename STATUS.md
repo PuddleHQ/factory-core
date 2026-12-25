@@ -111,11 +111,13 @@ the first row, and raises `RULES_VERSION`. F4 was the switch of unit 9. D9 is th
 - **F5** (#151) and **F7** land, as above. F7 gives a task that reached its relaunch cap one
   `investigator`. The verdict `infrastructure` sends the task back to the queue. The verdict `task`
   leaves it blocked, with an alert.
-- **F6, the investigator of a red pull request.** After 3 rounds and a red head the core creates a row of
+- **F6, the investigator of a red pull request**, is built on `mwe/investigate-red-3`, with RULES 34. After 3 rounds and a
+  red head the core creates a row of
   kind `investigator` instead of the alert. Its result is `plan` or `needs-redesign`. A `plan` goes to
   one more fix row, or the investigator pushes the repair itself. The count of rounds then starts again. The
   second cycle ends when the pull request is still red after its investigator and the one round that
-  it handed over to. Until F8, a second cycle without a merge and `needs-redesign` give the alert `pr-red`.
+  it handed over to. Until F8, a second cycle without a merge and `needs-redesign` give the alert of the pull request
+  (`pr-red`, `pr-conflict` or `pr-queue-failed`), which says `needs a redesign` and names the judgment.
   Rounds for a queue removal count among the 3, so the investigator takes `pr-queue-failed` too. A head that a
   person took out of the queue stays theirs.
 - **F8, the redesign.** `needs-redesign`, two cycles without a merge, and deaths that the task caused each raise

@@ -2,7 +2,7 @@
 
 use super::prompt::render_prompt;
 use super::schema::result_schema;
-use super::{drafter, fixer, investigator, judge, research, review, wire_name};
+use super::{drafter, fixer, investigator, judge, red, research, review, wire_name};
 use fc_domain::decision::{BoundedEntry, DraftSubject};
 use fc_domain::model::{FixReason, JobKind, ReviewSubject, TaskKind, TasklessWork};
 use fc_domain::payload::JudgmentRecorded;
@@ -19,6 +19,8 @@ pub const FAKE_RUNTIME: &str = "fake";
 pub enum Assigned<'a> {
     Task(&'a Task, &'a State),
     Fix(fixer::Round<'a>),
+    /// The investigator of a red pull request.
+    Red(fixer::Round<'a>),
     Research(research::Order<'a>),
     Review {
         state: &'a State,
@@ -45,7 +47,12 @@ impl<'a> Assigned<'a> {
                 if row.kind == TaskKind::Research {
                     return Some(Self::Research(research::Order { row, state }));
                 }
-                let fix = row.fix_of.as_ref().filter(|_| row.kind == TaskKind::Fixer);
+                let assigned = match row.kind {
+                    TaskKind::Investigator => Self::Red,
+                    TaskKind::Worker | TaskKind::Fixer | TaskKind::Research => Self::Fix,
+                };
+                let is_plain = row.kind == TaskKind::Worker;
+                let fix = row.fix_of.as_ref().filter(|_| !is_plain);
                 Some(fix.map_or(Self::Task(row, state), |fix| {
                     let judgment = match &fix.reason {
                         FixReason::Block { judgment_id } => state.judgments.get(judgment_id),
@@ -53,7 +60,7 @@ impl<'a> Assigned<'a> {
                         | FixReason::Conflict
                         | FixReason::QueueRemoval { .. } => None,
                     };
-                    Self::Fix(fixer::Round {
+                    assigned(fixer::Round {
                         row,
                         fix,
                         state,
@@ -111,7 +118,7 @@ impl<'a> Assigned<'a> {
     pub fn repo(&self) -> Option<&'a RepoName> {
         match self {
             Self::Task(task, _) => Some(&task.repo),
-            Self::Fix(round) => Some(&round.fix.repo),
+            Self::Fix(round) | Self::Red(round) => Some(&round.fix.repo),
             Self::Research(order) => Some(&order.row.repo),
             Self::Review { subject, .. } => Some(&subject.repo),
             Self::Draft(order) | Self::Judge(order, _) => Some(order.repo),
@@ -149,8 +156,14 @@ pub fn assign(
                 ..pb::Worktree::default()
             },
         ),
-        Assigned::Fix(round) => {
-            let (prompt, files) = fixer::run(round, at.attempt, &base_branch);
+        Assigned::Fix(round) | Assigned::Red(round) => {
+            let is_fix = matches!(work, Assigned::Fix(_));
+            let (kind, run): (_, fixer::Run) = if is_fix {
+                (JobKind::Fixer, fixer::run)
+            } else {
+                (JobKind::RedInvestigator, red::run)
+            };
+            let (prompt, files) = run(round, at.attempt, &base_branch);
             let prompt = if fake { round.row.text.clone() } else { prompt };
             let worktree = pb::Worktree {
                 branch: round.row.branch(),
@@ -159,7 +172,7 @@ pub fn assign(
                 files,
                 ..pb::Worktree::default()
             };
-            (JobKind::Fixer, prompt, worktree)
+            (kind, prompt, worktree)
         }
         Assigned::Research(order) => {
             let (prompt, worktree) = research::run(at.job_id, order, &base_branch);
@@ -231,7 +244,7 @@ pub fn assign(
 fn tool_profile(kind: JobKind) -> pb::ToolProfile {
     let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
     match kind {
-        JobKind::Worker | JobKind::Fixer => {
+        JobKind::Worker | JobKind::Fixer | JobKind::RedInvestigator => {
             let files_and_shell = ["Read", "Edit", "Write", "Glob", "Grep", "Bash"];
             pb::ToolProfile {
                 tools: list(&files_and_shell),

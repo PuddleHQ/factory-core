@@ -170,7 +170,8 @@ The `subject` of `decision-draft` and `decision-default` is `{kind: decision, de
 draft_no}`. That of `investigation` is `{kind: deaths, task_id, job_id}` or `{kind: red,
 task_id, repo, pr, head_sha}`, by the investigator's mode (**judgment**, F2-J32). Their
 `evidence[]` is a list of short texts, and a `decision-draft` has none. The core keeps the
-flag beside the record, and the first one stands (**judgment**, F2-J33).
+flag beside the record, and the first one stands (**judgment**, F2-J33). An `investigation` with the verdict `plan`
+also has a `handoff`, `fixer` or `self` (flow 5 §5.3).
 
 | `kind` | verdicts | owner |
 |---|---|---|

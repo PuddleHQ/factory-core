@@ -18,11 +18,11 @@ use common::rig::*;
 use common::*;
 use fc_domain::model::{
     Applied, AttemptReason, Check, CleanupOf, Conclusion, JobOutcome, JobState, KillReason,
-    ReviewSubject, ReviewVerdict, TaskSource, TaskState,
+    ReviewSubject, ReviewVerdict, Subject, TaskKind, TaskSource, TaskState,
 };
 use fc_domain::payload::{Answer, AttemptStarted, CleanupDone, Evidence, Judged, Repeats};
 use fc_domain::state::Owner;
-use fc_domain::{EventBody, JobId, JudgmentId, RepoName, Size, TaskId, knobs};
+use fc_domain::{Actor, Event, EventBody, JobId, JudgmentId, RepoName, Size, TaskId, knobs};
 use fc_github::{FakeQueue, FakeStatus};
 use serde_json::{Value, json};
 use std::io::Write as _;
@@ -816,6 +816,127 @@ async fn a_head_that_the_merge_queue_takes_out_twice_is_repaired_and_merges() {
     let rows: Vec<_> = state.tasks.values().map(|row| &row.state).collect();
     let done = TaskState::Done { finished_by: None };
     assert_eq!(rows, [&done, &done]);
+}
+
+/// Flow 1 §4, end to end and with no word of a person after the task: three fix
+/// rounds leave the pull request blocked, an investigator finds out why, a fixer
+/// carries its plan out, and the head that it pushes merges.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pull_request_that_three_rounds_left_blocked_lands_by_the_plan_of_an_investigator() {
+    let mut rig = Rig::reviewing([None, None]).await;
+    let worker = mkfifo(rig.work.path(), "worker");
+    let of_the_head: Vec<PathBuf> = (0..5)
+        .map(|n| mkfifo(rig.work.path(), &format!("head-{n}")))
+        .collect();
+    let say = |fifo: &Path, line: &dyn std::fmt::Display| {
+        std::fs::write(fifo, format!("{line}\n")).unwrap();
+    };
+    std::fs::write(
+        rig.work.path().join("script.json"),
+        play(&worker).to_string(),
+    )
+    .unwrap();
+    // The review of each head answers the finding of the one before.
+    let block = |n: usize| {
+        let answer = |n: usize| json!({"finding": format!("V-{n}.1"), "fixed": true, "why": "that place is right now"});
+        let previous: Vec<Value> = (1..n).last().map(answer).into_iter().collect();
+        review_result_of(&json!({
+            "verdict": "block",
+            "previous": previous,
+            "findings": [{"file": "fake-script.json", "line": 1, "what": "it is wrong here too",
+                "why": "the cause is there", "way_out": "find it", "blocking": true}],
+            "summary": "no better"
+        }))
+    };
+
+    rig.add_task("add a page", "src/**", "script.json").await;
+    rig.started(false, 1).await;
+    let mut heads = vec![rig.push_script(&play(&of_the_head[0]))];
+    say(&worker, &result_line(&heads[0]));
+    for n in 1..=3 {
+        rig.started(true, n).await;
+        say(&of_the_head[n - 1], &block(n));
+        rig.started(false, n + 1).await;
+        heads.push(rig.push_script(&play(&of_the_head[n])));
+        let finish = json!({"outcome": "finish",
+            "branch": {"name": "task/T-1", "head_sha": heads[n]}});
+        say(&of_the_head[n - 1], &result_line_of("fixer", &finish));
+    }
+    rig.started(true, 4).await;
+    say(&of_the_head[3], &block(4));
+
+    let beside = |dir: &Path, name: &str| {
+        let files = dir.parent().unwrap().join("a1-files");
+        std::fs::read_to_string(files.join(name)).unwrap()
+    };
+    let dir = rig.started(false, 5).await;
+    let story = beside(&dir, "rounds.txt");
+    for (row, head) in (2..).zip(&heads[..3]) {
+        let entry = format!("== T-{row}, a fix round on the head {head} ==\n");
+        assert!(story.contains(&entry), "{story}");
+    }
+    let plan = json!({
+        "mode": "red",
+        "verdict": "plan",
+        "root_cause": "each round repaired a sign",
+        "plan": {"steps": ["remove the cause in fake-script.json"], "handoff": "fixer"},
+        "branch": {"name": "task/T-1", "head_sha": heads[3]},
+    });
+    say(&of_the_head[3], &result_line_of("investigator", &plan));
+
+    let dir = rig.started(false, 6).await;
+    assert!(beside(&dir, "plan.txt").ends_with(
+        "\n\nroot cause:\n| each round repaired a sign\n\nsteps:\n1.\n\
+         | remove the cause in fake-script.json\n"
+    ));
+    let fixed = rig.push_script(&play(&of_the_head[4]));
+    let finish = json!({"outcome": "finish",
+        "branch": {"name": "task/T-1", "head_sha": fixed}});
+    say(&of_the_head[3], &result_line_of("fixer", &finish));
+    rig.started(true, 5).await;
+    let pass = json!({
+        "verdict": "pass",
+        "previous": [{"finding": "V-4.1", "fixed": true, "why": "the cause is gone"}],
+        "findings": [],
+        "summary": "good"
+    });
+    say(&of_the_head[4], &review_result_of(&pass));
+
+    let shown = rig.h.cli(&["judgment", "show", "V-5"]).await.unwrap();
+    let (_, shown) = shown.split_once("\nreason: ").unwrap();
+    assert_eq!(
+        shown,
+        "each round repaired a sign\n\
+         step 1 of the plan: remove the cause in fake-script.json\n\
+         carried out by: the next fix round\n"
+    );
+    let of_the_round = CleanupOf::Task(TaskId(6));
+    rig.until_event(
+        "the cleanup of the last fix row",
+        |body| matches!(body, EventBody::CleanupDone(done) if done.of == of_the_round),
+    )
+    .await;
+    assert_eq!(rig.landed(Duration::from_secs(60)).await, fixed);
+    let state = rig.h.db.store().await.rebuild().await.unwrap();
+    let is_done = |row: &fc_domain::state::Task| matches!(row.state, TaskState::Done { .. });
+    assert!(state.tasks.values().all(is_done), "{:?}", state.tasks);
+    let kinds: Vec<TaskKind> = state.tasks.values().map(|row| row.kind).collect();
+    let (round, investigator) = (TaskKind::Fixer, TaskKind::Investigator);
+    assert_eq!(
+        kinds,
+        [TaskKind::Worker, round, round, round, investigator, round]
+    );
+    let events = rig.h.events().await;
+    let by_a_person = events
+        .iter()
+        .filter(|event| matches!(event.actor, Actor::User | Actor::Driver));
+    let commands: Vec<&str> = by_a_person.map(|event| event.body.type_name()).collect();
+    assert_eq!(commands, ["repo.enrolled", "host.enrolled", "task.created"]);
+    let of_the_pr = |event: &Event| {
+        matches!(&event.body, EventBody::AlertRaised(told)
+            if matches!(told.subject, Subject::Pr { .. }))
+    };
+    assert!(!events.iter().any(of_the_pr), "a person was asked");
 }
 
 /// A run whose first result is too large for one message of the link, so it

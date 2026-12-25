@@ -266,10 +266,10 @@ fn a_new_head_and_a_pull_request_that_was_closed_start_the_count_again() {
     rig.sim.assert_replays();
 }
 
-/// What one pull request can cost: 3 rounds, and 2 arms for each of its 4 heads
-/// when the queue always says the same.
+/// What one pull request can cost before an investigator looks into it: 3 rounds,
+/// and 2 arms for each of its 4 heads when the queue always says the same.
 #[test]
-fn a_queue_that_takes_every_head_out_costs_three_rounds_and_then_a_person_is_asked() {
+fn a_queue_that_takes_every_head_out_costs_three_rounds_and_then_an_investigator() {
     let mut rig = Rig::new();
     let mut asked = 1;
     for n in 0..4 {
@@ -287,13 +287,16 @@ fn a_queue_that_takes_every_head_out_costs_three_rounds_and_then_a_person_is_ask
             rig.arms();
         }
     }
-    let after = [rig.poll(), rig.sim.wait(Span::hours(3))];
-
-    assert_eq!((asked, rig.rounds().len()), (8, 3));
-    assert_eq!(after.map(|decisions| arms(&decisions)), [0, 0]);
+    assert_eq!(rig.told(), []);
     let sha = format!("{:040}", 2);
-    let why = "no other one starts by itself";
-    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, &sha, 3, why);
+    let found = red::investigated(&mut rig.sim, &red::redesign(), &sha);
+    let after = [found, rig.poll(), rig.sim.wait(Span::hours(3))];
+
+    assert_eq!((asked, rig.rounds().len()), (8, 4));
+    assert_eq!(after.map(|decisions| arms(&decisions)), [0, 0, 0]);
+    let kinds: Vec<AlertKind> = rig.told().iter().map(|told| told.0).collect();
+    assert_eq!(kinds, [AlertKind::PrQueueFailed]);
+    assert!(!rig.record().arm_requested);
 }
 
 /// The queue switched auto-merge off for each head that was seen there. If it is
@@ -1447,7 +1450,7 @@ fn a_stop_of_the_repairs_leaves_the_arm_and_holds_the_round() {
     rig.goes_back_after(CHECKS_FAILED);
     rig.removed(CHECKS_FAILED);
 
-    let why = "the next one starts after the end of the `repairs` STOP";
+    let why = "the next fix round starts after the end of the `repairs` STOP";
     rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, why);
     rig.sim.input(EventBody::StopCleared(StopCleared { scope }));
 

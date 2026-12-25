@@ -1,9 +1,10 @@
-//! The investigator of a task whose runs keep dying (flow 5 §5.3): its result
-//! schema, its prompt and the files beside its checkout.
+//! The investigator of a task whose runs keep dying (flow 5 §5.3): its prompt and
+//! the files beside its checkout. The result schema of both investigators stands
+//! here too. The prompt of the other one is in [`super::red`].
 
 use super::files::{Files, brief_file, whose};
 use super::prompt::{QUOTE, quote};
-use super::schema::{list, object};
+use super::schema::{list, object, pushed_branch_schema};
 use super::task::task_file;
 use super::wire_name;
 use crate::stops::utc;
@@ -31,7 +32,45 @@ const REPORT_MAX: usize = 16 * 1024;
 const NEAR: Span = Span::hours(1);
 const OTHER_RUNS_MAX: usize = 200;
 
-/// §5.3. The mode of a red pull request is not built.
+/// §5.3, the mode of a red pull request. The core asks for `plan` or
+/// `redesign_question` by the verdict, and the description says so.
+pub(super) fn red_payload_schema() -> Value {
+    let text = |max: usize, what: &str| {
+        json!({"type": "string", "minLength": 1, "maxLength": max,
+            "description": format!("{what} At most {max} characters.")})
+    };
+    let step = text(
+        knobs::PLAN_STEP_MAX,
+        "What to change, where, and how a run sees that it is done.",
+    );
+    let plan = object(
+        &["steps", "handoff"],
+        json!({
+            "steps": {"type": "array", "minItems": 1, "maxItems": knobs::PLAN_STEPS_MAX,
+                "items": step},
+            "handoff": {"enum": ["fixer", "self"],
+                "description": "fixer: the next fix round carries the plan out. self: you did, \
+                    and pushed it."},
+        }),
+    );
+    object(
+        &["mode", "verdict", "root_cause", "branch"],
+        json!({
+            "mode": {"enum": ["red"]},
+            "verdict": {"enum": ["plan", "needs-redesign"]},
+            "root_cause": text(knobs::ROOT_CAUSE_MAX,
+                "Why the fix rounds did not repair the pull request, in plain words."),
+            "plan": plan,
+            "redesign_question": text(knobs::ROOT_CAUSE_MAX,
+                "Only with the verdict needs-redesign, and always with it: the question that \
+                 somebody has to decide."),
+            "branch": pushed_branch_schema(
+                "The branch of the pull request as you leave it, also when you pushed nothing."),
+        }),
+    )
+}
+
+/// §5.3, the mode of deaths.
 pub(super) fn investigator_payload_schema() -> Value {
     let evidence = format!(
         "What in the files or the code shows it. Name the file and the fact. At most {} characters.",
@@ -122,7 +161,7 @@ fn to_judge(dead: &Job) -> String {
     counted.join(", ")
 }
 
-fn name_of(job: &Job, run: &Attempt) -> String {
+pub(super) fn name_of(job: &Job, run: &Attempt) -> String {
     format!("{}/{}", job.job_id, run.no)
 }
 
@@ -312,7 +351,7 @@ fn report(out: &mut Vec<String>, what: &str, text: &str) {
     out.push(format!("{what}:\n{}", quote(&text)));
 }
 
-fn ended_as(run: &Attempt) -> String {
+pub(super) fn ended_as(run: &Attempt) -> String {
     match run.state {
         AttemptState::Dead { cause, .. } => {
             let what = match cause {
@@ -409,6 +448,7 @@ fn earlier_verdicts_file(order: Order<'_>) -> Option<String> {
                 verdict,
                 evidence,
                 reason,
+                ..
             } = &judgment.judged
             else {
                 return None;
