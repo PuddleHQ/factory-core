@@ -513,7 +513,7 @@ fn a_review_without_a_row_has_its_own_priority_and_age() {
 #[test]
 fn a_row_goes_before_the_review_of_its_own_pull_request() {
     let mut sim = landing_on(&["ci"]);
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "a check failed".into(),

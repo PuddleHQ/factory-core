@@ -607,7 +607,7 @@ fn red_pr(priority: Priority) -> Sim {
     let at = sim.start_row(row(1, priority));
     sim.input(finish_with_branch(at, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim
 }
 
@@ -878,7 +878,7 @@ fn a_review_that_a_p0_row_waits_for_stays_under_the_stop_of_the_pool() {
 #[test]
 fn an_unstick_that_a_p0_row_waits_for_passes_the_pace() {
     let mut sim = red_pr(Priority::P2);
-    let mut red = observation(HEAD, Some(Conclusion::Failure));
+    let mut red = observation(HEAD, STOPPED);
     red.changed_files = Some(vec!["src/a.rs".into()]);
     sim.input(observed(red));
     sim.input(used((7_900, resets_in(FIVE_H)), quiet(), T0));
@@ -900,7 +900,7 @@ fn the_pace_lets_pass_what_the_holder_waits_for() {
     sim.input(requiring(&["ci", "review"]));
     sim.input(add_task(1, Priority::P2));
     finishes(&mut sim, 1);
-    let mut red = observation(&format!("{:040}", 1), Some(Conclusion::Failure));
+    let mut red = observation(&format!("{:040}", 1), STOPPED);
     red.changed_files = Some(vec!["src/1.rs".into()]);
     sim.input(observed(red));
     let (job, _) = active_review(&sim, 7).unwrap();
@@ -1046,7 +1046,7 @@ fn the_pace_silences_idle_for_no_row_that_waits_for_something_else() {
     // T-1 waits on its red pull request, which changes `src/a.rs`.
     let beside_a_red_pr = |change| {
         let mut sim = red_pr(Priority::P2);
-        let mut red = observation(HEAD, Some(Conclusion::Failure));
+        let mut red = observation(HEAD, STOPPED);
         red.changed_files = Some(vec!["src/a.rs".into()]);
         sim.input(observed(red));
         after_2_h(sim, change)

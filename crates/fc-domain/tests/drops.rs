@@ -85,7 +85,7 @@ fn unstick() -> EventBody {
 
 /// PR 7 of T-1, observed in `state`.
 fn seen(state: PrState) -> EventBody {
-    let mut seen = observation(HEAD, Some(Conclusion::Failure));
+    let mut seen = observation(HEAD, STOPPED);
     seen.state = state;
     observed(seen)
 }

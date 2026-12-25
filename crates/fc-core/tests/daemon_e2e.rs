@@ -18,7 +18,7 @@ use common::rig::*;
 use common::*;
 use fc_domain::model::{
     Applied, AttemptReason, Check, CleanupOf, Conclusion, JobOutcome, JobState, KillReason,
-    ReviewSubject, ReviewVerdict, TaskState,
+    ReviewSubject, ReviewVerdict, TaskSource, TaskState,
 };
 use fc_domain::payload::{Answer, AttemptStarted, CleanupDone, Evidence, Judged, Repeats};
 use fc_domain::state::Owner;
@@ -482,11 +482,11 @@ async fn a_push_ends_the_process_of_the_review_of_the_old_head() {
     fc_testkit::assert_replays(&mut store).await;
 }
 
-/// Flow 6 §3.5, group 11, end to end: a `block`, an `unstick`, a new head, and
-/// a second review that reads the first verdict and answers it. Then the task
-/// lands.
+/// Flow 6 §3.5, end to end and with no word of a person after the task: a
+/// `block`, the fix round that the core starts for it, a new head, and a second
+/// review that reads the first verdict and answers it. Then both rows are done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_review_after_a_block_reads_the_verdict_and_answers_its_findings() {
+async fn a_blocked_pull_request_repairs_itself_and_lands_after_a_second_review() {
     let mut rig = Rig::reviewing([None, None]).await;
     let [worker, first, second] =
         ["worker", "first", "second"].map(|name| mkfifo(rig.work.path(), name));
@@ -530,13 +530,12 @@ async fn the_review_after_a_block_reads_the_verdict_and_answers_its_findings() {
     })
     .await;
 
-    rig.h
-        .cli(&["task", "unstick", "T-1", "--reason", "add the test"])
-        .await
-        .unwrap();
     rig.started(false, 2).await;
     let fixed = rig.push_script(&play(&second));
-    say(&worker, &result_line(&fixed));
+    // The fix run plays the script of the head that it repairs.
+    let finish = json!({"outcome": "finish",
+        "branch": {"name": "task/T-1", "head_sha": fixed}});
+    say(&first, &result_line_of("fixer", &finish));
     let dir = rig.started(true, 2).await;
     assert_holds_the_head(&dir, &fixed);
     assert_eq!(
@@ -587,8 +586,26 @@ async fn the_review_after_a_block_reads_the_verdict_and_answers_its_findings() {
          answer to V-1.1: fixed\n  \
            why: the test is there\n"
     );
+    let of_the_round = CleanupOf::Task(TaskId(2));
+    rig.until_event(
+        "the cleanup of the fix row",
+        |body| matches!(body, EventBody::CleanupDone(done) if done.of == of_the_round),
+    )
+    .await;
     assert_eq!(rig.landed(Duration::from_secs(60)).await, fixed);
     let state = rig.h.db.store().await.rebuild().await.unwrap();
+    let rows: Vec<_> = state
+        .tasks
+        .values()
+        .map(|row| (&row.source, &row.state))
+        .collect();
+    let done = TaskState::Done { finished_by: None };
+    assert_eq!(rows, [(&TaskSource::Cli, &done), (&TaskSource::Fix, &done)]);
+    let events = rig.h.events().await;
+    let was_unstuck = events
+        .iter()
+        .any(|e| matches!(e.body, EventBody::TaskUnstuck(_)));
+    assert!(!was_unstuck, "nobody helped");
     let judged: Vec<_> = state
         .judgments
         .values()

@@ -2373,7 +2373,8 @@ const HOUR: Duration = Duration::from_hours(1);
 /// One poll of the repo: a poller polls at once when it starts, and at this
 /// cadence not again within a test. Returns the kind of what the poll
 /// recorded first: `gh.rules_observed` for other required checks,
-/// `gh.pr_observed` for news of the PR, `gh.poll` for none.
+/// `gh.pr_observed` for news of the PR, `gh.poll` for none. The first poll of
+/// a core is over when this returns.
 async fn poll_once(db: &TestDb, gh: &Arc<Scripted>, writer: &Writer) -> &'static str {
     let of_a_poll = |b: &EventBody| {
         matches!(
@@ -2384,7 +2385,19 @@ async fn poll_once(db: &TestDb, gh: &Arc<Scripted>, writer: &Writer) -> &'static
     let before = recorded(db, of_a_poll).await.len();
     spawn_poller_with(gh, writer, HOUR, HOUR);
     let first = recorded_nth(db, writer, before, of_a_poll).await;
+    first_poll_is_over(writer).await;
     first.body.type_name()
+}
+
+/// Until the first poll since the start of the core is over. It records a
+/// `gh.poll` after its news (F6-J177), which a test that goes on at the news
+/// would take for the next poll.
+async fn first_poll_is_over(writer: &Writer) {
+    until(writer, |state| {
+        let last = state.repos[&repo()].last_poll.as_ref();
+        state.is_since_start(last.map(|poll| poll.polled_at))
+    })
+    .await;
 }
 
 /// The last two observations of PR 1 that the core recorded, without their times.
@@ -2854,6 +2867,95 @@ async fn an_unchanged_red_pr_is_recorded_once() {
         (red, checks.last()),
         (1, Some(&vec![Conclusion::Failure])),
         "{checks:?}"
+    );
+}
+
+/// `ci` ran on the integration branch, and fails on every pull request.
+fn ci_ran_on_main(gh: &Scripted, run_id: u64, conclusion: Conclusion) {
+    let run = BranchRunObserved {
+        repo: repo(),
+        branch: "main".into(),
+        head_sha: MAIN_HEAD.into(),
+        workflow: "ci".into(),
+        conclusion,
+        run_id,
+    };
+    gh.fake
+        .with_world(|world| {
+            let repo = world.repos.get_mut(&repo()).unwrap();
+            repo.branch_runs = vec![run];
+            repo.ci = fc_github::CiScript {
+                checks: vec![("ci".into(), Conclusion::Failure)],
+                polls: 0,
+            };
+        })
+        .unwrap();
+}
+
+/// The first poll of `writer`, the core number `nth` on the log. Returns the
+/// kinds of what it recorded, and how many tasks there are after it.
+async fn first_poll(
+    db: &TestDb,
+    gh: &Arc<Scripted>,
+    writer: &Writer,
+    nth: usize,
+) -> (Vec<&'static str>, usize) {
+    let is_poll = |b: &EventBody| matches!(b, EventBody::GhPoll(_));
+    let of_a_poll = |b: &EventBody| {
+        let seen = matches!(
+            b,
+            EventBody::GhPrObserved(_) | EventBody::GhBranchRunObserved(_)
+        );
+        seen || is_poll(b)
+    };
+    let known = recorded(db, of_a_poll).await.len();
+    spawn_poller_with(gh, writer, HOUR, HOUR);
+    recorded_nth(db, writer, nth, is_poll).await;
+    let events = recorded(db, of_a_poll).await.into_iter().skip(known);
+    let kinds = events.map(|event| event.body.type_name()).collect();
+    (kinds, writer.state().tasks.len())
+}
+
+/// No repair starts for a fault of the integration branch, also when one poll
+/// shows both. After a restart the news of that branch says nothing about the
+/// pull request, and the repair starts in the same poll all the same.
+#[tokio::test]
+async fn the_first_poll_of_a_core_shows_the_branch_before_a_red_pr_and_lets_an_unchanged_one_go_on()
+{
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    ci_ran_on_main(&gh, 5, Conclusion::Failure);
+    let (writer, runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+
+    let both_are_red = first_poll(&db, &gh, &writer, 0).await;
+    runner.abort();
+    ci_ran_on_main(&gh, 6, Conclusion::Success);
+    let restarted = start_with(&db, standard_tier()).await;
+    let the_branch_passes = first_poll(&db, &gh, &restarted, 1).await;
+
+    let run = "gh.branch_run_observed";
+    assert_eq!(both_are_red, (vec![run, "gh.pr_observed", "gh.poll"], 1));
+    assert_eq!(the_branch_passes, (vec![run, "gh.poll"], 2));
+    assert_eq!(landing_of(&restarted).state, LandingState::Red);
+}
+
+/// What waits for the first new run after a merge finds the later one, also when
+/// one poll shows both (F6-J165).
+#[tokio::test]
+async fn a_poll_shows_a_merge_before_a_later_run_on_the_integration_branch() {
+    let db = fc_testkit::test_db().await;
+    let gh = Scripted::new();
+    let (writer, _runner) = finish(&db, &gh, serde_json::json!([]), None).await;
+    recorded_once(&db, &writer, |b| matches!(b, EventBody::PrOpened(_))).await;
+    ci_ran_on_main(&gh, 5, Conclusion::Success);
+    merge_the_head(&gh);
+
+    let (kinds, _) = first_poll(&db, &gh, &writer, 0).await;
+
+    assert_eq!(
+        kinds,
+        ["gh.pr_observed", "gh.branch_run_observed", "gh.poll"]
     );
 }
 
@@ -4147,7 +4249,7 @@ async fn a_status_over_the_cores_own_is_named_by_a_poll_that_asked_after_the_rea
     give_notes(&writer, at).await;
     until_posted(&writer).await;
     drop(held);
-    recorded_once(&db, &writer, |b| matches!(b, EventBody::GhPrObserved(_))).await;
+    first_poll_is_over(&writer).await;
     let of_the_first = (landing_of(&writer).state, mismatches(&writer));
     forge(&gh, "failure");
     let second = poll_once(&db, &gh, &writer).await;
@@ -4923,7 +5025,10 @@ async fn a_head_that_the_queue_fails_between_two_polls_is_armed_once_and_alerted
         [Alert {
             kind: AlertKind::PrQueueFailed,
             subject: Subject::Pr { pr: pr() },
-            detail: TASK_HEAD.into(),
+            detail: format!(
+                "{TASK_HEAD} after 0 of 3 fix rounds: the merge queue took the head out, and no \
+                 repair starts for that. `core task unstick T-1 --reason <text>` starts a run of T-1"
+            ),
         }]
     );
 }

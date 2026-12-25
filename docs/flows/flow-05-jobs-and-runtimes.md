@@ -1175,7 +1175,7 @@ branch from the owner's on the same host (F5-J110, above).
 |---|---|---|
 | `findings.txt` | the review that blocks the head, as in `previous-verdict.txt` | the reason is `block` |
 | `queue-removal.txt` | GitHub's word for the removal | the reason is `queue-removal` and GitHub gave one |
-| `checks.txt` | the name and the run id of each required check that failed | a check failed, whatever the reason |
+| `checks.txt` | the name and the run id of each required check that fails on the head when the run starts | a check failed, whatever the reason |
 | `task.txt` | the title and the text of the row in `fix_of` | always |
 | `task-brief.txt` | the brief of that row | always |
 | `own-brief.txt` | the brief of the fix row, with its `last_failure` | an attempt before this one left one |
@@ -2365,9 +2365,8 @@ run ends. No scope names one task, so that STOP holds the other tasks of the cla
 person pushes help to the branch of the task, because the next run starts from its remote head, or
 drops the task, which is final. The last step is to clear the STOP.
 
-A fixer hands over in the same way. No STOP on launches holds its row ([flow 4 §4](flow-04-scheduling.md#4-the-gates)),
-and a row is not dropped while it runs. So its alert names two other ways: push help to the branch, or
-close the pull request, which ends the repair (**judgment**, F5-J126).
+A fixer hands over in the same way. No STOP on a class holds its row, and one with the scope `repairs` does
+([flow 4 §4](flow-04-scheduling.md#4-the-gates)), so its alert names that one (**judgment**, F5-J126, F4-J84).
 
 **Who gets it** (**judgment**, F5-J100, F5-J101):
 
@@ -3352,8 +3351,9 @@ The next eight are of 2026-12-23, for the `review` job.
   empty commit, which passes the check of the head and says nothing.
 - **F5-J126** (2026-12-24, extends F5-J105): a fixer gets the directive at its budget and raises
   `handovers` at its fifth handover, as a worker does (§8.2). Its alert names a push to the branch and
-  the close of the pull request, because no STOP holds a repair (F4-J7). Rejected: the text of a
-  worker, whose first step would hold nothing back.
+  the close of the pull request, because no STOP held a repair (F4-J7). Rejected: the text of a
+  worker, whose first step would hold nothing back. Since F4-J84 one holds the repairs, and the alert
+  has the text of a worker with that scope.
 - **F5-J130** (2026-12-24): the tool profile is chosen for each kind by name (§4.1). A kind that is not
   named does not compile, and a test over all kinds fails until it says which tools the new one has. A
   drafter gets the tools of a review: it reads a repo and texts of others, and it has nothing to run.

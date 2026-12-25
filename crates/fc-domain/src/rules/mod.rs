@@ -29,7 +29,9 @@ mod fixer;
 pub(crate) mod fixes;
 pub(crate) mod hosts;
 pub(crate) mod landing;
+pub(crate) mod repair_holds;
 pub(crate) mod reviews;
+pub(crate) mod rounds;
 
 pub(crate) type Batch = Vec<EventBody>;
 
@@ -51,7 +53,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 28;
+pub const RULES_VERSION: u32 = 29;
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another
@@ -105,6 +107,9 @@ pub(crate) const RULES: &[Rule] = &[
     drafts::create,
     // After everything that ends a row, and before anything that launches one.
     edges::moves,
+    // After every rule that ends a row or takes a head on, and before the
+    // launch, so that a round runs in the pass that asked for it.
+    rounds::start,
     dispatch::unstick,
     dispatch::launch,
     fill::record,

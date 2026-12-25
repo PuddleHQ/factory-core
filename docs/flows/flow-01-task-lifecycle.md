@@ -194,7 +194,7 @@ initiates everything else.
 
 | from → to | trigger | guard | checks the core runs on apply | proposer |
 |---|---|---|---|---|
-| queued → running | dispatch ([§1.2](../05-glossary.md#12-launch_queue)) | eligible (not in backoff, deps `done`, needs in force, milestone reached; [v1] not focused away; [flow 4 §2](flow-04-scheduling.md#2-waiting-filters)); no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt, and reconciling, merging and closing continue ([§1.6](../05-glossary.md#16-knobs); confirmed: 2026-12-13 "blocks launching only … fixers continue"; scoped STOP 2026-12-19, round 3); a host with the required tags admits ([§1.3](../05-glossary.md#13-host_tags)); usage admits ([§1.14](../05-glossary.md#114-usage_state)) | row is `queued` (a second launch of one row is refused); row is on the computed `launch_queue`; host tags match, the reservation fits, same-file overlap and the area cap admit ([§1.4](../05-glossary.md#14-footprint)), usage pace and reserve admit — every refusal names its binding constraint | core only |
+| queued → running | dispatch ([§1.2](../05-glossary.md#12-launch_queue)) | eligible (not in backoff, deps `done`, needs in force, milestone reached; [v1] not focused away; [flow 4 §2](flow-04-scheduling.md#2-waiting-filters)); no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt from the scoped ones and not from a hard one, and reconciling, merging and closing continue ([§1.6](../05-glossary.md#16-knobs); confirmed: 2026-12-13 "blocks launching only"; scoped STOP 2026-12-19, round 3; a hard one holds fixers 2026-12-25, F4-J86); a host with the required tags admits ([§1.3](../05-glossary.md#13-host_tags)); usage admits ([§1.14](../05-glossary.md#114-usage_state)) | row is `queued` (a second launch of one row is refused); row is on the computed `launch_queue`; host tags match, the reservation fits, same-file overlap and the area cap admit ([§1.4](../05-glossary.md#14-footprint)), usage pace and reserve admit — every refusal names its binding constraint | core only |
 | queued → paused | user event (pause) | via the UI, with a free-text reason and optionally a wait condition (confirmed 2026-12-19 (defaults review), J22) | event valid; a pause without a reason is refused (refusal 27); reason and wait condition are structured fields. `focus` never pauses a row (J18) | user only |
 | paused → queued | computed | its wait condition ended | re-read the world, never the row's prose: a dep reached `done`, a needed decision came into force, a PR in `prs` merged | core only |
 | paused → queued | user event (`resume`) | via the UI (confirmed 2026-12-19 (defaults review), J22) | event valid; the row is `paused` | user only |
@@ -273,13 +273,20 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    A new round closes the earlier fixer row `done` with `finished_by` the new one, and
    one row at a time writes the branch ([flow 6 §7](flow-06-landing.md#7-done-semantics),
    **judgment**, F6-J161).
+   **Built** [MWE]: the core starts a round by itself for a `block`, a failed required check and a
+   conflict, in the pass that records it. A head gets one round, and a pull request at most 3
+   (`FIX_ROUNDS_MAX`; with 0 the core starts none). When a round starts, and which reds get none, is
+   in [flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red) (**judgment**, F6-J170 to F6-J176).
+   Not built: a round for a head that the merge queue took out, the investigator and the redesign
+   escalation. Until they are, the alert `pr-red` asks for a person after the third round.
 2. **Counting** (confirmed 2026-12-19 (defaults review), J11). The core counts the
    fixer rows it created for the PR (`fix_of`, J79) — per PR, across all of
    that PR's heads, not per head — from its own store; a dispatched
    investigator restarts the count. It never scans the brief (Q2's "no
    string-scanning anywhere", confirmed 2026-12-13). The experiment counted
    distinct `fix round` headings in the brief — a workaround for prose briefs,
-   which once counted one round's three headings as three (T-2278).
+   which once counted one round's three headings as three (T-2278). A row that ended before
+   its first run is no round (**judgment**, F6-J175).
 3. **The cap: an investigator, not the user.** After **3 fix rounds** since the last
    investigation, a fresh investigator (complex tier) goes first, as a `fix_of` row
    that may push to the PR's branch (**judgment**, J79): it reads every
@@ -322,7 +329,7 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    the usage reserve (confirmed 2026-12-19, G5). Fixers are **not** exempt from
    host reservation: they sort first but wait for a reservation like any row,
    because the 12-17 overload wave was a fixer loop (confirmed 2026-12-19 (defaults review), J56; [§1.3](../05-glossary.md#13-host_tags)). A row launches only if
-   no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt, and reconciling, merging and closing continue ([§1.6](../05-glossary.md#16-knobs)). Under
+   no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt from the scoped ones and not from a hard one, and reconciling, merging and closing continue ([§1.6](../05-glossary.md#16-knobs)). Under
    its pool's usage `stop` ([§1.14](../05-glossary.md#114-usage_state): one pool per runtime), no new job launches on that
    pool, but every started task carries to the end,
    **including fix rounds, relaunches and closers** ([§1.14](../05-glossary.md#114-usage_state)); ticks only reconcile,
@@ -473,7 +480,7 @@ glossary definition was **judgment** (reversible default) and is now confirmed
    not in force, a milestone not reached, in backoff, [v1] focused away or unassigned at import) — refused; the eligibility
    predicate is the only gate (confirmed 2026-12-19, defaults review, J13, follows from [§1.2](../05-glossary.md#12-launch_queue)).
 3. **A launch while a STOP applies to the row** — refused. The launch predicate is
-   the one wording used everywhere: no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt, and reconciling, merging and closing continue (confirmed: 2026-12-13 "blocks launching only … fixers continue"; scoped STOP 2026-12-19, round 3). And a STOP with no end is invalid at write
+   the one wording used everywhere: no STOP applies to this row (hard, or scoped to one of its host tags, its area or its task class); P0 fixers are exempt from the scoped ones and not from a hard one, and reconciling, merging and closing continue (confirmed: 2026-12-13 "blocks launching only"; scoped STOP 2026-12-19, round 3; a hard one holds fixers 2026-12-25, F4-J86). And a STOP with no end is invalid at write
    time ([§1.6](../05-glossary.md#16-knobs)) — the stale "wind down" STOP that blocked a tick for two days cannot
    exist (verified, that incident).
 4. **A launch past a measured limit** — refused, naming the binding constraint with

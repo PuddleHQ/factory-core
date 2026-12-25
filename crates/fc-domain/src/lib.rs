@@ -45,6 +45,7 @@ pub use decide::{Unsettled, decide, step};
 pub use event::{DecodeError, Envelope, Event, EventBody, Kind};
 pub use ids::*;
 pub use rules::RULES_VERSION;
+pub use rules::fixes::FixWait;
 pub use rules::reviews::NoReview;
 pub use state::State;
 pub use views::Intent;

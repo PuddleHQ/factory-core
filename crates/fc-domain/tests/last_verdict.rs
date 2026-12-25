@@ -42,16 +42,10 @@ fn answering(previous: &[Value], findings: &[Value]) -> Value {
     }))
 }
 
-/// The worker that an `unstick` starts pushes `sha`, and the core's review of
+/// The run that repairs the pull request pushes `sha`, and the core's review of
 /// it runs.
-fn review_after_unstick(sim: &mut Sim, sha: &str) -> AttemptRef {
-    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
-        task_id: TaskId(1),
-        reason: "fix the findings".into(),
-    }));
-    let worker = sim.current(1);
-    sim.start(worker);
-    sim.input(finish_with_branch(worker, sha));
+fn review_after_repair(sim: &mut Sim, sha: &str) -> AttemptRef {
+    repair(sim, sha);
     start_review(sim, head(7, sha))
 }
 
@@ -61,7 +55,7 @@ fn second_review(findings: &[Value]) -> (Sim, AttemptRef) {
     let mut sim = Sim::ready_with(config_with_complex(None));
     let first = reviewed_by_the_core(&mut sim);
     sim.input(result(first, answering(&[], findings), None));
-    let second = review_after_unstick(&mut sim, HEAD2);
+    let second = review_after_repair(&mut sim, HEAD2);
     (sim, second)
 }
 
@@ -232,7 +226,7 @@ fn the_review_after_an_unstick_of_a_refused_head_answers_the_verdict_on_that_hea
     sim.input(observed(draft));
     let refused_head = sim.state.landings[0].state;
 
-    let third = review_after_unstick(&mut sim, HEAD3);
+    let third = review_after_repair(&mut sim, HEAD3);
     let last = last_of(&sim, &head(7, HEAD3));
     let answers = [answer("V-1.1", false), answer("V-2.1", false)];
     let payload = answering(&answers, &[repeating("V-2.1", false)]);
@@ -410,13 +404,13 @@ fn the_last_verdict_is_the_newest_one_of_the_pull_request_on_another_head() {
 #[test]
 fn a_cancelled_and_a_failed_review_in_between_leave_the_last_verdict_as_it_is() {
     let (mut sim, cancelled) = after_a_block();
-    sim.input(observed(observation(HEAD3, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD3, STOPPED)));
     sim.input(death(cancelled, Cause::Cancelled));
     assert_eq!(sim.state.jobs[&cancelled.job_id].state, JobState::Cancelled);
     assert_eq!(last_of(&sim, &head(7, HEAD3)), Some(JudgmentId(1)));
 
     let [head4, head5] = ["4", "5"].map(|digit| digit.repeat(40));
-    let failed = review_after_unstick(&mut sim, &head4);
+    let failed = review_after_repair(&mut sim, &head4);
     for attempt in 1..=3 {
         let run = at(failed.job_id.0, attempt);
         if attempt > 1 {
@@ -426,7 +420,7 @@ fn a_cancelled_and_a_failed_review_in_between_leave_the_last_verdict_as_it_is() 
     }
     assert_eq!(sim.state.jobs[&failed.job_id].state, JobState::Failed);
 
-    let last = review_after_unstick(&mut sim, &head5);
+    let last = review_after_repair(&mut sim, &head5);
     let decisions = sim.input(result(last, answering(&[], &[]), None));
 
     assert_eq!(
@@ -448,23 +442,27 @@ fn a_pull_request_that_another_row_takes_over_keeps_its_verdict_and_changes_its_
     assert_eq!(row(&sim), Some(TaskId(1)));
     let mut closed = observation(HEAD, Some(Conclusion::Success));
     closed.state = PrState::Closed;
+    // The run of the fix round T-2 ends before T-1 loses the pull request.
+    let at = fix_round(&sim).unwrap();
+    sim.start(at);
     sim.input(observed(closed));
+    sim.input(death(at, Cause::Cancelled));
     assert_eq!(row(&sim), None);
 
-    let worker = sim.start_task(2);
-    let branch = "task/T-2";
+    let worker = sim.start_task(3);
+    let branch = "task/T-3";
     let finish = worker_payload(&json!({
         "outcome": "finish", "branch": {"name": branch, "head_sha": HEAD2}
     }));
     sim.input(result(worker, finish, Some(attestation(branch, HEAD2))));
     sim.input(EventBody::PrOpened(PrReadBack {
-        task_id: TaskId(2),
+        task_id: TaskId(3),
         repo: REPO.into(),
         number: 7,
         head_sha: HEAD2.into(),
     }));
 
-    assert_eq!(row(&sim), Some(TaskId(2)));
+    assert_eq!(row(&sim), Some(TaskId(3)));
     assert_eq!(last_of(&sim, &head(7, HEAD2)), Some(JudgmentId(1)));
 }
 
@@ -553,7 +551,7 @@ fn a_log_with_the_result_of_a_real_review_of_version_1_folds() {
 
     assert_eq!(versions, [json!(1)]);
     assert_eq!(fold(&log), sim.state);
-    let second = review_after_unstick(&mut sim, HEAD2);
+    let second = review_after_repair(&mut sim, HEAD2);
     let decisions = sim.input(result(
         second,
         answering(&[answer("V-1.1", true)], &[]),

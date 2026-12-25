@@ -386,7 +386,7 @@ fn red_pr(sim: &mut Sim) {
     let at = sim.start_task(1);
     sim.input(finish_with_branch(at, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
 }
 
 fn unstick() -> EventBody {
@@ -414,7 +414,8 @@ fn an_unstick_is_held_by_each_gate_in_turn_and_keeps_waiting() {
     let requested = sim.state.tasks[&TaskId(1)].unstick.clone();
     let on_slot = sim.input(with_slots(1));
 
-    assert_eq!(under_stop, vec![row_held(1, hard_stop(until))]);
+    assert_eq!(under_stop[0], row_held(1, hard_stop(until)));
+    assert_eq!(names(&under_stop[1..]), ["alert.cleared"]);
     assert_eq!(on_clear, vec![row_held(1, stopped(T0 + Span::hours(5)))]);
     assert_eq!(on_sample, vec![row_held(1, no_slot(&["linux"]))]);
     assert_eq!(requested, Some("red PR".to_owned()));

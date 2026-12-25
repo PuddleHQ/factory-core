@@ -115,7 +115,7 @@ fn red_pr() -> Sim {
     let (mut sim, at) = Sim::running();
     sim.input(finish_with_branch(at, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim
 }
 
@@ -400,7 +400,8 @@ fn an_unstick_waits_for_the_end_of_each_stop_on_its_row() {
         let under_stop = unstick(&mut sim, 1);
         let at_the_end = clear(&mut sim, scope.clone());
 
-        assert_eq!(under_stop, [row_held(1, stopped(scope, HOUR))]);
+        assert_eq!(under_stop[0], row_held(1, stopped(scope, HOUR)));
+        assert_eq!(names(&under_stop[1..]), ["alert.cleared"]);
         assert!(names(&at_the_end).contains(&"attempt.created"));
         sim.assert_replays();
     }
@@ -529,7 +530,7 @@ fn shows_files(sim: &mut Sim, n: u64, ci: Option<Conclusion>, files: &[&str]) {
 fn behind_a_stopped_holder(until: Span) -> Sim {
     let mut sim = red_pr();
     unstick(&mut sim, 1);
-    let mut seen = observation(HEAD, Some(Conclusion::Failure));
+    let mut seen = observation(HEAD, STOPPED);
     seen.changed_files = Some(vec!["src/a.rs".into()]);
     sim.input(observed(seen));
     stop(&mut sim, area("core"), until);
@@ -610,7 +611,7 @@ fn a_row_under_a_scoped_stop_hides_no_row_that_waits_for_somebody() {
     assert_idle_after_2_h(no_host, "stop", "a host with the tag");
 
     let mut file = red_pr();
-    let mut seen = observation(HEAD, Some(Conclusion::Failure));
+    let mut seen = observation(HEAD, STOPPED);
     seen.changed_files = Some(vec!["src/a.rs".into()]);
     file.input(observed(seen));
     stop_the_docs(&mut file);
@@ -647,7 +648,7 @@ fn a_row_under_a_scoped_stop_hides_no_row_that_is_blocked_or_at_its_pull_request
 fn the_second_file_of_a_row_counts_too() {
     let mut sim = Sim::ready();
     for (n, area, ci, file) in [
-        (1, "docs", Some(Conclusion::Failure), "src/a.rs"),
+        (1, "docs", STOPPED, "src/a.rs"),
         (2, "core", None, "src/b.rs"),
     ] {
         sim.start_row(row(n, area, &["linux"]));
@@ -681,8 +682,8 @@ fn a_row_goes_on_with_every_row_that_it_waits_for() {
     }
     let mut older = Sim::ready();
     older.start_row(row(5, "docs", &["linux"]));
-    shows_pr(&mut older, 5, Some(Conclusion::Failure));
-    shows_files(&mut older, 5, Some(Conclusion::Failure), &["src/a.rs"]);
+    shows_pr(&mut older, 5, STOPPED);
+    shows_files(&mut older, 5, STOPPED, &["src/a.rs"]);
     stop(&mut older, area("docs"), SIXTY_DAYS);
     unstick(&mut older, 5);
     let mut waits = row(1, "core", &["linux"]);
@@ -754,7 +755,7 @@ fn a_pull_request_that_waits_for_a_stopped_review_has_an_end() {
 fn a_stopped_review_hides_no_pull_request_that_needs_more_than_it() {
     let sha = format!("{:040}", 1);
     let mut red = waits_for_its_review();
-    red.input(observed(observation(&sha, Some(Conclusion::Failure))));
+    red.input(observed(observation(&sha, STOPPED)));
     let mut draft = waits_for_its_review();
     let mut seen = observation(&sha, Some(Conclusion::Success));
     seen.draft = true;
@@ -951,7 +952,7 @@ fn a_landing_stop_hides_no_red_pull_request() {
         (taken_out_by_a_landing_stop(), "still being taken out"),
     ] {
         let sha = format!("{:040}", 1);
-        sim.input(observed(observation(&sha, Some(Conclusion::Failure))));
+        sim.input(observed(observation(&sha, STOPPED)));
         assert_idle_after_2_h(sim, "shortage", case);
     }
 }
@@ -988,8 +989,8 @@ fn a_row_that_left_its_place_in_the_area_is_no_end_for_those_that_wait_for_one()
 fn a_row_behind_one_that_waits_for_a_place_has_the_end_of_that_place() {
     let mut sim = Sim::ready();
     sim.start_row(row(1, "ui", &[]));
-    shows_pr(&mut sim, 1, Some(Conclusion::Failure));
-    let mut seen = observation(&format!("{:040}", 1), Some(Conclusion::Failure));
+    shows_pr(&mut sim, 1, STOPPED);
+    let mut seen = observation(&format!("{:040}", 1), STOPPED);
     seen.changed_files = Some(vec!["src/a.rs".into()]);
     sim.input(observed(seen));
     unstick(&mut sim, 1);
@@ -1001,8 +1002,8 @@ fn a_row_behind_one_that_waits_for_a_place_has_the_end_of_that_place() {
     let until = Span::hours(5);
     stop(&mut sim, class("ui", &["linux"]), until);
     for n in [2, 3] {
-        shows_pr(&mut sim, n, Some(Conclusion::Failure));
-        let mut seen = observation(&format!("{n:040}"), Some(Conclusion::Failure));
+        shows_pr(&mut sim, n, STOPPED);
+        let mut seen = observation(&format!("{n:040}"), STOPPED);
         seen.pr = 6 + n;
         seen.changed_files = Some(vec![]);
         sim.input(observed(seen));
@@ -1034,7 +1035,7 @@ fn a_place_in_an_area_behind_a_stopped_unstick_raises_nothing_before_the_end() {
     let mut sim = Sim::ready();
     for n in [1, 2] {
         sim.start_row(row(n, "ui", &["linux"]));
-        shows_pr(&mut sim, n, Some(Conclusion::Failure));
+        shows_pr(&mut sim, n, STOPPED);
     }
     let until = Span::hours(5);
     stop(&mut sim, class("ui", &["linux"]), until);
@@ -1090,15 +1091,18 @@ fn a_stop_stored_before_the_scopes_with_a_value_reads_the_same() {
         payload["scope"] = json!(scope);
         let stored = |version| json!({"type": event_type, "version": version, "payload": payload});
 
-        let old: EventBody = serde_json::from_value(stored(1)).unwrap();
+        for version in [1, 2] {
+            let old: EventBody = serde_json::from_value(stored(version)).unwrap();
 
-        assert_eq!(serde_json::to_value(&old).unwrap(), stored(2));
+            assert_eq!(serde_json::to_value(&old).unwrap(), stored(3));
+        }
     }
 }
 
 #[test]
-fn a_scope_with_a_value_has_one_stored_form() {
+fn each_later_scope_has_one_stored_form() {
     for (scope, form) in [
+        (StopScope::Repairs, json!("repairs")),
         (host_tag("gpu"), json!({"host-tag": "gpu"})),
         (area("ui"), json!({"area": "ui"})),
         (
@@ -1113,9 +1117,9 @@ fn a_scope_with_a_value_has_one_stored_form() {
         });
         let cleared = EventBody::StopCleared(StopCleared { scope });
         let stored = [
-            json!({"type": "stop.set", "version": 2,
+            json!({"type": "stop.set", "version": 3,
                    "payload": {"scope": form, "until": 7, "reason": "r"}}),
-            json!({"type": "stop.cleared", "version": 2, "payload": {"scope": form}}),
+            json!({"type": "stop.cleared", "version": 3, "payload": {"scope": form}}),
         ];
         for (body, stored) in [set, cleared].into_iter().zip(stored) {
             assert_eq!(serde_json::to_value(&body).unwrap(), stored);

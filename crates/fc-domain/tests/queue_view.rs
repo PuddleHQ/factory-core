@@ -463,7 +463,7 @@ fn a_held_unstick_is_shown_outside_the_queue() {
     let at = sim.start_task(1);
     sim.input(finish_with_branch(at, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(area_stop("core"));
     sim.advance(Span::secs(5));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {

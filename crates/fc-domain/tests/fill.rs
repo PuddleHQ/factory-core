@@ -132,7 +132,7 @@ fn waiting_unstick(sim: &mut Sim, cores: u32, slots: u32) {
     let at = sim.start_task(1);
     sim.input(finish_with_branch(at, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(host_with(cores, slots, &[]));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),

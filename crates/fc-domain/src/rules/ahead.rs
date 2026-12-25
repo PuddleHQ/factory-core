@@ -3,7 +3,8 @@
 //! nothing that the core knows is a row that waits for somebody.
 
 use super::reviews;
-use crate::binding::{Binding, UsageHold, Waiter};
+use super::rounds::{self, NoRound};
+use crate::binding::{Binding, RepairHold, UsageHold, Waiter};
 use crate::ids::{RepoName, TaskId};
 use crate::model::{StopScope, TaskState};
 use crate::state::{Hold, State, Task};
@@ -13,8 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 enum End<'a> {
     /// The core knows when, and the whole factory waits for it.
     ForAll,
-    /// The core knows when, and everything but the repairs waits for it.
-    ForAllButRepairs,
     /// The core knows when.
     Known,
     /// It ends once each of these rows goes on.
@@ -29,7 +28,7 @@ enum End<'a> {
 fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
     match binding {
         // The STOP that is named can be another one that ends later (F4-J55).
-        Binding::Stop { .. } if state.stop_is_on(&StopScope::Hard) => End::ForAllButRepairs,
+        Binding::Stop { .. } if state.stop_is_on(&StopScope::Hard) => End::ForAll,
         Binding::Stop { .. } | Binding::Backoff { .. } => End::Known,
         // The end on record is that of the first pass with this binding, so the
         // pool has to name its current one.
@@ -52,6 +51,15 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
         Binding::Overlap { task_id, .. } => End::WithEach(vec![*task_id]),
         Binding::Deps { tasks } => End::WithEach(tasks.iter().copied().collect()),
         Binding::AreaCap { area, .. } => End::WithAPlace { area },
+        Binding::Repair { hold, .. } => match hold {
+            // After this long the row ends.
+            RepairHold::NotRed => End::Known,
+            RepairHold::Behind { task_id } => End::WithEach(vec![*task_id]),
+            RepairHold::Unread
+            | RepairHold::TakenOut
+            | RepairHold::Stopped
+            | RepairHold::RedBranch { .. } => End::Unknown,
+        },
         Binding::Needs { .. } | Binding::Runtime { .. } | Binding::Reservation { .. } => {
             End::Unknown
         }
@@ -63,35 +71,21 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
 /// The fold stores what follows from it, so another answer here needs a new
 /// `STATE_VERSION` as well as a new `RULES_VERSION`.
 pub(crate) fn goes_on_by_itself(state: &State) -> bool {
-    let holds = state.waits().filter_map(|(_, hold)| hold);
-    let ends: Vec<End<'_>> = holds.map(|hold| end_of(state, &hold.binding)).collect();
-    if ends.iter().any(|end| matches!(end, End::ForAll)) {
+    let mut holds = state.waits().filter_map(|(_, hold)| hold);
+    if holds.any(|hold| matches!(end_of(state, &hold.binding), End::ForAll)) {
         return true;
     }
-    let open = open_rows(state);
+    let open = state.tasks.values().filter(|row| !row.state.is_terminal());
+    let open: Vec<&Task> = open.collect();
     let rows = OpenRows::of(state, &open);
-    if ends.iter().any(|end| matches!(end, End::ForAllButRepairs)) {
-        // The end of the STOP starts no repair, so each needs its own (F4-J82).
-        return rows.repairs_without_an_end().next().is_none();
-    }
     // Only new work ends the wait of a factory with nothing in it.
     let mut waits = state.waits().peekable();
     (!open.is_empty() || waits.peek().is_some())
         && rows.going.len() == open.len()
-        && waits.all(|(waiter, hold)| rows.goes_on(waiter, hold))
-}
-
-/// What holds the first repair that has no end ahead. No STOP does.
-pub(crate) fn holds_a_repair(state: &State) -> Option<&Binding> {
-    let open = open_rows(state);
-    let rows = OpenRows::of(state, &open);
-    rows.repairs_without_an_end()
-        .find_map(|hold| Some(&hold?.binding))
-}
-
-fn open_rows(state: &State) -> Vec<&Task> {
-    let open = state.tasks.values().filter(|row| !row.state.is_terminal());
-    open.collect()
+        && waits.all(|(waiter, hold)| match waiter {
+            Waiter::Task { .. } => true,
+            Waiter::Job { .. } => rows.ends(hold, None),
+        })
 }
 
 struct OpenRows<'a> {
@@ -147,7 +141,11 @@ impl<'a> OpenRows<'a> {
             }
             TaskState::Running => match &row.fix_of {
                 Some(fix) => self.going.contains(&fix.task_id),
-                None => self.lands_by_itself(row) || self.is_fixed_by_itself(row),
+                None => {
+                    self.lands_by_itself(row)
+                        || self.is_fixed_by_itself(row)
+                        || self.is_repaired_after_a_stop(row)
+                }
             },
             TaskState::Paused { .. }
             | TaskState::Blocked { .. }
@@ -176,30 +174,21 @@ impl<'a> OpenRows<'a> {
         fixes.any(|fix| self.going.contains(&fix.task_id))
     }
 
-    /// Whether what waits has an end ahead.
-    fn goes_on(&self, waiter: Waiter, hold: Option<&Hold>) -> bool {
-        match waiter {
-            Waiter::Task { task_id } => self.going.contains(&task_id),
-            Waiter::Job { .. } => self.ends(hold, None),
-        }
-    }
-
-    /// What is on record for each repair that waits for somebody.
-    fn repairs_without_an_end(&self) -> impl Iterator<Item = Option<&'a Hold>> {
-        let repairs = self
-            .state
-            .waits()
-            .filter(|(waiter, _)| self.state.is_repair(*waiter));
-        repairs
-            .filter(|(waiter, hold)| !self.goes_on(*waiter, *hold))
-            .map(|(_, hold)| hold)
+    /// Whether each open pull request of the row gets a repair once the STOP on
+    /// the repairs ends (F4-J84).
+    fn is_repaired_after_a_stop(&self, row: &Task) -> bool {
+        let records = row.prs.iter().filter_map(|pr| self.state.landing(pr));
+        let mut open = records.filter(|record| record.is_open()).peekable();
+        open.peek().is_some()
+            && open
+                .all(|record| matches!(rounds::due(self.state, record), Err(NoRound::Stopped(_))))
     }
 
     /// `repo` is that of the row. A job of no row waits for no place.
     fn ends(&self, hold: Option<&Hold>, repo: Option<&RepoName>) -> bool {
         let goes_on = |row: &TaskId| self.going.contains(row);
         hold.is_some_and(|hold| match end_of(self.state, &hold.binding) {
-            End::ForAll | End::ForAllButRepairs | End::Known => true,
+            End::ForAll | End::Known => true,
             End::WithEach(rows) => rows.iter().all(goes_on),
             End::WithAPlace { area } => repo
                 .and_then(|repo| self.places.get(&(repo, area)))
@@ -213,7 +202,7 @@ impl<'a> OpenRows<'a> {
 mod tests {
     use super::*;
     use crate::event::EventBody;
-    use crate::ids::Timestamp;
+    use crate::ids::{PrRef, Timestamp};
     use crate::model::{FixOf, FixReason, Footprint, Priority, TaskKind, TaskSource};
     use crate::payload::TaskCreated;
 
@@ -306,6 +295,34 @@ mod tests {
             checks: Vec::new(),
         });
         assert!(!goes_on_by_itself(&state));
+    }
+
+    #[test]
+    fn a_repair_that_waits_for_checks_or_for_another_one_has_an_end() {
+        let repair = |hold: RepairHold| Binding::Repair {
+            pr: PrRef {
+                repo: "acme/widgets".into(),
+                number: 7,
+            },
+            hold,
+        };
+        let after = |n: u64| repair(RepairHold::Behind { task_id: TaskId(n) });
+        let red_branch = RepairHold::RedBranch {
+            workflow: "ci".into(),
+            branch: "main".into(),
+        };
+        let cases = [
+            ([repair(RepairHold::NotRed), after(1), after(2)], true),
+            ([repair(RepairHold::Unread), after(1), backoff()], false),
+            ([backoff(), repair(RepairHold::Unread), backoff()], false),
+            ([backoff(), repair(RepairHold::Stopped), backoff()], false),
+            ([backoff(), repair(RepairHold::TakenOut), backoff()], false),
+            ([backoff(), repair(red_branch), backoff()], false),
+        ];
+        for (holds, goes_on) in cases {
+            let state = rows(holds.clone());
+            assert_eq!(goes_on_by_itself(&state), goes_on, "{holds:?}");
+        }
     }
 
     /// The core lets no circle in, and one would wait for ever.

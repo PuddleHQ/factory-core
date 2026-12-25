@@ -313,7 +313,7 @@ fn a_new_head_between_off_and_on_is_not_armed_and_its_count_starts_at_zero() {
             alert(
                 AlertKind::PrRefused,
                 Subject::Pr { pr: pr(7) },
-                &format!("P1 refuses {HEAD2}: {fact}"),
+                &unattested(HEAD2, &fact),
             ),
         ]
     );

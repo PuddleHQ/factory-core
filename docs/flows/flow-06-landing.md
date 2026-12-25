@@ -380,7 +380,7 @@ verdict of a PR cannot change while a review of it runs.
 | an old head comes back by a force-push | its verdict counts again, and there is no second review. P1 still asks that the current attempt attested it. If that verdict is a `block`, the head is red by it, also when a newer verdict on another head answered its findings. The next head's review reads only the newest verdict of the PR, so it does not hear why the head that came back was red |
 | a head comes back while its cancelled review still ends | the order is final (F6-J51), so the head waits for that end and then gets a job of its own. `core status` shows `none (J-41 is cancelled and has not ended)` |
 | a verdict arrives for a head that is no longer current | it is recorded. It moves no landing state and posts no status. It is the last verdict that the next review reads |
-| a hard STOP is on | the job may be created, and it is not launched, unless a fixer row pushed the head ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J81). A running review ends normally, and its verdict is recorded and posted |
+| a hard STOP is on | the job may be created, and it is not launched, also when a fixer row pushed the head ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J86). A running review ends normally, and its verdict is recorded and posted |
 | a STOP on an area or a class is on | reviews run and heads land. It holds no review (F4-J58) |
 | a STOP on a host tag is on | the review goes to a host without the tag, or waits for one ([flow 4 §4](flow-04-scheduling.md#4-the-gates)), unless a fixer row pushed the head (F4-J80) |
 | the pace holds the pool | the review waits until the line has risen, unless its row is P0 or a P0 row waits for its row ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J59, F4-J64). `core status` shows what it waits for |
@@ -397,8 +397,8 @@ verdict of a PR cannot change while a review of it runs.
 [judgment record](flow-02-decisions.md#14-judgment-record) of kind `review`, in the
 transaction of `result.applied`. It moves the landing state (§1), and the core posts it
 ([§3.3](#33-the-posted-status-mwe)). A `block` makes the PR `red`, and the fixer round of §9
-follows, with the findings. Until the fixer is built, the PR raises `pr-red` and the driver's
-`unstick` clears it. The new head gets a new review.
+follows in the same pass, with the findings. The new head gets a new review. When no round starts,
+the PR raises `pr-red`, and the driver's `unstick` clears it.
 
 **It sees the last verdict.** If the core has a verdict on any earlier head of the PR, the
 run gets the newest one as a file: that head, the verdict, and each finding with its id
@@ -891,7 +891,7 @@ against a local bare repository:
 
 1. Everything passes on GitHub, `review` too, and the core has no verdict: `open`, no arm.
 2. A `pass` arrives with no new observation: `green` and `lander.arm_requested` in that pass.
-3. A `block`: `red` and `pr-red` in that pass, also when GitHub shows `review: success`.
+3. A `block`: `red` and a fix round in that pass, also when GitHub shows `review: success`.
 4. Somebody posts `failure` over the core's `success`: the PR stays `green`, and
    `review-mismatch` names it.
 5. Somebody's `failure` is on the head. A poll fetches it, the core posts `success` and reads it
@@ -1048,7 +1048,48 @@ point fails the start of the core and of the daemon.
    is news closes the one that rests, and a workflow that was red before the merge does not hold it.
 6. Random runs of one PR with its owner, fix rows, reviews, a person, a landing STOP and a host that
    goes silent: every arm is of the last attested head, with a passing verdict where the repo
-   requires one, and never beside a run that can still push.
+   requires one, and never beside a run that can still push. No PR gets more than 3 rounds or two for
+   one head, no two of its fix rows are live, and a PR that nothing works on has an alert.
+
+**15. Fix rounds** (§9, F6-J170 to F6-J177):
+
+1. A `block` on the head: one fix row with the goal, the footprint and the tags of the owner, P0, one
+   job, and no alert. A repeated pass, 100 ticks, a restart and an older poll add no second one.
+2. The round pushes a head that fails: the next round starts, and the first row is `done` with
+   `finished_by` the second. The third round ends red: no fourth, and one `pr-red` that says 3 of 3.
+3. The core is killed between the verdict and the round: exactly one row.
+4. No round for a PR whose owner runs, waits for its relaunch or has an `unstick` that waits, whose
+   row is `blocked`, `paused` or ended, for a head that a person pushed, for a draft, and for a head
+   that had its round.
+5. A person drops a fix row, queued or at rest: no other round for that PR, also after a new head, and
+   `pr-red` says why. A round that is `blocked` or `paused` does the same until it goes on. A host that
+   rejects the run of a round, because the owner's run still ends there, uses no round up. Nor does a run
+   that is lost before it starts.
+6. A check that was cancelled: no round, and `pr-red` says to start it again. A check that never
+   reports: the PR stays `open`. A review that fails without a verdict: `pr-unjudged`.
+7. The integration branch fails: no round for a failed check until it passes again, but one for a
+   `block` and one for a conflict. That holds also when the poll that shows the red PR is the first one to
+   show the branch. A merge and a later run in one poll end the fix row that waited for that run. A nightly workflow that fails beside a `ci` that passes holds none.
+8. A round starts under a landing STOP, which holds its arm. Under a STOP with the scope `repairs` none
+   starts and no fix row launches, a run that lives goes on, and `pr-red` names the STOP. After its end the
+   round starts. Under a hard STOP the row is created and waits, with no alert, and no run of any kind
+   starts, also not after a handover, a death or an `unstick`. After its end the row that the PR then needs
+   starts by itself. The rows that ended before it used up no round.
+9. A failed check runs again while the fix row waits, before its first run and between two: no run starts
+   until it fails again, and the row is `done` once it passes. The same for a conflict that somebody
+   resolved, for a head that the merge queue took out and for one that a person pushed over. A check that
+   does not end within 2 h ends the row. `core queue` names each of these waits. A row that ended before
+   its first run is no round. A row for failed checks whose PR comes into conflict, or gets a `block`, before
+   the first run: it ends, and the next row has that reason and a run at once.
+10. Three PRs fail their checks at once: one repair runs, and the others name it. They go on when its head
+    passes, when it is `blocked`, after its last round, and in every case 2 h after its last run: when the
+    checks do not end, when no host is left for the next run, and when a host does not say that a killed run is
+    over. Launches that start no run hold them for 2 h in all. A `block` and a conflict on another PR wait for nobody, also when that PR was only red before.
+11. A restart after a day: no repair starts before GitHub answered, and no alert comes twice. The first
+    answer counts for a PR that did not change, also when something else did, and not for one that GitHub could
+    not read.
+12. End to end, with the scripted runtime: a `block`, a round, a second review that passes, and the
+   merge. Both rows are `done`, with no command of a person.
 
 ## 4. Lander pre-check
 
@@ -1623,7 +1664,9 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   the answer is the later word. An answer that differs only in what it leaves out, `merge_state` or
   `last_removal`, is no news (**judgment**, F6-J121). The one answer that a wait of §5 needs is
   recorded all the same. A poll with no news records one `gh.poll`
-  event per repo with the time and the rate budget. Rules read only recorded
+  event per repo with the time and the rate budget. The first poll after a start of the core records it
+  after its news too. Each poll records the PRs that merged, then the runs on the integration branch and then
+  the other PRs (**judgment**, F6-J177). Rules read only recorded
   observations, so a replay reaches the same verdicts (**judgment**, F6-J9,
   revised 2026-12-22; J47).
 
@@ -1844,7 +1887,7 @@ progress.)
 
 | signal | [S] | [MWE] | [v1] |
 |---|---|---|---|
-| `red` PR (a required check failed on the head, with `review` read from the core's own verdict as in §1, and no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder); the full ladder, with the investigator and the redesign escalation (confirmed 2026-12-22, J52-Q3: J52's single-round cut is dropped) | same |
+| `red` PR (a required check failed on the head, with `review` read from the core's own verdict as in §1, and no live attempt on the PR) | an alert; the driver clears it with a logged `unstick` (J80) | a P0 fixer row (`fix_of`), fresh per round, per [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder), and `pr-red` when none starts (below); the full ladder, with the investigator and the redesign escalation (confirmed 2026-12-22, J52-Q3: J52's single-round cut is dropped) | same |
 | `conflict` | an alert; the driver's `unstick` (J80) | a fixer round: a `fix_of` row (a conflict counts as a round, flow 1 §3; confirmed 2026-12-20, decision F) | the lander re-lands a conflict PR it landed itself, one try per head (verified, T-2134; v1 confirmed 2026-12-20, decision F), as a mechanical daemon action job with no runtime (**judgment**, F6-J12) |
 | `queue-failed` | an alert; the driver's `unstick` (J80) | §5 | — |
 | `armed`, and not in the merge queue for too long (§5) | an alert, `pr-not-queued`; it ends when GitHub queues the head, or with the driver's `unstick` (F6-J95). A landing STOP, a conflict, a refusal and a missing `review` end it too, because then no arm of the head stands or follows | same | same |
@@ -1862,6 +1905,84 @@ decision E; F6-J13). The time windows and their knobs are not ported. A new
 fixer row is not created while a non-terminal `fix_of` row for the same PR head
 exists (**judgment**, J79).
 
+**When a round starts** [MWE] (**judgment**, F6-J170 to F6-J177). The core starts one for a `block`, a
+failed required check and a conflict. A `block` goes first, because its findings are the most exact
+word on the head. The row is P0 and has the goal, the footprint and the tags of the owner. Its
+`checks` names what failed on the head, whatever the reason is. A row can wait for hours, so its run is told
+of the checks that fail on that head when it starts.
+
+- **How often.** A head gets one round. A pull request gets at most 3 (`FIX_ROUNDS_MAX`, one constant
+  in the core), over all its heads and all reasons. The core counts the rows that it made and that had a
+  run which started (F6-J175), so a restart, an `unstick` or a PR that somebody opens again does not start the count
+  again. A new PR of the same task does.
+- **Only when nobody has the PR in hand.** Its row is `running`. The owner has no live attempt and no
+  `unstick` that waits, no fix row is `queued` or runs, and GitHub had its time to show the
+  head of the last run. After a start of the core, GitHub has to answer first: what the core knows
+  from before can be days old.
+- **Only for a head that could land.** A head that P1, P2, P6 or P7 refuses gets none (§4). That is
+  the push of a person, a PR into another branch, a draft, or a repo that is not the factory's own.
+- **Not when a person said no.** A fix row that a person dropped ends the rounds of its PR for good. This
+  is how to stop them for one PR: `core task drop T-2`, once no run of that row lives. A round that is
+  `blocked` or `paused` holds the next one.
+- **Reds that no change of the code can end.**
+
+  | the red | what the core does |
+  |---|---|
+  | a required check never reports | nothing is red, so the PR stays `open`. No alert of its own comes, only `idle` once the whole factory has done nothing for 2 h (F4-J57) |
+  | a check was cancelled, went stale, wants an action, or its workflow did not start | no round; `pr-red` says to start it again on GitHub |
+  | the review failed and left no verdict | no round; `pr-unjudged` (§3.1) |
+  | every workflow that ran on the newest commit of the integration branch failed | a failed check gets no round until one passes there; `pr-red` names the workflow. A `block` and a conflict get theirs |
+
+- **Not under a STOP with the scope `repairs`** ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J84). It
+  stops the rounds of every PR: none starts, and no fix row launches. The alert of the PR says that the next
+  round starts after its end. A landing STOP holds only the arm of the repaired head, and a STOP on a host
+  tag, an area or a class holds no round. Closing the PR ends its repair, and its task then starts again
+  (§7, J80).
+- **Not launched under a hard STOP** ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J86). The round gets
+  its row, which waits for the end of the STOP and then reads its PR again (below). So a long STOP uses up no
+  round and no head, and nothing starts for a fault that is gone. The PR has no alert meanwhile, and
+  `core queue` names the STOP.
+
+**When a fix row waits, and when nobody needs it any more** [MWE] (**judgment**, F6-J174 to F6-J176). A
+row that is `queued` reads its PR again before each launch, the first one and each relaunch:
+
+| the PR now | the fix row |
+|---|---|
+| is stuck by one of the reasons above | launches |
+| is not `red`, in `conflict` or `queue-failed`, on the head of the round | waits. It is `done` when GitHub can merge the head and each required check but the core's review passes, and also after 2 h (REPAIR_CHECKS_WAIT_H) |
+| is `queue-failed`, its checks were stopped, or the integration branch fails | waits for a person or for that branch. The alert of the PR says so |
+| has another head, and the row had no run | `done`. Somebody pushed over the round. If the new head is red, the rules above decide afresh |
+| has another fault on the same head than the one of the row, and the row had no run | `done`. The prompt of a run comes from the reason of its row, so the next row names the new fault |
+| has another head, and the row had a run | launches, unless that head has failed checks (below). The run can have pushed that head and died, and only the next one attests it |
+| has failed checks and no conflict, while another PR of the repo has a repair of failed checks | waits for that one (below) |
+| was not read since the core started, or GitHub could not read it the last time | waits for an answer of GitHub |
+| is any of these, under a hard STOP or one with the scope `repairs` | does not launch before the end of the STOP |
+
+- **One repair of failed checks at a time.** When a service outside is down, every open PR of the repo is
+  red at once, and the first repair is enough to find that out. The turn begins with the launch of the
+  first run and lasts through the rounds of that PR. It ends when its checks pass, when a person has to go
+  on, and when its row is `blocked`, `paused` or over. In every case it ends 2 h after the last run of that
+  PR ended: its checks may not end, and its next run may find no host. Launches that start no run hold the others for
+  2 h in all. A run that goes on keeps the turn. A PR with a `block` or a conflict waits for nobody, also when it only
+  had failed checks before. A row that was made for a conflict, and had a run, waits too once only failed checks
+  are left. A round for a `block` or a conflict holds nobody.
+- **What that leaves of a check that fails now and then.** As soon as somebody starts it again on GitHub, no
+  new run starts, and the row ends when it passes. When nobody does, the round goes on as for a real
+  fault: up to 3 runs, and then an alert.
+
+**What a person sees.** While a round waits or runs, the PR has no `pr-red`, no `pr-conflict` and no
+`pr-refused`. The same holds while an `unstick` of its row waits. `core status` and `core queue` say what a
+fix row waits for, for example `waits for T-9, which repairs failed checks of the same repo`. When none
+starts, the alert says how many there were, why there is no other one, and the
+way out:
+
+```text
+ccc after 3 of 3 fix rounds: no other one starts by itself. `core task unstick T-1 --reason <text>` starts a run of T-1
+```
+
+`core status` says what a fix row at rest waits for: `waits for the merge of repo#7`, `waits for the
+first new run on main`, or `waits for ci to pass on main, where its run 42 failed`.
+
 **The skeleton's `unstick`** (**judgment**, J80, J98, from decision B). The
 skeleton has no fixer, so the driver clears a red, conflicting, queue-failed or
 refused PR, or an armed one that does not get into the merge queue (F6-J95), with `core task unstick <task> --reason …`: the core creates a **new worker
@@ -1875,7 +1996,8 @@ refused (**judgment**, F6-J103): it goes back to `running` with the new job. The
 unstick is not a death and counts toward no relaunch cap. It is an event with
 `actor=driver`, class `unstick`, and so counts against the handover
 ([06-building-blocks.md — Driver](../06-building-blocks.md#driver-bootstrap-operator)).
-In the MWE the fixer ladder clears these PRs, and `unstick` also takes a PR that no review
+In the MWE the fix rounds come first, and `unstick` takes the PRs that they leave. It is refused while a
+fix row runs (§7). It also takes a PR that no review
 can judge ([§3.1](#31-the-review-job-mwe), **judgment**, F6-J34). No fixer round starts for that
 one, because no check failed. The command stays surgical and needs an open surgery
 ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)).
@@ -2709,8 +2831,8 @@ it.
   stays red. Rejected: the first new run alone, because the branch is not green while another workflow is
   red since the merge. The price: with two workflows the row can close before the slower one fails.
   `integration-red` then says so. Open: on a repo without any run on the integration branch the row
-  stays `running` until somebody drops it (F6-J164), and nothing says what it waits for. The dispatch of
-  such a run is not built.
+  stays `running` until somebody drops it (F6-J164). `core status` says what it waits for (F6-J173). The
+  dispatch of such a run is not built.
 - **F6-J166** (2026-12-24, adds to F4-J57): for the alert `idle`, a fix row at rest goes on by itself when
   its owner does, and an owner whose PR waits for a fix row goes on when that row does. After the
   merge a fix row waits for a run that the core cannot see coming, so `idle` may name that wait.
@@ -2726,6 +2848,76 @@ it.
   then ask for a person when the row has ended. Rejected: P1 alone, because it reads the head before the arm, and
   on a repo without `review` GitHub then merges what is pushed after it. Open, as for every row (F5-J56): a
   lost run that still lives can push after the head of a later run is armed.
+- **F6-J170** (2026-12-24, applies J11 and J79): the core starts the fix rounds by itself, one for each
+  head and at most 3 for each PR. The number of rows is the count, so it needs no field in the state,
+  and a replay gives the same one. One round for each head is stricter than J79, which forbids a second
+  row only while the first has not ended. A round that ended and left the head where it was found
+  nothing to do, and the next one would find the same. The cost of a PR is bounded by that: each row has
+  at most 3 runs that die, so 9 of them, and one review for each head they push. Handovers at the budget
+  come on top. They are not counted, and the fifth one raises `handovers` (F5-J126). Rejected: a count for each head,
+  because each round makes a new head and nothing would then end the ladder. Rejected: an `unstick` that
+  starts the count again, because a person who helps once did not ask for three more rounds. Rejected: an option in
+  the configuration, because no flow asks for one, and the constant is one place to change.
+- **F6-J171** (2026-12-24): a fix row that a person drops ends the rounds of that PR for good, and
+  `pr-red` comes at once. Without this the drop of a row at rest on a red PR would start the next round
+  in the same pass, and only a close of the PR would stop the ladder. A drop by the core (`pr-closed`) does
+  not count. Rejected: only until the head changes, because the person would have to drop each round.
+  Rejected: an `unstick` that allows them again, because it starts a run of the owner and says nothing of the
+  rounds. The price: a drop by mistake cannot be taken back, and the PR then needs `unstick`.
+- **F6-J172** (2026-12-24): the core starts no round for a red that no change of the code can end. Only
+  `failure` and `timed_out` say that a check found a fault. The other reds say that it did not run to
+  its end. For an integration branch that fails, only the rounds for a failed check wait. The branch
+  counts as failing when each workflow that ran on its newest commit failed. Rejected: when any workflow fails, because one that
+  runs at night would hold every round for a day. Rejected: no hold, because every open PR would then
+  spend its rounds on one fault that none of them made. Rejected: to compare the names of the failed
+  checks with those of the branch, because GitHub gives the core the workflows of the branch and the
+  checks of the PR, and nothing says which belong together. Open: a required check that never reports
+  is told of by `idle` alone, so it is silent while other work goes on. Open: a check that fails now and then
+  costs a round, and a fault of a job that the branch does not run is taken for one of the PR.
+- **F6-J173** (2026-12-24, adds to F6-J71 and F6-J165): each PR that the core leaves to a person says
+  why. The rule that starts a round and the alert read one answer, so no PR gets neither. `pr-refused` for
+  P1 names `core task unstick`, also when the fix row that pushed has ended. `core status` says what a fix row at rest waits for.
+  Rejected: an alert for each round, because nobody has to act on it. Rejected: the reason only in the log,
+  because a person who reads `pr-red` has to know if the core goes on.
+- **F6-J174** (2026-12-24): a fix row launches only while its PR needs a run. Without this a check that a
+  person started again cost up to 3 runs on a head with nothing wrong, and an alert at the end. A
+  row for a conflict gets the same as one for a check, because a person can resolve it in the same way, and
+  so can a base that moves. A row for a `block` waits only for the first poll and for a head that the queue
+  took out, because the verdict on a head does not change. The row waits and does not end while the checks run, because they can fail
+  again, and a new row would lose the brief of the first. It ends after 2 h, so that it does not wait for a check that
+  never reports. That PR is then `open` with no alert, as before the round (F6-J172). The pre-check has no say in the end:
+  a head that passes its checks and is refused raises `pr-refused`, and no repair changes that. Rejected: only the hold, because a row that waits
+  beside a green PR says that something is wrong with it. A row that had no run ends too when its PR has another fault
+  by now, because its run would be told of the old one. A row that had a run keeps its reason: its next run gets the brief of
+  the last one. Rejected: only the end, because a relaunch can come
+  before the check has ended. Rejected: to stop a run that lives, because it can have pushed.
+- **F6-J175** (2026-12-24, narrows J11): a fix row that ended before its first run is no round. It uses up neither
+  one of the 3 nor the one round of its head. A run that a host rejected, or that was lost before it started, is none. Nothing was
+  spent, and the next red of the same head can be a real fault. A row that a person dropped still ends the rounds (F6-J171), with or
+  without a run. A row that had a run counts, also when its check then passed: the next red of that head is
+  for a person, who sees a check that fails now and then. Rejected: to count each row, because three checks that somebody started again would use up all rounds of a PR for
+  nothing.
+- **F6-J176** (2026-12-24): a repo has one repair of failed checks at a time. With 20 open PRs and a service that is down,
+  60 runs would go ahead of all other work. The PR keeps its turn through all its rounds, so that a person hears of it after 3 of
+  them and not after 60. Of two PRs, the one whose last run began later has the turn, so two never wait for each other.
+  The turn ends 2 h after its last run, whatever the PR waits for then: a repair whose host is gone waits without
+  end, and would hold the others without an alert. A repair that is launched again and again and never starts would do the same. What a PR needs now decides if it waits, and not what its row was made for,
+  so one that comes into conflict goes on, and one whose conflict is gone waits for its turn. A row that only has to attest
+  what its last run pushed goes on. A run that starts, dies without a count and starts again renews the turn. The alert
+  `infra-requeues` comes at the fifth, and does not say that others wait.
+  Rejected: a limit over the whole factory, because one repo says nothing about another. Rejected: to raise an alert for each PR that
+  waits, because one cause would give 20. Rejected: a turn that begins once the run has started, because all others would be
+  launched in the same pass. Open: two PRs with faults of their own are repaired one after the other. Open: a repair
+  that waits for the checks, or for a host, holds the others for up to 2 h. Open: when a turn ends `blocked` and the head did not move,
+  the others could wait until a check passes or a person acts. Now the next one starts a run for what can be the same cause.
+- **F6-J177** (2026-12-24, extends F6-J9): a poll records the PRs that merged, then the runs on the integration branch and
+  then the other PRs. The first poll after a start records `gh.poll` after its news. The core decides after each event. With a red PR
+  before the branch, a repair started for a fault that the next event showed on the branch itself (F6-J172). With a merge after
+  it, a run later than the merge counted as one from before, and the fix row waited for one more (F6-J165). The price: a run from
+  before the merge that the same poll shows first counts as the first new one. When it is green, a fix row ends `done` on a
+  run that did not test its merge. Without the `gh.poll`, a red PR that did not
+  change waited for a poll with no news at all, and a busy repo has few of those. Rejected: to record each PR again after a start,
+  because that is an event for each PR that says nothing new. Rejected: `gh.poll` after every poll, because no rule needs it.
 - **F6-J113**: for a minute after an arm ended, the repo is read every 10 s and not every 60 s, while
   no new arm of the core follows. GitHub can begin to queue the head just as auto-merge goes off, and
   the entry then shows after the last read of the disarm. A fast queue merged it before the next
@@ -2808,7 +3000,7 @@ Rendered from state (confirmed 2026-12-13); layout **judgment** (F6-J1).
 |---|---|---|
 | Task row (`running`, `waiting-on-pr`) | each PR in `prs` with its landing state, the head sha and whether it is the attested one, required checks with conclusions, armed/queued since, the last pre-check refusal with its binding fact. `review`: the verdict on the head, `V-3 block`; `running J-41`; `J-41 waits: <what it waits for>`; or `none`, with what holds it: `(P6)`, `(live attempt)`, `(unstick waits)`, `(J-41 of another head has not ended)`, `(J-41 failed, the next not before <time>)`, `(J-41 is cancelled and has not ended)` or `(at least 6 counted deaths in the failed reviews of the head)`. `none` alone means that the other checks have not passed, that the PR has a conflict, is or failed in the merge queue or has ended, or that the repo does not require `review` (F6-J26, F6-J54). Built: `review held by` with the PR and the verdict whose `block` holds back the `success` of this one (F6-J43), and `held by landing STOP until <time>` (F4-J48) | read the PR; read the verdict with `core judgment show`; drop the task |
 | Landing panel | every open factory PR by landing state; the GitHub reader's last poll, rate budget and "stale since" | `core stop set --scope landing`, by the user alone ([flow 4 §4](flow-04-scheduling.md#4-the-gates)) |
-| Alerts | a disarm that fails, before all others; red, conflicting and refused PRs (skeleton), armed PRs that GitHub does not queue, failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task; for `pr-not-queued`, `unstick`, or put the PR in the queue on GitHub |
+| Alerts | a disarm that fails, before all others; red, conflicting and refused PRs that no fix round repairs, armed PRs that GitHub does not queue, failing effects, cleanup kept paths, GitHub stale, `review-mismatch` and `pr-unjudged` [MWE] | acknowledge (no command does this yet, F6-J32); for `pr-unjudged`, `unstick` or drop the task; for `pr-not-queued`, `unstick`, or put the PR in the queue on GitHub |
 
 The `review` of a PR is that of its current head. A job for another head is not shown there,
 and has its own line under Jobs. `running J-41` names a job with a live attempt. Between two attempts

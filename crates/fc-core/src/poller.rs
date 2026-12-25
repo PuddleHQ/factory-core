@@ -6,7 +6,7 @@
 //! recorded; a poll with no news records one `gh.poll`.
 
 use crate::writer::{Writer, now};
-use fc_domain::model::LandingState;
+use fc_domain::model::{LandingState, PrState};
 use fc_domain::payload::{GhPoll, GhRateLimited, PrObserved, RulesObserved};
 use fc_domain::state::{AutoMerge, BranchRun, LandingRecord, Repo, State};
 use fc_domain::{Actor, EventBody, PrRef, RepoName, Timestamp};
@@ -146,20 +146,9 @@ async fn poll<G: GitHub>(
     for (pr, reason) in &snapshot.unlisted {
         crate::diag(format_args!("the changed files of {repo}#{pr}: {reason}"));
     }
-    let changes = changes(state, record, &snapshot, asked_at);
-    let quiet = changes.is_empty();
-    for change in changes {
+    for change in changes(state, record, &snapshot, asked_at) {
         // submit fails only when the writer stopped, which ends the process.
         writer.submit(NewEvent::new(Actor::Core, change)).await.ok();
-    }
-    if quiet {
-        let poll = EventBody::GhPoll(GhPoll {
-            repo: repo.clone(),
-            polled_at: now(),
-            rate_remaining: snapshot.rate_remaining,
-        });
-        // submit fails only when the writer stopped, which ends the process.
-        writer.submit(NewEvent::new(Actor::Core, poll)).await.ok();
     }
     let has_budget = snapshot.rate_remaining >= LOW_BUDGET;
     let wait = if has_budget && reads_fast(&writer.state(), repo) {
@@ -171,8 +160,11 @@ async fn poll<G: GitHub>(
 }
 
 /// The observations that are news to the core (F6-J9): first other required
-/// checks of the rules in force, then a PR the core tracks, read or not, and
-/// the newest run per workflow on the integration branch. `state` must be
+/// checks of the rules in force, then a PR the core tracks that merged, the
+/// newest run per workflow on the integration branch, and every other PR the
+/// core tracks, read or not. What follows a merge waits for a run on that branch
+/// that is newer (F6-J165). A red PR gets no repair while the branch is red
+/// itself (F6-J172). `gh.poll` stands for a poll without news. `state` must be
 /// older than the snapshot, so that the snapshot is the later word wherever
 /// the two differ. `asked_at` is when GitHub was asked for it.
 fn changes(
@@ -199,10 +191,8 @@ fn changes(
             return out;
         }
     }
-    for seen in &snapshot.prs {
-        let Some(record) = state.landing(&seen.pr_ref()) else {
-            continue;
-        };
+    let news_of = |seen: &PrObserved| {
+        let record = state.landing(&seen.pr_ref())?;
         let last = record.observation.as_ref();
         let same = last.is_some_and(|last| seen.repeats(last));
         // The core's own read-backs move what it believes of auto-merge with
@@ -218,13 +208,28 @@ fn changes(
             || record.unreadable.is_some()
             || record.awaits_answer(asked_at)
             || state.review_unconfirmed(&record.pr);
-        if news {
-            out.push(EventBody::GhPrObserved(PrObserved {
+        news.then(|| {
+            EventBody::GhPrObserved(PrObserved {
                 observed_at: asked_at,
                 ..seen.clone()
-            }));
+            })
+        })
+    };
+    let prs = snapshot.prs.iter();
+    let (merged, others): (Vec<_>, Vec<_>) = prs.partition(|seen| seen.state == PrState::Merged);
+    out.extend(merged.into_iter().filter_map(news_of));
+    let known = &record.branch_runs;
+    for run in &snapshot.branch_runs {
+        let recorded = BranchRun {
+            head_sha: run.head_sha.clone(),
+            conclusion: run.conclusion,
+            run_id: run.run_id,
+        };
+        if known.get(&run.workflow) != Some(&recorded) {
+            out.push(EventBody::GhBranchRunObserved(run.clone()));
         }
     }
+    out.extend(others.into_iter().filter_map(news_of));
     for failed in &snapshot.unreadable {
         let pr = PrRef {
             repo: failed.repo.clone(),
@@ -238,16 +243,15 @@ fn changes(
             out.push(EventBody::GhPrUnreadable(failed.clone()));
         }
     }
-    let known = &record.branch_runs;
-    for run in &snapshot.branch_runs {
-        let recorded = BranchRun {
-            head_sha: run.head_sha.clone(),
-            conclusion: run.conclusion,
-            run_id: run.run_id,
-        };
-        if known.get(&run.workflow) != Some(&recorded) {
-            out.push(EventBody::GhBranchRunObserved(run.clone()));
-        }
+    // The first poll after a start records it beside news too: a PR without news
+    // is up to date from then on, and its repair waits for that (F6-J174).
+    let polled = record.last_poll.as_ref().map(|poll| poll.polled_at);
+    if out.is_empty() || !state.is_since_start(polled) {
+        out.push(EventBody::GhPoll(GhPoll {
+            repo: record.repo.clone(),
+            polled_at: now(),
+            rate_remaining: snapshot.rate_remaining,
+        }));
     }
     out
 }

@@ -84,10 +84,14 @@ fn disarm(reason: DisarmReason) -> LanderDisarm {
 }
 
 fn queue_failed(sha: &str) -> Alert {
+    queue_failed_and(sha, TAKEN_OUT)
+}
+
+fn queue_failed_and(sha: &str, why: &str) -> Alert {
     Alert {
         kind: AlertKind::PrQueueFailed,
         subject: Subject::Pr { pr: pr(7) },
-        detail: sha.into(),
+        detail: left(sha, 0, why),
     }
 }
 
@@ -221,7 +225,10 @@ fn a_removal_of_an_earlier_head_says_nothing_of_the_new_one() {
         shown,
         [
             arm_requested(HEAD2),
-            EventBody::AlertCleared(queue_failed(HEAD))
+            EventBody::AlertCleared(queue_failed_and(
+                HEAD,
+                &format!("none starts, because the current attempt attested {HEAD2}")
+            ))
         ]
     );
     // GitHub dropped the arm, and nothing says that the queue did it.

@@ -339,6 +339,7 @@ impl State {
                         BindingKind::Backoff
                         | BindingKind::Deps
                         | BindingKind::Needs
+                        | BindingKind::Repair
                         | BindingKind::Stop
                         | BindingKind::Usage => None,
                     };

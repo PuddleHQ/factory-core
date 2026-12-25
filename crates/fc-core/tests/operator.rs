@@ -52,6 +52,9 @@ fn host() -> HostId {
 const DRIVER: &str = "fco_driver";
 const PASSED: Option<Conclusion> = Some(Conclusion::Success);
 const FAILED: Option<Conclusion> = Some(Conclusion::Failure);
+/// Red, and only a person can start the check again: the core starts no fix
+/// round for it.
+const STOPPED: Option<Conclusion> = Some(Conclusion::Cancelled);
 
 struct Core {
     db: TestDb,
@@ -1483,6 +1486,7 @@ async fn a_task_is_dropped_once_per_key_by_the_driver_and_by_the_user() {
             event_seq: recorded.seq,
             duplicate,
             closes: vec![],
+            unrepaired: String::new(),
         };
         assert_eq!([first, again], [reply(false), reply(true)]);
         assert_eq!(recorded.actor, actor);
@@ -1511,6 +1515,31 @@ async fn a_task_is_dropped_once_per_key_by_the_driver_and_by_the_user() {
         refusal(core.drop_as("fco_other", "x", "T-1", "no").await),
         (Code::Unauthenticated, "unknown operator token".into())
     );
+}
+
+/// The person who drops a repair wants no other one (F6-J171), and the pull
+/// request stays open.
+#[tokio::test]
+async fn the_drop_of_a_repair_names_the_pull_request_that_the_core_repairs_no_more() {
+    let core = core().await;
+    core.ready().await;
+    core.open_pr("abc").await;
+    core.observe(12, "abc", FAILED, false).await;
+    // Somebody started the check again, before a daemon could take the repair.
+    core.observe(12, "abc", None, false).await;
+    let waits = core.status().await.tasks[1].wait.clone();
+
+    let first = core.drop_as(DRIVER, "d1", "T-2", "no").await.unwrap();
+    let again = core.drop_as(DRIVER, "d1", "T-2", "no").await.unwrap();
+
+    assert_eq!(
+        waits,
+        "waits for the checks of acme/widgets#12, which is not red now"
+    );
+    for reply in [first, again] {
+        assert_eq!(reply.unrepaired, "acme/widgets#12");
+        assert_eq!(reply.closes, Vec::<String>::new());
+    }
 }
 
 /// The answer names the pull request that the core closes, also under the key
@@ -1951,6 +1980,40 @@ async fn a_review_has_the_priority_and_the_place_of_its_task() {
     let lowered = core.standing("e", "T-1", "P3").await;
     assert!(lowered.starts_with(&held("2 of 2")), "{lowered}");
     assert_eq!(core.status().await.jobs[0].priority, "P3");
+}
+
+/// Flow 6 §3.5: the core repairs the pull request by itself, and the row that
+/// did it says why it is still there after the merge.
+#[tokio::test]
+async fn the_status_says_what_a_fix_row_waits_for() {
+    let core = core().await;
+    core.ready().await;
+    core.register(4).await;
+    core.open_pr("abc").await;
+    core.observe(12, "abc", FAILED, false).await;
+    let while_it_waits_for_a_run = core.status().await.tasks[1].clone();
+    let at = core.start(2).await;
+    let finish = serde_json::json!({
+        "outcome": "finish",
+        "branch": {"name": "task/T-1", "head_sha": "def"}
+    });
+    core.result_on("task/T-1", at, "fixer", finish, "def").await;
+    let for_the_merge = core.status().await.tasks[1].wait.clone();
+    let mut merged = core.writer.state().landings[0].observation.clone().unwrap();
+    merged.head_sha = "def".into();
+    merged.state = PrState::Merged;
+    core.submit(EventBody::GhPrObserved(merged)).await;
+
+    let after_the_merge = core.status().await.tasks[1].clone();
+
+    assert_eq!(
+        while_it_waits_for_a_run.title,
+        "fix round 1 of acme/widgets#12"
+    );
+    assert_eq!(while_it_waits_for_a_run.wait, "");
+    assert_eq!(for_the_merge, "waits for the merge of acme/widgets#12");
+    assert_eq!(after_the_merge.state, "running");
+    assert_eq!(after_the_merge.wait, "waits for the first new run on main");
 }
 
 #[tokio::test]
@@ -3055,9 +3118,10 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
 const FREEZE: [&str; 3] = ["landing", "2099-12-24T18:00:00+01:00", "release freeze"];
 /// The end of `FREEZE`.
 const END: Timestamp = Timestamp(4_101_814_800_000);
-const HARD_EFFECT: &str = "nothing new is launched but the repairs of pull requests, with the reviews of what they push. \
-    Jobs that are assigned or running go on, merging goes on. To stop a repair too, close its \
-    pull request on GitHub. Its task then starts again after the STOP";
+const HARD_EFFECT: &str = "nothing is launched: no task, no repair of a pull request, no review and no `unstick`. \
+    Runs that are assigned or running go on until they end, 0 now, and none follows them, also \
+    not after a handover. Merging goes on. All of them have ended when `core queue` starts with \
+    `0 running`. What waits starts by itself after the end of the STOP";
 const LANDING_EFFECT: &str = "the core arms nothing, also no repaired pull request, and takes \
     out the heads that it armed. Jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still \
     merge: look at its merged pull requests in a few minutes";
@@ -3109,6 +3173,35 @@ async fn a_stop_is_set_and_cleared_once_per_key_as_the_user() {
     );
     assert_eq!(core.status().await.stops, []);
     assert_eq!(core.writer.state().last_seq, clear.seq);
+}
+
+#[tokio::test]
+async fn a_stop_on_the_repairs_says_what_it_holds() {
+    let core = core().await;
+
+    let repairs = core.stop("r1", ["repairs", FREEZE[1], "too many"]).await;
+
+    assert_eq!(
+        repairs.unwrap().effect,
+        "the core starts no repair of a pull request by itself, and launches none that waits. A \
+         repair that is assigned or running goes on, and what it pushes is reviewed and merged. \
+         `core task unstick` of the task itself still starts a run"
+    );
+}
+
+/// A person who winds down for a reboot reads what still runs, and how to see
+/// that all of it has ended.
+#[tokio::test]
+async fn a_hard_stop_says_how_many_runs_go_on_and_the_queue_shows_their_end() {
+    let core = core().await;
+    core.ready().await;
+    core.task_add(task("t1", "runs")).await.unwrap();
+
+    let set = core.stop("s1", ["hard", FREEZE[1], "a reboot"]).await;
+    let shown = core.queue_as(USER).await.unwrap();
+
+    let effect = HARD_EFFECT.replace(", 0 now,", ", 1 now,");
+    assert_eq!((set.unwrap().effect, shown.running), (effect, 1));
 }
 
 #[tokio::test]
@@ -3423,7 +3516,7 @@ async fn an_end_behind_the_clock_of_the_rules_is_refused_with_that_clock() {
 
 fn no_scope(text: &str) -> String {
     format!(
-        "scope {text} is not hard, landing, host-tag=<tag>, area=<area> or \
+        "scope {text} is not hard, landing, repairs, host-tag=<tag>, area=<area> or \
          task-class=<kind>:<area>:<tag,tag>"
     )
 }
@@ -3666,7 +3759,7 @@ async fn the_answer_to_an_unstick_names_the_stop_that_holds_it_and_nothing_after
     let core = core().await;
     core.ready_with(Some(8)).await;
     core.open_pr("abc").await;
-    core.observe(12, "abc", FAILED, false).await;
+    core.observe(12, "abc", STOPPED, false).await;
     core.stop("s1", ["area=api", "2099-12-24T17:00:00Z", "r"])
         .await
         .unwrap();
@@ -3692,7 +3785,7 @@ async fn the_answer_to_an_unstick_names_no_stop_that_does_not_hold_it() {
     let core = core().await;
     core.ready_with(Some(1)).await;
     core.open_pr("abc").await;
-    core.observe(12, "abc", FAILED, false).await;
+    core.observe(12, "abc", STOPPED, false).await;
     core.task_add(pb::TaskAddRequest {
         footprint_files: Vec::new(),
         ..task("t2", "takes the slot")
