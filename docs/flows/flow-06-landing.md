@@ -1767,7 +1767,7 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   another reason replaces it. Once the effect is given up, the alert also says when, and
   names `core effect retry`. It clears when the effect succeeds or is not owed any more.
   The read of a task's branch is not owed any more once it is given up, so this alert never
-  says that. The alert `relaunch-cap` then says why GitHub refused it (F5-J83).
+  says that. The investigator of the task's deaths then reads why GitHub refused it (F5-J83, F5-J146).
   A job whose attempts get no token has one of its own, because each attempt is another
   mint (F5-J63). It is raised when an attempt of the job reaches its start deadline (10 min,
   J111) without a token. It clears when an attempt of the job has its token in time, or when the
@@ -1816,6 +1816,7 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   the computed path, provided its brief validates (confirmed, flow 1 §2:
   "computed: every PR in `prs` merged and no land process"; brief, T-3029). A
   worker's `finish` result alone never closes a row that has a PR (refusal 6).
+  A row that is `blocked` at its relaunch cap closes the same way (F5-J147).
 - **[MWE] A fix counts only when the integration branch is green.** After the merge a fix row
   closes `done` at the first completed run that is news on the integration branch, when no workflow
   with such a run fails (**judgment**, F6-J10, F6-J165). A run is news when its commit

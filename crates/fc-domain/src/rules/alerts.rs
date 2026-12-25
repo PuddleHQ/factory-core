@@ -8,7 +8,7 @@
 
 use super::reviews::{self, NoReview};
 use super::rounds::{self, NoRound};
-use super::{Batch, drafts, edges, fill, gate, judges, name};
+use super::{Batch, drafts, edges, fill, gate, investigator, judges, name};
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
@@ -110,13 +110,16 @@ impl<'s> Later<'s> {
     }
 
     /// Whether nobody waits for the job: a review whose row ended, a drafter whose
-    /// draft its decision does not wait for, or a judge whose decision is closed.
+    /// draft its decision does not wait for, a judge whose decision is closed, or an
+    /// investigator whose task left the cap. An `unstick` that still waits can be
+    /// cancelled, and leaves the task where it was.
     fn is_for_nobody(&self, job_id: JobId) -> bool {
         let job = self.state.jobs.get(&job_id);
         job.is_some_and(|job| {
             reviews::has_no_row(self.state, job)
                 || drafts::is_over(self.state, job)
                 || judges::is_over(self.state, job)
+                || investigator::has_left_the_cap(self.state, job)
         })
     }
 
@@ -179,6 +182,7 @@ impl<'s> Later<'s> {
                 reviews::has_left_its_head(self.state, job)
                     || drafts::is_over(self.state, job)
                     || judges::is_over(self.state, job)
+                    || investigator::has_left_the_cap(self.state, job)
             }
         }
     }
@@ -547,8 +551,7 @@ fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
 /// A repo that requires `review` while no runtime can give one. It stands
 /// before any review waits (F6-J35).
 fn repos_without_a_reviewer(state: &State) -> impl Iterator<Item = Alert> + '_ {
-    let choices = state.config.tiers.get(&Tier::Complex);
-    let no_reviewer = choices.is_none_or(Vec::is_empty);
+    let no_reviewer = state.config.choices(Tier::Complex).is_empty();
     state
         .repos
         .values()
@@ -711,6 +714,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(edges::alerts(state));
     out.extend(irreversible_in_force(state));
     out.extend(judges::alerts(state));
+    out.extend(investigator::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);

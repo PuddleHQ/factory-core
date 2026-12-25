@@ -10,18 +10,19 @@ use crate::model::{
     DropReason, FixOf, JobState, KillReason, LandingState, TaskState, TransitionCause,
 };
 use crate::payload::TaskStateChanged;
-use crate::state::{BranchRun, LandingRecord, State, Task};
+use crate::state::{BranchRun, Job, LandingRecord, State, Task};
 
 impl State {
-    /// Whether what waits is a repair: a fix row, or the review of a head that
-    /// one pushed. No pace, no file and no area holds it, and of the STOPs only a
-    /// hard one and the one on the repairs (F4-J7, F4-J84, F4-J86).
+    /// Whether what waits is a repair: a fix row, the review of a head that one
+    /// pushed, or the investigator of its deaths. No pace, no file and no area holds
+    /// it, and of the STOPs only a hard one and the one on the repairs (F4-J7, F4-J84,
+    /// F4-J86).
     pub(crate) fn is_repair(&self, waiter: Waiter) -> bool {
         let row = match waiter {
             Waiter::Task { task_id } => self.tasks.get(&task_id),
             Waiter::Job { job_id } => {
-                let head = self.jobs.get(&job_id).and_then(reviews::subject);
-                head.and_then(|head| reviews::row_of_head(self, head))
+                let own = self.jobs.get(&job_id).and_then(Job::own);
+                own.and_then(|(taskless, _)| self.row_behind(taskless))
             }
         };
         row.is_some_and(|row| row.fix_of.is_some())

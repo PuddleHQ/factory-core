@@ -2,7 +2,7 @@
 
 use super::prompt::render_prompt;
 use super::schema::result_schema;
-use super::{drafter, fixer, judge, review, wire_name};
+use super::{drafter, fixer, investigator, judge, review, wire_name};
 use fc_domain::decision::{BoundedEntry, DraftSubject};
 use fc_domain::model::{FixReason, JobKind, ReviewSubject, TaskKind, TasklessWork};
 use fc_domain::payload::JudgmentRecorded;
@@ -29,10 +29,12 @@ pub enum Assigned<'a> {
     Draft(drafter::Order<'a>),
     /// With the entry of the draft that it judges.
     Judge(drafter::Order<'a>, &'a BoundedEntry),
+    Deaths(investigator::Order<'a>),
 }
 
 impl<'a> Assigned<'a> {
-    /// `None` for the job of a task or a decision the state does not hold.
+    /// `None` for the job of a task, a decision or deaths that the state does not
+    /// hold.
     #[must_use]
     pub fn of(state: &'a State, job: &'a Job) -> Option<Self> {
         match &job.owner {
@@ -81,6 +83,16 @@ impl<'a> Assigned<'a> {
                         let draft = order.decision.drafts.get(&subject.draft_no)?;
                         Self::Judge(order, &draft.entry)
                     }
+                    TasklessWork::Investigator { subject, repo } => {
+                        Self::Deaths(investigator::Order {
+                            state,
+                            deaths: subject,
+                            row: state.tasks.get(&subject.task_id)?,
+                            dead: state.jobs.get(&subject.job_id)?,
+                            repo,
+                            wait,
+                        })
+                    }
                 })
             }
         }
@@ -95,6 +107,7 @@ impl<'a> Assigned<'a> {
             Self::Fix(round) => Some(&round.fix.repo),
             Self::Review { subject, .. } => Some(&subject.repo),
             Self::Draft(order) | Self::Judge(order, _) => Some(order.repo),
+            Self::Deaths(order) => Some(order.repo),
         }
     }
 }
@@ -157,6 +170,10 @@ pub fn assign(
             let (prompt, worktree) = judge::run(at.job_id, order, entry, &base_branch);
             (JobKind::Judge, prompt, worktree)
         }
+        Assigned::Deaths(order) => {
+            let (prompt, worktree) = investigator::run(at.job_id, order, &base_branch);
+            (JobKind::Investigator, prompt, worktree)
+        }
     };
     // `judged_head` is one property of the kind, so that every kind that
     // judges a head gets the same checkout, tools and runtime settings.
@@ -218,10 +235,12 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
         // under `dontAsk` a read inside the working directory needs no
         // approval, and one outside it is denied. A job without a task has
         // no brief to update.
-        JobKind::Review | JobKind::DecisionDrafter | JobKind::Judge => pb::ToolProfile {
-            tools: list(&["Read", "Glob", "Grep"]),
-            allow: Vec::new(),
-            deny: Vec::new(),
-        },
+        JobKind::Review | JobKind::DecisionDrafter | JobKind::Judge | JobKind::Investigator => {
+            pb::ToolProfile {
+                tools: list(&["Read", "Glob", "Grep"]),
+                allow: Vec::new(),
+                deny: Vec::new(),
+            }
+        }
     }
 }

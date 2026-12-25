@@ -1255,7 +1255,10 @@ impl Walk {
                         task_id: row.task_id,
                     }
             };
-            let row = self.rows().find(is_waiter).unwrap();
+            // The investigator of a row at its cap waits too, and has no row.
+            let Some(row) = self.rows().find(is_waiter) else {
+                continue;
+            };
             let found = Some(&held.binding);
             let flow = by_the_flow(&self.state, &self.starts, row, held.place.is_none(), found);
             assert_eq!(found, flow.as_ref());

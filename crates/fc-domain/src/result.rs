@@ -13,8 +13,14 @@
 use crate::brief::BriefFinal;
 use crate::decision::{Rating, WordList, Words};
 use crate::ids::{DecisionId, OptionId, Tags, TaskId};
-use crate::knobs::{MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX, REVIEW_TEXT_MAX};
-use crate::model::{FixerOutcome, Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome};
+use crate::knobs::{
+    DEATH_EVIDENCE_MAX, MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX, REVIEW_TEXT_MAX,
+    ROOT_CAUSE_MAX,
+};
+use crate::line::is_visible;
+use crate::model::{
+    Cause, FixerOutcome, Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome,
+};
 use crate::payload::{Agreement, Answer, Evidence, JudgmentRecorded, Repeats};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -450,6 +456,126 @@ fn one_of<T>(
 ) -> Result<T, String> {
     let text = text_of(json, name)?;
     read(text).ok_or_else(|| format!("`{name}` \"{}\" is no {what}", quoted(text)))
+}
+
+#[derive(Deserialize)]
+struct RawInvestigation {
+    mode: String,
+    classification: Vec<RawDeath>,
+    root_cause: String,
+}
+
+#[derive(Deserialize)]
+struct RawDeath {
+    attempt: u32,
+    class: String,
+    infra_cause: Option<String>,
+    evidence: String,
+}
+
+/// What an investigator says of one death.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgedDeath {
+    pub attempt: u32,
+    /// What it was, when the task did not cause it.
+    pub infrastructure: Option<Cause>,
+    pub evidence: String,
+}
+
+/// The typed result of an `investigator` that looks into deaths (§5.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Investigation {
+    /// One for each death, in the order of the attempts.
+    pub deaths: Vec<JudgedDeath>,
+    pub root_cause: String,
+}
+
+/// The core's own validation of an investigator's result (flow 5 §5.3).
+/// `counted` are the attempts whose deaths it has to judge.
+pub fn parse_investigator_result(
+    payload: &Value,
+    counted: &[u32],
+) -> Result<Investigation, String> {
+    let (found, _): (RawInvestigation, BriefFinal) =
+        envelope_of("investigator", JobKind::Investigator.schema(), payload)?;
+    if found.mode != "deaths" {
+        return Err(format!(
+            "mode \"{}\", expected \"deaths\"",
+            quoted(&found.mode)
+        ));
+    }
+    let mut deaths = Vec::new();
+    for death in found.classification {
+        let attempt = death.attempt;
+        if !counted.contains(&attempt) {
+            let known: Vec<String> = counted.iter().map(u32::to_string).collect();
+            return Err(format!(
+                "classification names attempt {attempt}, and the deaths to judge are those of the \
+                 attempts {}",
+                known.join(", ")
+            ));
+        }
+        deaths.push(JudgedDeath {
+            attempt,
+            infrastructure: infra_cause(&death)?,
+            evidence: said(
+                &format!("the evidence of attempt {attempt}"),
+                death.evidence,
+                DEATH_EVIDENCE_MAX,
+            )?,
+        });
+    }
+    deaths.sort_by_key(|death| death.attempt);
+    for attempt in counted {
+        let entries = deaths.iter().filter(|death| death.attempt == *attempt);
+        let entries = entries.count();
+        if entries != 1 {
+            return Err(format!(
+                "classification has {entries} entries for attempt {attempt}, and each death needs \
+                 one"
+            ));
+        }
+    }
+    Ok(Investigation {
+        deaths,
+        root_cause: said("root_cause", found.root_cause, ROOT_CAUSE_MAX)?,
+    })
+}
+
+/// What the entry says the death was: `None` when the task caused it.
+fn infra_cause(death: &RawDeath) -> Result<Option<Cause>, String> {
+    let attempt = death.attempt;
+    let cause = death.infra_cause.as_deref();
+    match (death.class.as_str(), cause) {
+        ("task", None) => Ok(None),
+        ("task", Some(_)) => Err(format!(
+            "attempt {attempt} has the class task and an infra_cause"
+        )),
+        ("infrastructure", Some("usage")) => Ok(Some(Cause::Usage)),
+        ("infrastructure", Some("host-lost")) => Ok(Some(Cause::HostLost)),
+        ("infrastructure", Some("runtime-dropped")) => Ok(Some(Cause::RuntimeDropped)),
+        ("infrastructure", Some("network")) => Ok(Some(Cause::Network)),
+        ("infrastructure", _) => Err(format!(
+            "attempt {attempt} has the class infrastructure and needs an infra_cause: usage, \
+             host-lost, runtime-dropped or network"
+        )),
+        (other, _) => Err(format!(
+            "attempt {attempt} has the class \"{}\", expected infrastructure or task",
+            quoted(other)
+        )),
+    }
+}
+
+/// A text of a result that a person reads. A refusal never repeats a word of it.
+fn said(what: &str, text: String, max: usize) -> Result<String, String> {
+    let characters = text.chars().count();
+    if characters > max {
+        return Err(format!("{what} has {characters} characters, at most {max}"));
+    }
+    if !text.chars().any(is_visible) {
+        return Err(format!("{what} is empty"));
+    }
+    Ok(text)
 }
 
 impl ReviewResult {

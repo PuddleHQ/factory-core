@@ -5,7 +5,7 @@
 //!
 //! [`knobs::FIX_ROUNDS_MAX`] limits the rounds, and 0 switches them off.
 
-use super::{Batch, repair_holds, reviews};
+use super::{Batch, investigator, repair_holds, reviews};
 use crate::event::EventBody;
 use crate::ids::PrRef;
 use crate::knobs;
@@ -38,15 +38,18 @@ pub(super) struct Round {
 }
 
 /// Whether a run works on the branch of `owner`, one waits for a launch that
-/// needs nobody, or GitHub has yet to show the head that the last run attested.
-/// The pull request then needs nobody.
+/// needs nobody or for the verdict of an investigator, or GitHub has yet to show
+/// the head that the last run attested. The pull request then needs nobody.
 pub(super) fn is_in_hand(state: &State, record: &LandingRecord, owner: &Task) -> bool {
     let launches = |row: &Task| {
         let is_queued = matches!(row.state, TaskState::Queued { .. });
-        row.unstick.is_some() || is_queued && repair_holds::for_a_person(state, row).is_none()
+        row.unstick.is_some()
+            || investigator::may_send_back(state, row)
+            || is_queued && repair_holds::for_a_person(state, row).is_none()
     };
     state.writer_of(owner).is_some()
         || owner.unstick.is_some()
+        || investigator::may_send_back(state, owner)
         || state.fixes_of(owner.task_id).any(launches)
         || first_look_until(state, record).is_some_and(|until| state.now < until)
 }

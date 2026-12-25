@@ -1,10 +1,8 @@
 //! The judge of a draft (flow 2 §5): its result schema, its prompt and the files
 //! beside its checkout.
 
-use super::drafter::{
-    CLASSES, GRADES, Order, about_the_question, add, beside_the_branch, entry_text, what_is_beside,
-};
-use super::files::whose;
+use super::drafter::{CLASSES, GRADES, Order, about_the_question, entry_text, what_is_beside};
+use super::files::{add, beside_the_branch, whose};
 use super::schema::{object, text};
 use super::wire_name;
 use fc_domain::decision::{DraftSubject, Entry, Rating};
@@ -70,7 +68,7 @@ pub(super) fn run(
         entry_text(entry, *draft_no)
     );
     add(&mut files, DRAFT, "the draft that you judge", text);
-    let (list, worktree) = beside_the_branch(job_id, order, files, base_branch);
+    let (list, worktree) = beside_the_branch(job_id, order.wait, files, base_branch);
     (render_prompt(order, &list), worktree)
 }
 

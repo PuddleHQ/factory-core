@@ -38,7 +38,7 @@ the queue is dry and flow 11 consults the generators.
 - a `queued` task row that passes the waiting filters (§2);
 - an `active` job with no live attempt that no row launches: a job without a task
   (planner, ingest, exit check, decision drafter, judging pass, quality review, PR
-  review), or an investigator in `deaths` mode, whose task is `blocked`. The flow
+  review, or the investigator of the deaths of a task that is `blocked`). The flow
   that wants such a job appends `job.created`. The job then waits here for its first
   attempt, and again for the next one after a death or a `Reject`, with the backoff
   of [flow 5 §7.1](flow-05-jobs-and-runtimes.md#71-causes) as for a row. At the
@@ -355,7 +355,7 @@ A person can do this:
 To lower the small rows to P3 changes only their order among themselves.
 
 **Jobs without a row** (**judgment**, F4-J1). An investigator in `deaths` mode takes
-its task's sort position. A `review` job takes that of the row whose attempt pushed
+its task's sort position, and the exemptions of a repair when its task is a fix row (**judgment**, F5-J140). A `review` job takes that of the row whose attempt pushed
 the head: the band, the priority and the age. It has that row's exemptions too (§4). For a head that a
 fixer row pushed, that is the fixer row, also when it has ended (**judgment**, F4-J81). `core status`
 shows that priority. A review whose row has ended or lost the PR has its own priority, P1 when it has

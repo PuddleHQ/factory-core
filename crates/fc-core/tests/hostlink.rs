@@ -1333,18 +1333,6 @@ async fn wait_for_event(h: &Harness, type_name: &str) {
     panic!("no {type_name} within 30 s:\n{}", h.log());
 }
 
-/// Waits until `core status` shows an alert of `kind`.
-async fn wait_for_alert(h: &Harness, kind: &str) {
-    let line = format!("\nalert {kind} ");
-    for _ in 0..300 {
-        if h.cli(&["status"]).await.unwrap().contains(&line) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("no alert {kind} within 30 s:\n{}", h.log());
-}
-
 fn cmd(cmd_seq: u64, body: Cmd) -> pb::CoreMsg {
     pb::CoreMsg {
         cmd_seq,
@@ -1765,7 +1753,8 @@ async fn the_assign_after_an_unstick_holds_its_reason_in_the_prompt() {
     let mut prompts = Vec::new();
     for run in 0..4 {
         if run == 3 {
-            wait_for_alert(&h, "relaunch-cap").await;
+            // T-1 is at its cap.
+            wait_for_event(&h, "job.finished").await;
             h.cli(&["task", "unstick", "T-1", "--reason", "split this"])
                 .await
                 .unwrap();

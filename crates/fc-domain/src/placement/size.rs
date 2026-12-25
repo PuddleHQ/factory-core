@@ -17,7 +17,9 @@ impl Board<'_> {
         let class = candidate.class();
         let default = match class.kind {
             JobKind::Worker | JobKind::Fixer => knobs::WORKER_SIZE,
-            JobKind::Review | JobKind::DecisionDrafter | JobKind::Judge => knobs::REVIEW_SIZE,
+            JobKind::Review | JobKind::DecisionDrafter | JobKind::Judge | JobKind::Investigator => {
+                knobs::REVIEW_SIZE
+            }
         };
         let measured = self.sizes.iter().find(|(measured, _)| **measured == class);
         measured.map_or(default, |(_, size)| {

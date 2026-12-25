@@ -838,7 +838,7 @@ fn draft_name(draft: &DraftSubject) -> String {
 
 fn investigated_name(subject: &Investigated) -> String {
     match subject {
-        Investigated::Deaths { task_id, job_id } => format!("the deaths of {task_id} in {job_id}"),
+        Investigated::Deaths { task_id, job_id } => deaths_name(*task_id, *job_id),
         Investigated::Red {
             task_id,
             repo,
@@ -846,6 +846,10 @@ fn investigated_name(subject: &Investigated) -> String {
             head_sha,
         } => format!("{repo}#{pr} of {task_id} at {head_sha}"),
     }
+}
+
+fn deaths_name(task_id: TaskId, job_id: JobId) -> String {
+    format!("the deaths of {task_id} in {job_id}")
 }
 
 fn review_shown(
@@ -893,6 +897,7 @@ pub(crate) fn subject_name(work: &TasklessWork) -> String {
         TasklessWork::DecisionDrafter { subject, .. } | TasklessWork::Judge { subject, .. } => {
             draft_name(subject)
         }
+        TasklessWork::Investigator { subject, .. } => deaths_name(subject.task_id, subject.job_id),
     }
 }
 
@@ -1011,7 +1016,8 @@ fn of_a_fix_row(state: &State, task: &Task) -> Option<String> {
     ))
 }
 
-/// The place of the row in the launch queue, or else of its review, in words.
+/// The place of the row in the launch queue, or else of its review or of the
+/// investigator of its deaths, in words.
 fn in_queue(state: &State, task: &Task, waits: &Waits) -> Option<String> {
     let queue = Board::of(state).queue();
     let places = queue.iter().zip(1..);
@@ -1019,8 +1025,8 @@ fn in_queue(state: &State, task: &Task, waits: &Waits) -> Option<String> {
         let (row, who, wait) = match candidate {
             Candidate::Row(row) => (*row, "it".into(), waits.tasks.get(&row.task_id)),
             Candidate::Job(job, taskless) => (
-                state.reviewed_row(taskless)?,
-                format!("its review {}", job.job_id),
+                state.row_behind(taskless)?,
+                format!("its {} {}", taskless.work.kind(), job.job_id),
                 waits.jobs.get(&job.job_id),
             ),
         };

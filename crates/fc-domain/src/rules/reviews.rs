@@ -6,7 +6,7 @@
 //! on the job, so a cancel neither asks for one nor takes one back.
 
 use super::dispatch::job_created;
-use super::{Batch, cancel_first, drafts, judges, name};
+use super::{Batch, cancel_first, drafts, investigator, judges, name};
 use crate::binding::Waiter;
 use crate::event::EventBody;
 use crate::ids::{JobId, JudgmentId, PrRef, Timestamp};
@@ -20,15 +20,12 @@ use crate::model::{
     StopScope, Taskless, TasklessWork, Work,
 };
 use crate::payload::{JudgmentRecorded, ReviewStatus};
-use crate::state::{Hold, Job, LandingRecord, Owner, Repo, State, Task};
+use crate::state::{Hold, Job, LandingRecord, Repo, State, Task};
 use std::collections::BTreeMap;
 
 /// The subject of a review. `None` for the job of a task's row.
 pub(super) fn subject(job: &Job) -> Option<&ReviewSubject> {
-    match &job.owner {
-        Owner::Own { job: taskless, .. } => taskless.work.review(),
-        Owner::Task { .. } => None,
-    }
+    job.own()?.0.work.review()
 }
 
 /// Every review of the PR, in the order in which they were created.
@@ -220,13 +217,15 @@ fn is_unjudged(state: &State, record: &LandingRecord) -> bool {
 
 /// Whether the end of the run, whatever it is, ends the job too: that of a
 /// review (F6-J51), of a fix row (F6-J162), of a drafter whose draft nobody waits
-/// for (F2-J83), or of a judge whose decision is closed (F2-J92). An order to cancel
-/// stands, also when the head comes back or somebody opens the pull request again.
+/// for (F2-J83), of a judge whose decision is closed (F2-J92), or of an investigator
+/// whose verdict nobody waits for. An order to cancel stands, also when the head comes
+/// back or somebody opens the pull request again.
 pub(super) fn is_cancelled(state: &State, job: &Job) -> bool {
     let is_fix = || state.task_of(job).is_some_and(|row| row.fix_of.is_some());
     let is_over = cancel_ordered(job) || has_left_its_head(state, job);
     drafts::is_over(state, job)
         || judges::is_over(state, job)
+        || investigator::is_over(state, job)
         || (is_over && (subject(job).is_some() || is_fix()))
 }
 
@@ -285,6 +284,16 @@ impl State {
         row_of_head(self, taskless.work.review()?)
     }
 
+    /// The row whose place in the launch queue the job takes (F4-J1): that of its
+    /// review, or the task whose deaths it looks into.
+    #[must_use]
+    pub fn row_behind(&self, taskless: &Taskless) -> Option<&Task> {
+        match taskless.work.deaths() {
+            Some(deaths) => self.tasks.get(&deaths.task_id),
+            None => self.reviewed_row(taskless),
+        }
+    }
+
     /// The priority that a job without a task counts with now.
     #[must_use]
     pub fn priority_of(&self, taskless: &Taskless) -> Priority {
@@ -292,7 +301,7 @@ impl State {
         if let Some(draft) = work.draft().or_else(|| work.judged_draft()) {
             return self.priority_of_decision(&draft.decision_id);
         }
-        self.reviewed_row(taskless)
+        self.row_behind(taskless)
             .map_or_else(|| taskless.priority(), |row| row.priority)
     }
 }

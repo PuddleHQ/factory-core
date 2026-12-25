@@ -12,12 +12,12 @@ use crate::knobs;
 use crate::landing::REVIEW;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Check, Checkout, CleanupOf,
-    Conclusion, CoreConfig, Effect, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties,
-    HostState, JobKind, JobState, KeptPath, KillReason, LandingState, LastRemoval, LimitSource,
-    Limits, MergeState, PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol, RejectReason,
-    ReleaseCause, Resources, ReviewSubject, RevokeOutcome, RulingRef, RunningAttempt, RuntimeInfo,
-    SampleSource, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState, Taskless,
-    Tier, Totals, Until, UsageWindow,
+    Conclusion, CoreConfig, Effect, Exit, FinishedAttempt, FixOf, Footprint, HostLoad,
+    HostProperties, HostState, JobKind, JobState, KeptPath, KillReason, LandingState, LastRemoval,
+    LimitSource, Limits, MergeState, PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol,
+    RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome, RulingRef, RunningAttempt,
+    RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState,
+    Taskless, Tier, Totals, Until, UsageWindow,
 };
 use crate::pace::PacedStart;
 use crate::payload::{
@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 52;
+pub const STATE_VERSION: u32 = 53;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -566,12 +566,28 @@ impl Job {
         }
     }
 
+    /// The work and the wait of a job without a task.
+    #[must_use]
+    pub fn own(&self) -> Option<(&Taskless, &Wait)> {
+        match &self.owner {
+            Owner::Own { job, wait, .. } => Some((job, wait)),
+            Owner::Task { .. } => None,
+        }
+    }
+
     #[must_use]
     pub fn kind(&self) -> JobKind {
         match &self.owner {
             Owner::Task { kind, .. } => (*kind).into(),
             Owner::Own { job, .. } => job.work.kind(),
         }
+    }
+
+    /// The attempts whose death counts toward the relaunch cap (§7.3).
+    pub fn counted(&self) -> impl Iterator<Item = &Attempt> {
+        let counts =
+            |attempt: &&Attempt| matches!(attempt.state, AttemptState::Dead { counted: true, .. });
+        self.attempts.iter().filter(counts)
     }
 
     /// How many starts its hosts missed since an attempt of the job last
@@ -658,12 +674,26 @@ pub struct Attempt {
     pub result: Option<ReceivedResult>,
     /// A `Death` the core has not classified yet.
     pub death_report: Option<DeathReport>,
+    /// How the runtime ended, as the daemon reported it with either of the two.
+    pub exit: Option<Exit>,
+    /// Why the core refused the result. It can quote the run.
+    pub refused: Option<String>,
+    pub api_errors: Option<ApiErrors>,
     /// The remote head the daemon attested at the end of the run. The lander
     /// lands only this sha (§3.7).
     pub reported_head_sha: Option<String>,
     pub tokens: Vec<Token>,
     pub mint_pending: bool,
     pub token_requested: bool,
+}
+
+/// The errors of the model's API that a runtime met.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiErrors {
+    pub count: u32,
+    pub last_type: String,
+    pub last_status: u32,
+    pub last_at: Timestamp,
 }
 
 /// Where the checkpoint directive of a run stands (flow 5 §8.2).

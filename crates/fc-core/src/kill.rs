@@ -49,6 +49,7 @@ pub fn known() -> Vec<String> {
         JobKind::Review,
         JobKind::DecisionDrafter,
         JobKind::Judge,
+        JobKind::Investigator,
     ];
     let of_jobs = kinds.into_iter().flat_map(|kind| {
         JOB_POINTS

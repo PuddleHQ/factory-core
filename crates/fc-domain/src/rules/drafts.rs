@@ -14,15 +14,12 @@ use crate::model::{
 };
 use crate::payload::{DecisionClosed, DecisionPosted, Judged, JudgmentRecorded, ResultApplied};
 use crate::result::parse_drafter_result;
-use crate::state::{Attempt, Job, Owner, State, Task};
+use crate::state::{Attempt, Job, State, Task};
 use serde_json::Value;
 
 /// The draft that the job writes. `None` for a job of another kind.
 fn draft_of(job: &Job) -> Option<&DraftSubject> {
-    match &job.owner {
-        Owner::Own { job: taskless, .. } => taskless.work.draft(),
-        Owner::Task { .. } => None,
-    }
+    job.own()?.0.work.draft()
 }
 
 fn awaited(decision: &Decision) -> Option<DraftSubject> {

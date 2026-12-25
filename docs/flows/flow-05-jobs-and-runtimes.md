@@ -93,8 +93,8 @@ recorded, never applied (refusal 5).
 | `kind` | the closed set below | confirmed (job kinds, 2026-12-13; per-kind tier map J5, [§1.10](../05-glossary.md#110-model_tier)) |
 | `tier` | from the fixed kind → tier map in code ([§1.10](../05-glossary.md#110-model_tier)) | verified (J5) |
 | `runtime`, `model` | chosen at placement from the user's tier → (runtime, model) config ([§1.10](../05-glossary.md#110-model_tier)); recorded on the attempt, since a relaunch may land on another runtime of the same tier | confirmed (tier map is user runtime config, 2026-12-13); per-attempt recording judgment (F5-J2) |
-| `task_id` | optional link to a task. Planner, quality-review, ingest, exit-check, decision-drafter, judge and review jobs have none. The code requires it today (`JobCreated`), which is MWE work | judgment (F5-J1) |
-| `subject` | [MWE] what a job without a task works on: `decision {decision_id, draft_no}`, `goal {goal_id}`, `generator-run {generator_id, repo, run_no}`, `ingest {ingest_id}`, `ingest-item {item_id}`, `proposals {job_id}` or `review {repo, pr, head_sha}`. A job has a `task_id` or a `subject`, never both | judgment (F11-J10) |
+| `task_id` | optional link to a task. Planner, quality-review, ingest, exit-check, decision-drafter, judge and review jobs have none. An investigator of deaths has none either: its subject names the task (F5-J140) | judgment (F5-J1) |
+| `subject` | [MWE] what a job without a task works on: `decision {decision_id, draft_no}`, `deaths {task_id, job_id, attempt}`, `goal {goal_id}`, `generator-run {generator_id, repo, run_no}`, `ingest {ingest_id}`, `ingest-item {item_id}`, `proposals {job_id}` or `review {repo, pr, head_sha}`. A job has a `task_id` or a `subject`, never both | judgment (F11-J10) |
 | `priority` | [MWE] optional, for a job without a task: its place in the queue ([flow 4 §3](flow-04-scheduling.md#3-the-total-order)). Absent means P1 | judgment (F4-J1) |
 | `pr` | the PR a `fix_of` row's job works on, copied from the row's `fix_of` (one PR head per fix round, [flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder)) | confirmed (decision A, 2026-12-20); field judgment (J79) |
 | `mode` | sub-mode of a kind: an investigator runs as `deaths` (a job of the capped task) or `red` (the job of a `fix_of` row, fixer ladder) | judgment (F5-J9, J79) |
@@ -124,8 +124,8 @@ recorded, never applied (refusal 5).
 **A job may exist before its first attempt** [MWE] (**judgment**, F4-J1). The
 flow that wants a job without a task appends `job.created`, and the job waits in
 the launch queue for a host like a row does. It waits there again after a death or a
-`Reject`, until the next attempt. A `deaths`-mode investigator waits the same way,
-though it links a task.
+`Reject`, until the next attempt. An investigator of deaths waits the same way
+(F5-J140).
 
 ### 1.2 Attempt
 
@@ -1131,8 +1131,8 @@ Flow 6 §8 removes the directory once the job has finished
 **A job that judges no head** reads the head of the integration branch, or of the row's branch
 [MWE] (**judgment**, F5-J111). The drafter and the judge of a decision and the investigator of
 deaths are such jobs, and nobody has a commit id for them. The drafter
-([flow 2 §4](flow-02-decisions.md#4-drafting)) and the judge ([flow 2 §5](flow-02-decisions.md#the-judging-pass))
-are built, and the investigator is not. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
+([flow 2 §4](flow-02-decisions.md#4-drafting)), the judge ([flow 2 §5](flow-02-decisions.md#the-judging-pass))
+and the investigator (§5.3) are built. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
 `start_from_sha`, `previous_verdict` and `task_text` empty. The directory is made as for a judged head,
 with these differences:
 
@@ -1344,13 +1344,14 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   2026-12-20). `worker`/`fixer`: `--tools "Read Edit Write Glob Grep Bash"`;
   pre-approved: those tools and `mcp__factory__brief_update`; denied:
   `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
-  `curl *`. `investigator`/`exit-check`: `--tools "Read Glob Grep
+  `curl *`. `exit-check`: `--tools "Read Glob Grep
   Bash"`, pre-approved `Bash` patterns for the repo's test and inspection
-  commands, and `brief_update`. `decision-drafter`/`judge`: `--tools "Read Glob Grep"`, with nothing
+  commands, and `brief_update`. `decision-drafter`, `judge` and the `investigator` of deaths:
+  `--tools "Read Glob Grep"`, with nothing
   pre-approved, as for `review`. The code names every kind, so a new one has no tools until somebody
   chooses them (**judgment**, F5-J130). A kind that judges a head somebody else wrote
   runs no shell (F5-J33); `review` is built that way, and F5-J33 says what is
-  open for the other two. **Consequence of the read-only `Bash`
+  open for `exit-check` and the `investigator` of a red pull request. **Consequence of the read-only `Bash`
   auto-approval:** a profile cannot forbid `cat` or `ls` by leaving them out
   of the allow list, so no profile is a read boundary. A job can read
   whatever the daemon's user can read; the boundary is the host account and
@@ -1624,7 +1625,7 @@ depends on the daemon's read of the branch after the run:
   attested <branch> at <sha>`. The attempt dies `invalid-result`, which counts,
   and the row relaunches at once. The next attempt starts from the head that is
   on the branch by then. It can speak for that head, or push and name its own.
-  At the relaunch cap the row is `blocked` with the alert `relaunch-cap`.
+  At the relaunch cap the row is `blocked`, and its investigator reads the reason (§5.3).
 
 So such a result never leaves a PR at a head that no attempt speaks for with
 nobody told. Before this rule the daemon's read alone was taken as the attempt's
@@ -1655,7 +1656,7 @@ What the core then does:
 | nothing: no such branch, or no commit that the integration branch lacks, or a head that a PR of this repo into the integration branch merged (a squash leaves the commits off that branch) | applies the result. A row that had no PR closes `done`. One whose PRs all merged closes by the computed path ([flow 6 §7](flow-06-landing.md#7-done-semantics)) |
 | work, and the head is the one that the attempt started from | applies the result and asks for a pull request at that head (`pr.open_requested`). The attempt had that head in its worktree and speaks for it (§3.7). The work of the earlier attempt gets its CI and its review like any other |
 | work, at another head | refuses the result as `unattested-head`, with the reason `result names no branch, the attempt started from <sha>, GitHub has <branch> at <sha>`. The next attempt starts from that head |
-| nobody knows: GitHub refused the read until the core gave it up | refuses the result as `unattested-head`, with the reason `result names no branch, and GitHub does not say what is on <branch>: <GitHub's text>`. The next attempt can end in the same question. The third counted death brings the row to `relaunch-cap`. The alert names the last reason, and `core task unstick` and `core task drop` take the row |
+| nobody knows: GitHub refused the read until the core gave it up | refuses the result as `unattested-head`, with the reason `result names no branch, and GitHub does not say what is on <branch>: <GitHub's text>`. The next attempt can end in the same question. The third counted death brings the row to `relaunch-cap`. Its investigator reads the reason, and the alert of a task that stays there names it when nobody found out more. `core task unstick` and `core task drop` take the row |
 
 **While the result waits**, the run is over and the attempt still counts as live. It keeps
 its host slot and its reservation, and the row takes no `unstick` and no `drop`. No deadline,
@@ -1695,7 +1696,7 @@ ask GitHub for this.
           "attempt": {"type": "integer"},
           "class": {"enum": ["infrastructure", "task"]},
           "infra_cause": {"enum": ["usage", "host-lost", "runtime-dropped", "network"]},
-          "evidence": {"type": "array", "items": {"description": "event ids or attachment ids"}}}}},
+          "evidence": {"type": "string", "description": "which facts show the class"}}}},
     "verdict": {"enum": ["plan", "needs-redesign"], "description": "mode=red"},
     "root_cause": {"type": "string"},
     "plan": {"type": "object", "properties": {
@@ -1713,8 +1714,34 @@ ask GitHub for this.
   closes `done` with `finished_by` (confirmed 2026-12-20, J67;
   [flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)). The `infra_cause` is one of J78's attested causes; a runtime parse failure that
   J58 lets the investigator call infrastructure is classified `runtime-dropped`
-  (**judgment**, J81). Evidence must cite recorded event or attachment ids; an
-  entry without evidence is refused (**judgment**, F5-J9).
+  (**judgment**, J81). An entry without evidence is refused (**judgment**, F5-J9), and the
+  evidence is a text (F5-J142).
+- **The `deaths` mode is built** (**judgment**, F5-J140, F5-J142, F5-J143, F5-J145 to F5-J147), and the `red` mode and the
+  redesign decision are not. How it goes, and what a person can do meanwhile:
+
+  | state of the task at its cap | what the core does | what a person can do |
+  |---|---|---|
+  | its investigator waits for a launch or runs | nothing to the task: its brief, its backoff and its `current_job` stay. `core status` and `core queue` show the job as `investigator the deaths of T-1 in J-5`, with what holds it. There is no alert `relaunch-cap`. When no registered host fits the job, `unfittable` names it | wait, or `core task unstick <task> --reason <text>`, which cancels the investigator with `superseded` and starts a new run. `core task drop` cancels it too. A `hard` STOP holds its launch |
+  | its investigator waits, and the config names no runtime for `tiers.complex` | nothing launches it before the config changes. So the alert `relaunch-cap` says that at once, also while a STOP or a backoff holds it, and a red pull request of the task does not wait for the verdict | name a runtime there and start the core again, which launches the investigator, or `unstick` or `drop` |
+  | verdict `infrastructure`: that is the class of every death | `deaths.excused` takes them from the count, the job is `active` again, and the task is `queued` with the backoff for the cause: that of `network` when one of the deaths has that cause, and else none. No reset time is known for a death of the cause `usage`, because the core counts no death that has one, and the gate `usage` holds the launch while a limit is on. The next run is the next attempt of the same job | nothing is needed. `core judgment show <V-n>` prints what was said of each death |
+  | verdict `task`: that is the class of one death or more | no death leaves the count. The task stays `blocked`, with the alert `relaunch-cap`, which quotes the reason and names the judgment | `unstick` with a reason that the next run reads, or `drop` |
+  | the investigator failed at a cap of its own | the task stays `blocked`, with the alert `subject-job-failed`, which names the task | the same |
+  | the job had 2 investigators (`INVESTIGATORS_MAX`), and is at its cap again | no other one starts. The alert `relaunch-cap` says so at once, with the reason when the last result was refused | the same. The job of an `unstick` starts the count again |
+  | every pull request of the task merged | the task is `done`, and its investigator is cancelled (F5-J147) | nothing is needed |
+  | a fix row repairs its pull request | no investigator starts, and one at work is cancelled: a verdict could start a second run on that branch. After that run the cap gets a new one | nothing is needed |
+
+  While an investigator can still send the task back, its red pull request gets no fix round and no
+  `pr-red`, as while the task waits for a launch.
+- **What it reads.** It has the profile of a run that only reads: `Read Glob Grep`, no shell, the head of
+  the integration branch. The prompt has the core's own words, numbers and ids. Beside the checkout
+  are `deaths.txt` (each run of the job, with the facts that the core recorded of its end),
+  `other-runs.txt` (the machines, and the runs of other jobs that ended within an hour of a death to
+  judge), `earlier-verdicts.txt`, `task.txt` and `task-brief.txt`. Every text of a run, a daemon or a person
+  stands there behind `| ` on each line, so that none can pass for the core's (as F2-J43).
+- **The check.** `classification` has exactly one entry for each death that counts. A result that leaves
+  one out, names one twice, names another attempt, has no evidence or an unknown cause is refused as
+  `invalid-result`. That counts for the investigator, whose next attempt reads why. A result that nobody
+  waits for any more is refused whatever it says, and its job ends `cancelled`, as that of a drafter does (F2-J75).
 - `red` mode (confirmed, G14): `needs-redesign` → a redesign decision at once
   (`blocked` with reason `redesign`); `plan` → the plan goes into the brief and
   the next fixer round, or the investigator fixes it itself: it runs as a
@@ -2016,16 +2043,16 @@ limit hit (G33) confirms that shape as a fixture.
   RELAUNCH_MAX (2). **The third counted death** sets the task `blocked` with
   reason `relaunch-cap`, and an investigator in `deaths` mode is dispatched
   (verified, `find-dead.sh`: "relaunched twice: set blocked"; confirmed, round
-  2; flow 1 §5). **[S]** The skeleton has no investigator: at the cap the task
-  is blocked and an alert is raised, which names the reason when the last death was a
-  result that the core refused, and the driver's `unstick` clears it by
-  creating a new worker job (attempt reason `unstick`) that starts with no
-  counted deaths (**judgment**, J98). In the MWE the investigator comes first, and
+  2; flow 1 §5). The investigator is built, and §5.3 says what a person sees in each
+  state. The driver's `unstick` clears the block at any time, also while the investigator
+  works, by creating a new worker job (attempt reason `unstick`) that starts with no
+  counted deaths (**judgment**, J98). Not built: that
   `unstick` needs an open surgery
   ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)). A job with no task at that point raises an alert and ends
   `failed` (**judgment**, F5-J1).
 - Only the investigator's typed classification removes a counted death from the
-  count (confirmed; flow 1 refusal 23).
+  count (confirmed; flow 1 refusal 23). A job gets at most INVESTIGATORS_MAX (2) of them, so at
+  most 9 of its deaths ever counted (**judgment**, F5-J143).
 
 ### 7.4 The bounded result resume and relaunch-not-resume
 
@@ -2535,8 +2562,9 @@ after which a recorded input gives other decisions raises the version.
 | `brief.adopted` | decision | core | `task_id`, `job_id` | [v1] comparison mode: the judged winner's brief becomes the task's (J82) |
 | `reservation.released` | decision | core | `job_id`, `attempt`, `cause`, `peaks` | ledger; class samples. It follows the end of its attempt at once, except after a death at the kill deadline: then it waits for the daemon's word that the run is over (§7.7, F5-J55) |
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal. The fold keeps the time of the event, from which TASKLESS_RETRY_H runs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) |
+| `deaths.excused` | decision | core | `task_id`, `job_id`, `judgment_id`, `excused[{attempt, cause}]` | these deaths of the job count no longer, and the job is `active` again. The cause in `death.classified` stays, and `cause` here is what the investigator said (§5.3) |
 | `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, `kill-unanswered`, `host-reconnects`, `handovers`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
-| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, `host-reconnects`, the PR and repo alerts of flow 6); `infra-requeues`, `handovers`, `host-rejected`, `start-deadline` and `relaunch-cap` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over | UI alert removed |
+| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, `host-reconnects`, `relaunch-cap` (F5-J145), the PR and repo alerts of flow 6); `infra-requeues`, `handovers`, `host-rejected` and `start-deadline` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the
@@ -2736,8 +2764,9 @@ Reversible defaults, for the register in
 - **F5-J33** (2026-12-22, replaces the first read-only profile; revised the same
   day after its second review) — a kind that judges a head somebody else wrote
   runs under one rule, `JobKind::judges_a_head`. `review` is the first such kind.
-  `exit-check` and `investigator` take the same property when they are built. The
-  `judge` of a draft judges no head (F5-J111), and has the same tools.
+  `exit-check` and the `investigator` of a red pull request take the same property
+  when they are built. The `judge` of a draft and the `investigator` of deaths judge
+  no head (F5-J111), and have the same tools.
   - **Tools.** `Read`, `Glob` and `Grep`. No shell, and nothing pre-approved. A
     prefix rule on a shell command is no boundary: `git log --output=<file>` passed
     the first profile and wrote files. Under `dontAsk` a read inside the working
@@ -3371,6 +3400,40 @@ The next eight are of 2026-12-23, for the `review` job.
   2.1.257, below the floor of 2.1.348). It is a second wall behind `dontAsk`. **Open:** `claude` can save a large
   tool result outside the directory, and the docs do not say whether the run can still read that file. The first
   live review shows it. Rejected: the same for a worker, whose shell reads outside anyway.
+- **F5-J140** (2026-12-25; hard to reverse: it is stored; amends F5-J1 and J101): an investigator of
+  deaths is a job without a task whose subject is `deaths {task_id, job_id, attempt}`. So its
+  deaths, its backoff, its brief and its launch are its own, by the rules that every such job has, and
+  nothing of it can write the task. `attempt` is the one that reached the cap: a job that goes on
+  can reach it again. Rejected: a third shape of job, with a `task_id` and a wait of its own. Each rule
+  would treat it as the job without a task, and each place that finds the task of a job would have to
+  leave it out.
+- **F5-J142** (2026-12-25, amends F5-J9): the evidence of an entry is a text of at most 2,000
+  characters, and `root_cause` one of at most 1,000. The run sees no ids of events, and a person
+  reads both. `core judgment show` prints them. Rejected: ids of events, which nobody could
+  check without the log.
+- **F5-J143** (2026-12-25): a job gets at most 2 investigators (`INVESTIGATORS_MAX`), one each time it
+  reaches its cap. One that was cancelled is not counted, because it gave no verdict. So no task goes
+  round for ever: after the third cap a person has to look. The job of an `unstick` has a count of its
+  own, since a person asked for it. With 0 the core starts none. Rejected: one, because a bad day of the
+  network can kill a second row of runs. Rejected: a count per task, which one `unstick` a month
+  would use up.
+- **F5-J145** (2026-12-25, amends J98 and J109): `relaunch-cap` stands for a task that stays at its cap with
+  nobody at work on it. It is not raised when the cap is reached, and it ends once the task
+  leaves the cap or an `unstick` waits. An investigator that fails raises `subject-job-failed` in its place,
+  so that a task has one alert. A log of older rules that has the alert loses it at the first pass, and the task gets its
+  investigator then. An investigator that waits for a runtime that the config does not name counts as
+  nobody at work, because only a person ends that wait. The config says so, and not the hold, which a
+  STOP or a backoff can take first. Rejected: an alert at each cap, which asks for a person when nobody is needed.
+- **F5-J146** (2026-12-25): the words of the investigator stand in the alert between quotes, with
+  line ends, quotes and backticks escaped, so that they end no sentence of the core and show no command.
+  The reason of a refused result stands there in the same way, because it can repeat what the run wrote.
+  The core keeps the exit, the refusal and the errors of the API for each attempt, for the
+  file of the deaths. **Open:** the raw tail of a dead run is not stored, so the investigator does not
+  see its last output.
+- **F5-J147** (2026-12-25): a task at its relaunch cap whose pull requests all merged is `done` by the
+  computed path (flow 6 §7), and its investigator is cancelled. A verdict or an `unstick` would start a
+  run for work that has landed. Rejected: every `blocked` row, because the other reasons have an exit of
+  their own.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

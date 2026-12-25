@@ -6,6 +6,7 @@ mod assign;
 mod drafter;
 mod files;
 mod fixer;
+mod investigator;
 mod judge;
 mod prompt;
 mod review;

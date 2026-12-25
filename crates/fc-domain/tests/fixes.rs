@@ -1618,7 +1618,11 @@ impl Walk {
         let launches = |row: &state::Task| {
             matches!(row.state, TaskState::Queued { .. }) && !is_held(row) || row.unstick.is_some()
         };
-        let is_moving = !self.writers().is_empty() || state.tasks.values().any(launches);
+        let at_work = JobState::Active;
+        let mut looked_into = deaths::investigators(&self.sim).into_iter();
+        let is_moving = !self.writers().is_empty()
+            || state.tasks.values().any(launches)
+            || looked_into.any(|(_, _, state)| state == at_work);
         let subject = Subject::Pr { pr: pr(7) };
         let is_told = state.alerts.iter().any(|alert| alert.subject == subject);
         // No round starts on what the core knows from before its start.

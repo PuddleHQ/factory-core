@@ -8,6 +8,7 @@
     reason = "test support: a panic is how a test fails"
 )]
 
+pub mod deaths;
 pub mod decisions;
 pub mod drafts;
 
@@ -1045,12 +1046,13 @@ pub fn fix_round(sim: &Sim) -> Option<AttemptRef> {
 }
 
 /// Each run of the fix round of pull request 7 dies with a death that counts,
-/// until the row is blocked and waits for a person.
+/// until the row is blocked. Its investigator fails too, so it waits for a person.
 pub fn block_round(sim: &mut Sim) {
     while let Some(at) = fix_round(sim) {
         sim.start(at);
         sim.input(death(at, Cause::InvalidResult));
     }
+    deaths::fail_investigator(sim);
 }
 
 /// The run that repairs pull request 7 of T-1 pushes `sha`: that of the fix

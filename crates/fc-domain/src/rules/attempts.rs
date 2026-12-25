@@ -3,8 +3,8 @@
 
 use super::dispatch::token_scope;
 use super::{
-    Batch, at, death, drafts, finished, fixer, judges, landing, name, release, reviews,
-    subject_job_failed,
+    Batch, at, death, drafts, finished, fixer, investigator, judges, landing, name, release,
+    reviews, subject_job_failed,
 };
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
@@ -193,6 +193,9 @@ pub(crate) fn results(state: &State) -> Batch {
                         drafts::result(state, job, attempt, payload)
                     }
                     TasklessWork::Judge { .. } => judges::result(state, job, attempt, payload),
+                    TasklessWork::Investigator { subject, .. } => {
+                        investigator::result(state, subject, job, attempt, payload)
+                    }
                 },
             };
             // One that waits for the read of its branch holds up no other.

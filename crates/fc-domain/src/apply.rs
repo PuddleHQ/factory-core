@@ -15,17 +15,18 @@ use crate::model::{
 };
 use crate::pace::PaceWindow;
 use crate::payload::{
-    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, EffectFailed,
-    JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
+    AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, DeathsExcused,
+    EffectFailed, JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
 };
 use crate::result::{Outcome, parse_fixer_result, parse_worker_result};
 use crate::rules::{BRIEF_MAX_BYTES_SINCE, ahead};
 use crate::state::{
-    Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats, Cleanup, Close,
-    DeathReport, FailingEffect, Fill, GivenUp, Handover, Hold, Host, Job, KillOrder, LandingRecord,
-    Leftover, LimitHit, LimitSignal, NextRemoval, Owner, Poll, PrIntent, ProbeHealth,
-    ReceivedResult, Refusal, Registered, Registration, Release, Removals, Repo, RepoSettings,
-    Reservation, ReviewPost, Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
+    ApiErrors, Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats,
+    Cleanup, Close, DeathReport, FailingEffect, Fill, GivenUp, Handover, Hold, Host, Job,
+    KillOrder, LandingRecord, Leftover, LimitHit, LimitSignal, NextRemoval, Owner, Poll, PrIntent,
+    ProbeHealth, ReceivedResult, Refusal, Registered, Registration, Release, Removals, Repo,
+    RepoSettings, Reservation, ReviewPost, Revoke, Run, Sample, State, Stop, Stray, Task, Token,
+    Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -512,7 +513,16 @@ impl State {
                 }
             }
             EventBody::RuntimeApiError(e) => {
-                self.activity(&e.host_id, e.at);
+                let now = self.now;
+                if let Some(attempt) = self.activity(&e.host_id, e.at) {
+                    let before = attempt.api_errors.as_ref().map_or(0, |errors| errors.count);
+                    attempt.api_errors = Some(ApiErrors {
+                        count: before.saturating_add(1),
+                        last_type: e.error_type.clone(),
+                        last_status: e.status,
+                        last_at: now,
+                    });
+                }
             }
             EventBody::RuntimeLimitError(e) => {
                 let reset_at = self.limit_reset(e.reset_at);
@@ -561,6 +571,7 @@ impl State {
                     && attempt.state.is_live()
                     && attempt.result.is_none()
                 {
+                    attempt.exit = Some(e.exit.clone());
                     attempt.result = Some(ReceivedResult {
                         payload: e.payload.clone(),
                         attestation: e.branch_attestation.clone(),
@@ -623,6 +634,9 @@ impl State {
             EventBody::DecisionClosed(e) => self.decision_closed(e),
 
             EventBody::ResultRefused(e) => {
+                if let Some(attempt) = self.attempt_mut(e.at) {
+                    attempt.refused = Some(e.reason.clone());
+                }
                 let failure = crate::brief::LastFailure {
                     kind: "invalid-result".into(),
                     schema_errors: vec![e.reason.clone()],
@@ -638,6 +652,7 @@ impl State {
                     && attempt.state.is_live()
                     && attempt.death_report.is_none()
                 {
+                    attempt.exit = Some(e.exit.clone());
                     attempt.death_report = Some(DeathReport {
                         cause: e.cause,
                         limit_reset_at,
@@ -664,6 +679,7 @@ impl State {
                 }
             }
             EventBody::DeathClassified(e) => self.death_classified(e),
+            EventBody::DeathsExcused(e) => self.deaths_excused(e),
 
             EventBody::TaskStateChanged(e) => {
                 if let Some(task) = self.tasks.get_mut(&e.task_id) {
@@ -1342,6 +1358,9 @@ impl State {
             handover: Handover::NotAsked,
             result: None,
             death_report: None,
+            exit: None,
+            refused: None,
+            api_errors: None,
             reported_head_sha: None,
             tokens: Vec::new(),
             mint_pending: false,
@@ -1604,6 +1623,30 @@ impl State {
             0
         };
         if matches!(e.cause, Cause::Network | Cause::Unknown) {
+            task.backoff_step += 1;
+        }
+    }
+
+    /// The job goes on from the deaths that still count. The cause that each
+    /// death was classified with stays, because it says what the core knows of
+    /// the run.
+    fn deaths_excused(&mut self, e: &DeathsExcused) {
+        let Some(job) = self.jobs.get_mut(&e.job_id) else {
+            return;
+        };
+        for attempt in &mut job.attempts {
+            if let AttemptState::Dead { counted, .. } = &mut attempt.state
+                && e.excused.iter().any(|death| death.attempt == attempt.no)
+            {
+                *counted = false;
+            }
+        }
+        job.counted_deaths = u32::try_from(job.counted().count()).unwrap_or(u32::MAX);
+        job.state = JobState::Active;
+        job.finished_at = None;
+        // As after a death that the core itself put down to the network.
+        let is_network = e.excused.iter().any(|death| death.cause == Cause::Network);
+        if let Some(task) = self.tasks.get_mut(&e.task_id).filter(|_| is_network) {
             task.backoff_step += 1;
         }
     }

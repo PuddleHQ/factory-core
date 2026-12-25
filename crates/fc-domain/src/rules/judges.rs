@@ -13,16 +13,13 @@ use crate::model::{
 };
 use crate::payload::{Agreement, Judged, JudgmentRecorded, ResultApplied};
 use crate::result::parse_judge_result;
-use crate::state::{Attempt, AttemptState, Job, Owner, State};
+use crate::state::{Attempt, AttemptState, Job, State};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// The draft that the job judges. `None` for a job of another kind.
 fn draft_of(job: &Job) -> Option<&DraftSubject> {
-    match &job.owner {
-        Owner::Own { job: taskless, .. } => taskless.work.judged_draft(),
-        Owner::Task { .. } => None,
-    }
+    job.own()?.0.work.judged_draft()
 }
 
 /// Creates the job of the first draft that needs a judge and has none. Any job
@@ -186,7 +183,7 @@ fn last_fault(state: &State, failed: &JudgmentRecorded) -> String {
             cause: Cause::InvalidResult,
             ..
         } = last.state
-        && let Owner::Own { wait, .. } = &job.owner
+        && let Some((_, wait)) = job.own()
         && let Some(failure) = &wait.last_failure
         && let Some(fault) = failure.schema_errors.first()
     {

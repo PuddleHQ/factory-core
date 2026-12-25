@@ -723,7 +723,19 @@ impl Core {
         active.unwrap().job_id
     }
 
-    /// Three runs of the review `job_id` go over their budget.
+    /// The job at work that looks into the deaths of a task.
+    fn investigator(&self) -> JobId {
+        let state = self.writer.state();
+        let active = state.jobs.values().find(|job| {
+            let Owner::Own { job: taskless, .. } = &job.owner else {
+                return false;
+            };
+            job.state == JobState::Active && taskless.work.deaths().is_some()
+        });
+        active.unwrap().job_id
+    }
+
+    /// Three runs of the job without a task `job_id` go over their budget.
     async fn exhaust(&self, job_id: JobId) {
         for attempt in 1..=3 {
             let at = AttemptRef { job_id, attempt };
@@ -1935,10 +1947,12 @@ async fn the_answer_to_a_set_priority_says_where_the_task_stands() {
 
 #[tokio::test]
 async fn the_answer_to_a_set_priority_names_an_unstick_that_waits_and_a_blocked_task() {
-    let core = core().await;
+    let core = core_with(true, &[Tier::Standard, Tier::Complex], &[]).await;
     core.ready_with(Some(1)).await;
+    core.register(3).await;
     core.task_add(task("t1", "blocks")).await.unwrap();
     core.block_at_relaunch_cap(1).await;
+    core.exhaust(core.investigator()).await;
     assert_eq!(
         core.standing("a", "T-1", "P1").await,
         "it does not wait for a launch now: its next one goes by the new priority"
@@ -2039,8 +2053,68 @@ async fn the_answer_to_a_set_priority_names_the_review_of_a_blocked_task() {
     let task = core.writer.state().tasks[&TaskId(1)].state.clone();
     assert!(matches!(task, TaskState::Blocked { .. }), "{task:?}");
     let answer = core.standing("a", "T-1", "P1").await;
-    let place = format!("its review {job} is number 1 of 1 in the queue: hard STOP");
+    // The investigator of T-1 waits behind it.
+    let place = format!("its review {job} is number 1 of 2 in the queue: hard STOP");
     assert!(answer.starts_with(&place), "{answer}");
+}
+
+/// Flow 5 §5.3: what a person sees of a task at its cap, in each state.
+#[tokio::test]
+async fn a_person_sees_who_looks_into_the_deaths_of_a_task_and_what_it_found() {
+    let core = core_with(true, &[Tier::Standard, Tier::Complex], &[]).await;
+    core.ready_with(Some(1)).await;
+    core.register(3).await;
+    core.task_add(task("t1", "blocks")).await.unwrap();
+    for _ in 0..2 {
+        let at = core.start(1).await;
+        core.die(at, Cause::InvalidResult).await;
+    }
+    let last = core.start(1).await;
+    core.stop("h", ["hard", "2h", "release"]).await.unwrap();
+    core.die(last, Cause::InvalidResult).await;
+
+    let job = core.investigator();
+    let answer = core.standing("a", "T-1", "P1").await;
+    let place = format!("its investigator {job} is number 1 of 1 in the queue: hard STOP");
+    assert!(answer.starts_with(&place), "{answer}");
+    let held = core.status().await;
+    let mut alerts = held.alerts.iter().map(|alert| alert.kind.as_str());
+    assert!(alerts.all(|kind| kind == "usage-stale"));
+    let shown = &held.jobs[0];
+    let dead = last.job_id;
+    let subject = format!("the deaths of T-1 in {dead}");
+    assert_eq!(
+        (
+            shown.kind.as_str(),
+            shown.subject.as_str(),
+            shown.priority.as_str()
+        ),
+        ("investigator", subject.as_str(), "P1")
+    );
+
+    core.clear("c", "hard").await.unwrap();
+    let at = core.start_at(core.newest(job), "").await;
+    let death = |attempt: u32| serde_json::json!({"attempt": attempt, "class": "task", "evidence": format!("fact {attempt}")});
+    let finding = serde_json::json!({
+        "mode": "deaths",
+        "classification": [death(1), death(2), death(3)],
+        "root_cause": "The task is too large.",
+    });
+    core.result_on("", at, "investigator", finding, "").await;
+
+    let mut alerts = core.status().await.alerts;
+    alerts.retain(|alert| alert.kind != "usage-stale");
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, "relaunch-cap");
+    let told = "\"The task is too large.\". `core judgment show V-1` prints";
+    assert!(alerts[0].detail.contains(told), "{}", alerts[0].detail);
+    let judgment = core.judgment_show("V-1").await.unwrap();
+    assert_eq!(
+        (judgment.verdict, judgment.subject),
+        ("task".into(), subject)
+    );
+    let facts = [1, 2, 3].map(|n| format!("{dead}/{n}, task: fact {n}"));
+    assert_eq!(judgment.evidence, facts);
 }
 
 fn effect_failed(effect: Effect, refusals: u32) -> EventBody {
@@ -2110,6 +2184,36 @@ async fn an_effect_retry_is_checked_and_recorded_when_an_effect_was_given_up() {
     assert_eq!(core.writer.state().outbox()[0].effect(), Some(settings));
 }
 
+/// What the status shows of the investigator of T-1 when the config has no model
+/// for it.
+fn unplaced(investigator: JobId, dead: JobId) -> (pb::JobStatus, Vec<pb::AlertStatus>) {
+    let job = pb::JobStatus {
+        job_id: investigator.to_string(),
+        kind: "investigator".into(),
+        subject: format!("the deaths of T-1 in {dead}"),
+        priority: "P2".into(),
+        wait: "the config names no runtime for its tier".into(),
+        ..pb::JobStatus::default()
+    };
+    let alert = pb::AlertStatus {
+        kind: "unfittable".into(),
+        subject: format!(r#"{{"kind":"job","job_id":"{investigator}"}}"#),
+        detail: "no registered host has the tags and the capacity, with a daemon of protocol \
+                 minor 3 or later"
+            .into(),
+    };
+    let capped = pb::AlertStatus {
+        kind: "relaunch-cap".into(),
+        subject: r#"{"kind":"task","task_id":"T-1"}"#.into(),
+        detail: format!(
+            "{dead}: 3 counted deaths, and its investigator waits: `tiers.complex` names no runtime. \
+             `core task unstick T-1 --reason <text>` starts a new run, which reads that reason. \
+             `core task drop T-1 --reason <text>` ends the task"
+        ),
+    };
+    (job, vec![capped, alert])
+}
+
 #[tokio::test]
 async fn the_status_shows_tasks_hosts_pools_and_alerts() {
     let core = core().await;
@@ -2140,6 +2244,7 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
     .await;
     let state = core.writer.state();
     let blocked = core.current(1);
+    let (unplaced, unplaced_alerts) = unplaced(core.investigator(), blocked.job_id);
     let TaskState::Queued {
         not_before: Some(backoff),
     } = state.tasks[&TaskId(2)].state
@@ -2196,12 +2301,8 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
                 five_h_pct: 12.5,
                 seven_d_pct: 75.5,
             }],
-            alerts: vec![pb::AlertStatus {
-                kind: "relaunch-cap".into(),
-                subject: r#"{"kind":"task","task_id":"T-1"}"#.into(),
-                detail: format!("{}: 3 counted deaths", blocked.job_id),
-            }],
-            jobs: Vec::new(),
+            alerts: unplaced_alerts,
+            jobs: vec![unplaced],
             failed_jobs: Vec::new(),
             stops: Vec::new(),
         }
@@ -3175,8 +3276,13 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
     }
     let commands = [
         "core effect retry --reason <text>",
+        "core judgment show V-1",
         "core task drop T-1 --reason <text>",
+        "core task drop T-2 --reason <text>",
+        "core task drop T-4 --reason <text>",
         "core task unstick T-1 --reason <text>",
+        "core task unstick T-2 --reason <text>",
+        "core task unstick T-4 --reason <text>",
     ];
     assert_eq!(printed, commands.map(str::to_owned).into());
 }

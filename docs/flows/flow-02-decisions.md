@@ -1463,8 +1463,8 @@ The next seven are of 2026-12-24, for the shapes of decisions, and came after th
   move the ruling to the newest draft. Its rows came from the old one, and the undo plan of that
   draft names them.
 - **F2-J32** (hard to reverse: it is stored): the subjects of the three new kinds of record. That
-  of a draft is the subject of its job (F2-J26). An investigator's job links a task and has no
-  subject, so the record names what it looked into. Rejected: the task alone, because a task can
+  of a draft is the subject of its job (F2-J26). An investigator of a red pull request
+  links a task and has no subject, so the record names what it looked into. Rejected: the task alone, because a task can
   reach its cap twice, and a pull request has many heads.
 - **F2-J33**: the first flag of a judgment stays, as the first mark of a decision does, and the
   record itself is never changed. Rejected: a field in `judgment.recorded`, which would be empty
