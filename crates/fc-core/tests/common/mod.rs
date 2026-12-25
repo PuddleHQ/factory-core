@@ -73,8 +73,17 @@ impl Harness {
         Self::with_config(CI_AND_REVIEW, COMPLEX).await
     }
 
+    /// A harness on a database of a server that the test can stop.
+    pub fn on(db: TestDb) -> Self {
+        Self::build_on(db, 100, CI, "")
+    }
+
     async fn build(poll_slow_ms: u64, required_checks: &str, extra: &str) -> Self {
         let db = fc_testkit::test_db().await;
+        Self::build_on(db, poll_slow_ms, required_checks, extra)
+    }
+
+    fn build_on(db: TestDb, poll_slow_ms: u64, required_checks: &str, extra: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let fake = FileFake::open(dir.path().join("github.json"));
         fake.push(&RepoName::from(REPO), "master", BASE).unwrap();
@@ -136,6 +145,12 @@ model = "scripted"
     /// Starts `factory-core`, with `kill_at` armed when given, and waits
     /// until it answers.
     pub async fn start(&mut self, kill_at: Option<&str>) {
+        let logged = self.spawn(kill_at);
+        self.wait_up(logged, kill_at).await;
+    }
+
+    /// Starts `factory-core` and returns how long its log was before.
+    pub fn spawn(&mut self, kill_at: Option<&str>) -> usize {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -155,6 +170,11 @@ model = "scripted"
         }
         let logged = self.log().len();
         self.core = Some(command.spawn().expect("factory-core starts"));
+        logged
+    }
+
+    /// Waits until the core whose log begins at `logged` answers.
+    pub async fn wait_up(&mut self, logged: usize, kill_at: Option<&str>) {
         let started = std::time::Instant::now();
         while started.elapsed() < HANG {
             if self.port == 0 {
@@ -206,6 +226,11 @@ model = "scripted"
             }
             None => false,
         }
+    }
+
+    /// The process id of the core that runs.
+    pub fn core_pid(&self) -> u32 {
+        self.core.as_ref().and_then(Child::id).unwrap()
     }
 
     /// Waits until the core has died at its kill point.

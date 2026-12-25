@@ -137,10 +137,8 @@ fn the_host_token_is_read_trimmed_and_a_missing_file_is_named() {
     assert_eq!(
         (format!("{missing:#}"), cfg.host_token().unwrap()),
         (
-            format!(
-                "reading {}: No such file or directory (os error 2)",
-                token.display()
-            ),
+            "reading the file that `host_token_file` names: No such file or directory (os error 2)"
+                .to_owned(),
             "host-token-1".to_owned()
         )
     );
@@ -157,10 +155,15 @@ fn a_config_that_is_missing_unreadable_or_unsafe_is_refused() {
             dir.path().join("none.toml").display()
         )
     );
-    assert!(
-        error("host_id = 3\n").starts_with("parsing <dir>/daemon.toml: TOML parse error"),
-        "{}",
-        error("host_id = 3\n")
+    assert_eq!(
+        [
+            error("tags = []\nhost_id = 3\n"),
+            error("host_id = \"h-1\"\n"),
+        ],
+        [
+            "parsing <dir>/daemon.toml: line 2: invalid type: integer, expected a string",
+            "parsing <dir>/daemon.toml: line 1: missing field `core_url`",
+        ]
     );
     assert_eq!(
         [
@@ -185,6 +188,26 @@ fn a_config_that_is_missing_unreadable_or_unsafe_is_refused() {
         (rt.enabled, rt.bin.clone(), rt.slots),
         (false, Some(PathBuf::from("/opt/fake")), 3)
     );
+}
+
+/// A host token that is pasted here belongs in the file that the config names.
+#[test]
+fn a_token_in_the_config_is_in_no_error() {
+    let errors = [
+        error(&format!("{REQUIRED}tags = \"fch_HUNTER2\"\n")),
+        error(&format!("{REQUIRED}tags = \"a, expected HUNTER2\"\n")),
+        error(&format!("{REQUIRED}fch_HUNTER2 = 1\n")),
+        error(&format!("{REQUIRED}tls_domain = \"fch_HUNTER2\n")),
+        error(&REQUIRED.replace("https://core", "fch_HUNTER2")),
+    ];
+    for error in errors {
+        assert!(!error.contains("HUNTER2"), "{error}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let token = REQUIRED.replace("/etc/fc/host.token", "fch_HUNTER2");
+    let error = load(dir.path(), &token).unwrap().host_token().unwrap_err();
+    assert!(!format!("{error:#} {error:?}").contains("HUNTER2"));
 }
 
 #[test]

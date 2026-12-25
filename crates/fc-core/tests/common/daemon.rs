@@ -64,10 +64,13 @@ pub struct Shared {
     outcomes: BTreeMap<String, serde_json::Value>,
     /// While set, the daemon opens no new session.
     offline: bool,
+    /// While set, no run ends by itself.
+    held: bool,
 }
 
 pub struct StubDaemon {
     pub shared: Arc<Mutex<Shared>>,
+    config: Config,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -96,8 +99,12 @@ impl StubDaemon {
             fake,
         };
         let shared = Arc::new(Mutex::new(Shared::default()));
-        let task = tokio::spawn(sessions(config, shared.clone()));
-        Self { shared, task }
+        let task = tokio::spawn(sessions(config.clone(), shared.clone()));
+        Self {
+            shared,
+            config,
+            task,
+        }
     }
 
     pub fn starts(&self) -> BTreeMap<Key, u32> {
@@ -117,6 +124,14 @@ impl StubDaemon {
     /// Whether the daemon stays away once its session ends.
     pub fn stay_offline(&self, offline: bool) {
         self.shared.lock().unwrap().offline = offline;
+    }
+
+    /// Whether every run goes on until this is taken back. Then a run ends as
+    /// soon as the core has acked it, or at once if it has.
+    pub fn hold_runs(&self, held: bool) {
+        let mut shared = self.shared.lock().unwrap();
+        shared.held = held;
+        finish_acked_runs(&self.config, &mut shared);
     }
 
     /// The usage probe of the pool `sub` shows this share of the 5 h window,
@@ -215,7 +230,7 @@ async fn session(
                     started_at: Some(now()),
                 })
                 .collect(),
-            finished: Vec::new(),
+            finished: shared.spool.iter().filter_map(finished).collect(),
             spool: vec![pb::SpoolCursor {
                 boot_id: BOOT.into(),
                 last_seq: shared.seq,
@@ -289,6 +304,19 @@ fn death(key: &Key, cause: pb::Cause) -> Body {
             runtime_subtype: String::new(),
         }),
         ..Default::default()
+    })
+}
+
+/// The run that ended with this spooled message.
+fn finished(msg: &pb::DaemonMsg) -> Option<pb::FinishedAttempt> {
+    let Some(Body::Result(result)) = &msg.body else {
+        return None;
+    };
+    Some(pb::FinishedAttempt {
+        job_id: result.job_id.clone(),
+        attempt: result.attempt,
+        boot_id: msg.boot_id.clone(),
+        seq: msg.seq,
     })
 }
 
@@ -420,6 +448,9 @@ fn handle(config: &Config, shared: &Arc<Mutex<Shared>>, msg: pb::CoreMsg) {
 /// A run whose Accept, Started and turn the core has all acked pushes its
 /// branch and reports its result.
 fn finish_acked_runs(config: &Config, shared: &mut Shared) {
+    if shared.held {
+        return;
+    }
     let pending: Vec<Key> = shared.spool.iter().filter_map(run_of).collect();
     let ready: Vec<Key> = shared
         .runs

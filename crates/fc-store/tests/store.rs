@@ -875,3 +875,113 @@ async fn a_start_on_a_store_without_the_log_fails_and_waits_for_nothing() {
 
     assert!(matches!(error, StoreError::Postgres(_)), "{error:?}");
 }
+
+async fn refusal(url: &str) -> (bool, String) {
+    let error = Store::connect(url).await.err().unwrap();
+    (error.refuses_the_connection(), error.to_string())
+}
+
+/// The parser quotes what it does not know, and that can be the whole URL.
+#[tokio::test]
+async fn a_url_that_does_not_parse_is_not_shown() {
+    let urls = [
+        "postgresql+asyncpg://factory:HUNTER2@localhost/factory?sslmode=disable",
+        "postgresq://factory:HUNTER2@localhost/factory?sslmode=disable",
+        "jdbc:postgresql://factory:HUNTER2@localhost/factory?sslmode=disable",
+        " postgresql://factory:HUNTER2@localhost/factory?sslmode=disable",
+        "postgresql://factory:a@b?HUNTER2=c@localhost/factory",
+        "postgresql://factory:HUNTER2@localhost:port/factory",
+    ];
+    for url in urls {
+        let error = Store::connect(url).await.err().unwrap();
+        assert_eq!(
+            (error.to_string().as_str(), format!("{error:?}").as_str()),
+            (
+                "the database URL does not parse (not shown, it can hold the password)",
+                "Url"
+            ),
+            "{url}"
+        );
+        assert!(std::error::Error::source(&error).is_none());
+        assert!(error.refuses_the_connection());
+    }
+}
+
+#[tokio::test]
+async fn a_connection_that_a_person_has_to_put_right_is_told_from_an_outage() {
+    let db = test_db().await;
+    let (server, name) = db.url.rsplit_once('/').unwrap();
+    let (_, host) = server.rsplit_once('@').unwrap();
+    let admin = raw(&db).await;
+    admin
+        .batch_execute(&format!(
+            "create role stranger login password 'known';
+             revoke connect on database {name} from public"
+        ))
+        .await
+        .unwrap();
+    let postgres = |why: &str| format!("postgres: db error: FATAL: {why}");
+
+    assert_eq!(
+        refusal(&format!("postgresql://stranger:wrong@{host}/{name}")).await,
+        (
+            true,
+            postgres("password authentication failed for user \"stranger\"")
+        )
+    );
+    assert_eq!(
+        refusal(&format!("{server}/not_there")).await,
+        (true, postgres("database \"not_there\" does not exist"))
+    );
+    let (refused, why) = refusal(&format!("postgresql://stranger:known@{host}/{name}")).await;
+    let denied = postgres(&format!("permission denied for database \"{name}\""));
+    assert!(refused && why.starts_with(&denied), "{why}");
+    for url in ["postgresql:///db", "postgresql://u:p@:5432/db", "user=u"] {
+        let why = "the database URL names no host".to_owned();
+        assert_eq!(refusal(url).await, (true, why), "{url}");
+    }
+
+    assert_eq!(
+        refusal(&format!("postgresql://stranger:@{host}/{name}")).await,
+        (true, postgres("empty password returned by client"))
+    );
+
+    let waited_on = [
+        (
+            format!("stranger@{host}/{name}"),
+            "invalid configuration: password missing",
+        ),
+        (
+            format!("stranger:known@{host}/{name}?sslmode=require"),
+            "error performing TLS handshake: server does not support TLS",
+        ),
+    ];
+    for (url, why) in waited_on {
+        let refusal = refusal(&format!("postgresql://{url}")).await;
+        assert_eq!(refusal, (false, format!("postgres: {why}")));
+    }
+    assert_eq!(
+        refusal("postgresql://u@%2Fnonexistent/db").await,
+        (
+            false,
+            "postgres: error connecting to server: No such file or directory (os error 2)".into()
+        )
+    );
+    // Postgres answers this one, and takes connections again by itself.
+    admin
+        .batch_execute("alter role stranger connection limit 0")
+        .await
+        .unwrap();
+    admin
+        .batch_execute(&format!("grant connect on database {name} to stranger"))
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal(&format!("postgresql://stranger:known@{host}/{name}")).await,
+        (
+            false,
+            postgres("too many connections for role \"stranger\"")
+        )
+    );
+    assert!(!StoreError::Refused("a command".into()).refuses_the_connection());
+}

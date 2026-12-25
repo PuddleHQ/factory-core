@@ -118,7 +118,9 @@ the first difference and exits 0.
   the backstop (J87). The backstop counts from the last pass, on a clock that
   only goes forward. Each pass records `tick.clock`. A tick that is due goes
   before the requests that wait, and after a tick one waiting request goes
-  before the next tick, so neither starves the other.
+  before the next tick, so neither starves the other. A pass that comes more than
+  CLOCK_GAP (2 min) after the last one is not made: the core ends, and boots again
+  ([flow 8 §3](docs/flows/flow-08-recovery.md#3-what-fails-and-what-recovers-it), F8-J3).
 
 ## Daemon (`fc-daemon`)
 
@@ -173,7 +175,7 @@ removes it here.
 | GitHub reader | `gh.pr_observed` v7 records whether GitHub could merge a tracked PR now, `changed_files`, complete or unknown, the queue entry's commit and time, and the last removal from the queue with the checks that failed there. An armed head that GitHub could merge and does not queue is armed again. Only the posted status reads the commit, and only the overlap gate reads `changed_files` | the release run ([flow 6 §1, §6](docs/flows/flow-06-landing.md#1-objects)) |
 | landing | the core closes the open PRs of a row that ended: `landing::closes` (`rules/landing.rs`) asks for it in the batch that ends the row, and `LandingRecord::close` holds what is owed. It posts its own verdict as the status `review`, on the head and on the commit of the merge queue. On a repo that requires `review`, a PR is green, red or armed only by that verdict, and `review-mismatch` names one where GitHub says otherwise | the drop of a `fix_of` row whose PR is closed ([flow 6 §7](docs/flows/flow-06-landing.md#7-done-semantics)) |
 | state | the judgments of the kinds `review`, `decision-draft`, `decision-default` and the flags on them. A question of a worker becomes a decision (`rules/raise.rs`), and a drafter writes its options (`rules/drafts.rs`). A person can flag a judgment, and answer, withdraw, mark or redraft a decision (`decision/commands.rs`). A `judge` rates each `moderate` draft (`rules/judges.rs`), one function decides which recommendation applies with no answer (`rules/gate.rs`; none does while `DEFAULTS_APPLY` is `false`), and the core carries out the option that applies (`rules/carry.rs`). `decision_view.rs` writes the pages of `core decision list`, `next` and `show`. No goals, milestones, generators, proposals, ingest items or surgeries | the objects of flows 2, 8 and 11, on two rules that all their paths share: what points at a row follows the row's work (F2-J21), and when rows are made for a goal (F11-J31) |
-| recovery | `find_open_pr` finds only open PRs. The core exits when Postgres is unreachable at boot, and the writer exits with code 70 on a store error | wait for Postgres at boot, the clock-gap restart, the crash-loop marker, and a lookup of merged PRs after a restore ([flow 8](docs/flows/flow-08-recovery.md)) |
+| recovery | `find_open_pr` finds only open PRs. Nothing records a crash loop, and nothing takes a dump | the crash-loop marker, the dump and the restore, and a lookup of merged PRs after a restore ([flow 8](docs/flows/flow-08-recovery.md)) |
 | death causes | no `surgery` | the cause and the kill reason ([flow 8 §10](docs/flows/flow-08-recovery.md#10-event-catalogue)) |
 | CLI | `repo`, `host`, `task`, `effect`, `judgment show`, `judgment flag`, `stop`, `queue`, `decision answer`, `decision withdraw`, `decision mark-fundamental`, `decision mark-irreversible`, `decision redraft`, `decision list`, `decision next`, `decision show` and `status`; no command revokes a host | the commands of the four flows |
 

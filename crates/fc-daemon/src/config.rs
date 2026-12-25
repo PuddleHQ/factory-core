@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use serde::Deserialize;
 
 use crate::link::RUN_ENDS;
@@ -180,12 +180,30 @@ fn default_probe_prompt() -> String {
     "Reply with the single word ok.".to_owned()
 }
 
+/// What `toml` says of an error, without the text of the file that it quotes: a
+/// token can stand there. The core's config does the same.
+fn without_values(message: &str) -> String {
+    let Some((quoting, expected)) = message.rsplit_once(", expected ") else {
+        // Such as ``missing field `host_id` ``, which names a key of ours.
+        return message.to_owned();
+    };
+    let said = quoting.split(['`', '"']).next().unwrap_or_default();
+    format!("{}, expected {expected}", said.trim_end())
+}
+
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let cfg: Self =
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let cfg: Self = toml::from_str(&text).map_err(|error| {
+            let before = error.span().and_then(|span| text.get(..span.start));
+            anyhow!(
+                "parsing {}: line {}: {}",
+                path.display(),
+                before.map_or(1, |before| before.matches('\n').count() + 1),
+                without_values(error.message())
+            )
+        })?;
         if !cfg.core_url.starts_with("https://") {
             bail!("core_url must be https:// (the stream carries tokens, J91)");
         }
@@ -259,7 +277,7 @@ impl Config {
 
     pub fn host_token(&self) -> anyhow::Result<String> {
         let t = std::fs::read_to_string(&self.host_token_file)
-            .with_context(|| format!("reading {}", self.host_token_file.display()))?;
+            .context("reading the file that `host_token_file` names")?;
         Ok(t.trim().to_owned())
     }
 

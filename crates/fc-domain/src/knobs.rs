@@ -43,6 +43,9 @@ pub const HOST_LOST: Span = Span::mins(10);
 
 /// `TICK_S`, the periodic backstop (J87).
 pub const TICK: Span = Span::secs(15);
+/// `CLOCK_GAP`: with no pass for longer than this, the process was not running,
+/// and the core starts again before it records anything (F8-J3).
+pub const CLOCK_GAP: Span = Span::mins(2);
 
 /// `RUN_IDLE_MIN`: no runtime event, with no tool call open (J89).
 pub const RUN_IDLE: Span = Span::mins(20);

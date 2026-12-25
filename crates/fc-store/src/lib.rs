@@ -16,13 +16,30 @@ use fc_domain::{
     Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, Unsettled,
 };
 use std::borrow::Cow;
+use tokio_postgres::config::Host;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, NoTls, Row, Transaction};
 
+/// `error` with its causes. Alone it is `db error`, whatever Postgres said.
+fn whole(error: &tokio_postgres::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        text = format!("{text}: {error}");
+        cause = error.source();
+    }
+    text
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("postgres: {0}")]
+    #[error("postgres: {}", whole(.0))]
     Postgres(#[from] tokio_postgres::Error),
+    /// Without its cause, which quotes a part of the URL.
+    #[error("the database URL does not parse (not shown, it can hold the password)")]
+    Url,
+    #[error("the database URL names no host")]
+    NoHost,
     #[error("stored event {seq} does not decode: {source}")]
     Decode { seq: u64, source: DecodeError },
     #[error("stored event {seq} has actor {actor:?}, which is not an actor")]
@@ -49,6 +66,22 @@ pub enum StoreError {
     /// Only from [`Store::command`].
     #[error("{0}")]
     Refused(String),
+}
+
+impl StoreError {
+    /// Whether [`Store::connect`] fails with this until a person changes the
+    /// URL or the server: the URL does not parse or names no host, or Postgres
+    /// answered and refuses the user (class 28 and 42501) or the database
+    /// (class 3D).
+    #[must_use]
+    pub fn refuses_the_connection(&self) -> bool {
+        if let Self::Postgres(error) = self {
+            let code = error.code().map_or("", SqlState::code);
+            code.starts_with("28") || code.starts_with("3D") || code == "42501"
+        } else {
+            matches!(self, Self::Url | Self::NoHost)
+        }
+    }
 }
 
 /// An event to record: everything but its sequence number and time, which
@@ -373,7 +406,12 @@ impl Store {
 
     /// Connects without TLS: for a local or embedded server.
     pub async fn connect(url: &str) -> Result<Self, StoreError> {
-        let (client, connection) = tokio_postgres::connect(url, NoTls).await?;
+        let config: tokio_postgres::Config = url.parse().map_err(|_| StoreError::Url)?;
+        let named = |host: &Host| !matches!(host, Host::Tcp(name) if name.is_empty());
+        if !config.get_hosts().iter().any(named) && config.get_hostaddrs().is_empty() {
+            return Err(StoreError::NoHost);
+        }
+        let (client, connection) = config.connect(NoTls).await?;
         // The connection ends when the client is dropped; an error surfaces
         // on the client's next query.
         tokio::spawn(connection);

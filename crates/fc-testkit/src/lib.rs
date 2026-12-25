@@ -6,5 +6,5 @@
 mod postgres;
 mod replay;
 
-pub use postgres::{TestDb, set_up, test_db};
+pub use postgres::{TestDb, TestServer, set_up, test_db};
 pub use replay::{ProjectionError, assert_replays, check_projection};

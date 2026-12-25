@@ -1,0 +1,39 @@
+//! Step 1 of the boot (flow 8 §2): the first connection to Postgres.
+
+use fc_store::{Store, StoreError};
+use std::time::Duration;
+
+/// A server that takes a connection and says nothing is tried again too.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+/// The wait after the `failed`th try in a row, counted from 0.
+#[must_use]
+pub fn retry_after(failed: u32) -> Duration {
+    Duration::from_secs(1 << failed.min(5)).min(Duration::from_secs(30))
+}
+
+/// Connects to Postgres, and waits for it without a limit (F8-J2): a core that
+/// exited here would reach the start limit of its supervisor within minutes,
+/// and stay down after an outage.
+///
+/// # Errors
+///
+/// What no wait ends (F8-J16): [`StoreError::refuses_the_connection`].
+pub async fn connect(url: &str) -> Result<Store, StoreError> {
+    let mut failed = 0;
+    loop {
+        let why = match tokio::time::timeout(ANSWER_WITHIN, Store::connect(url)).await {
+            Ok(Ok(store)) => return Ok(store),
+            Ok(Err(error)) if error.refuses_the_connection() => return Err(error),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => format!("no answer in {} s", ANSWER_WITHIN.as_secs()),
+        };
+        let wait = retry_after(failed);
+        crate::diag(format_args!(
+            "the boot waits for Postgres, and tries again in {} s: {why}",
+            wait.as_secs()
+        ));
+        tokio::time::sleep(wait).await;
+        failed = failed.saturating_add(1);
+    }
+}

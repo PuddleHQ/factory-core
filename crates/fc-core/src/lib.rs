@@ -3,6 +3,7 @@
 //! gRPC servers, the effect runner, the GitHub poller and the timer send it
 //! inputs.
 
+pub mod boot;
 pub mod config;
 pub mod convert;
 mod decisions;
@@ -22,7 +23,6 @@ use fc_domain::payload::CoreBooted;
 use fc_github::{FileFake, GitHub, HttpGitHub};
 use fc_proto::hostlink::v1::host_link_server::HostLinkServer;
 use fc_proto::operator::v1::operator_server::OperatorServer;
-use fc_store::Store;
 use std::sync::Arc;
 use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Identity, Server, ServerTlsConfig};
@@ -80,7 +80,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
     let tls = tls::ensure(&config.tls_dir, &config.tls_names)?;
     let identity = Identity::from_pem(std::fs::read(&tls.cert)?, std::fs::read(&tls.key)?);
 
-    let mut store = Store::connect(&config.database_url).await?;
+    let mut store = boot::connect(&config.database_url).await?;
     store.migrate().await?;
     store.on_before_commit(Box::new(|events, state| {
         for event in events {
