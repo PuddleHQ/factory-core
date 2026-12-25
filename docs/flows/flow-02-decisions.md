@@ -72,7 +72,9 @@ what says why a row waits also says whose turn the decision is (F4-J91).
 
 The entry is the drafter's typed payload ([§4](#4-drafting)). Each option states:
 
-- `effort_days` and a reversibility grade, `easy`, `moderate` or `fundamental`,
+- `effort_days`, the time that the runs of the factory need for it, in days of 24 hours
+  (**judgment**, F2-J143). A page shows less than a day in hours, and less than an hour in minutes;
+- a reversibility grade, `easy`, `moderate` or `fundamental`,
   with a reason (verified and confirmed, [§1.8](../05-glossary.md#18-reversibility));
 - `irreversible_class`, set when the option does something on the irreversible
   list;
@@ -365,6 +367,56 @@ result may use it wherever a decision id is allowed:
 The core replaces each key with the new id when it applies the result. An
 unknown key, or an unknown or withdrawn decision id, refuses the result.
 
+**Built** (2026-12-25) for the result of a worker. The switch is in that result: a core that no run asks
+anything makes no decision.
+
+- **In one pass** the core records `decision.raised` for each question, creates the follow-ups with the new ids in
+  their `needs`, and orders the drafters.
+- **The page tells a worker when to ask** (**judgment**, F2-J134): when it cannot find the answer, and a wrong choice costs
+  much, because other work will build on it or it cannot be undone. What can be undone while no other work builds on it, it
+  chooses itself, also when it takes several changes to undo. It writes what it chose and what it rejected in
+  `brief_final.decisions`. The page lists what the same work asked before, where each question stands, and the answer with
+  the note of the person.
+- **How a run ends that asks.** It pushes all that stands without the answer and returns `finish`, with the rest as a
+  follow-up that has the key in `needs`. Only when nothing is of use without the answer it returns
+  `finish-needs-decision`.
+- **The work of one task asks at most `QUESTIONS_OF_WORK_MAX` = 10 questions** (**judgment**, F2-J132). The work is the
+  task that a person added and every row that came from it: follow-ups, hand-overs, repairs and the rows of options. A
+  result that asks more is refused. At 10 the alert `question-cap` names the questions, and the page of
+  each later run says that it cannot ask. A run that asked no more than its page allowed does not pay for the questions that
+  other runs asked since its launch: its refusal does not count for the cap of relaunches (**judgment**, F2-J140).
+- **A name that stands for nothing is refused** (**judgment**, F2-J131): an id that no decision has, a key that no question
+  has, and a decision that closed with no option. One that closed as a duplicate gives the id of the other.
+  `needs_decision` cannot name a decision whose option the run was told (F2-J138).
+- **A refusal names all faults of its step.** First the core reads the result: one refusal has every fault of the questions and
+  every field that nobody would read. Then it looks the names up: one refusal has every name that stands for nothing, and
+  the bound.
+- **A question in the wrong place is refused** (**judgment**, F2-J141): `questions` inside `payload`, `questions` of a
+  run that is no worker, and a `needs_decision` beside another outcome than `finish-needs-decision`.
+- **The runs that review or repair the pull request know what waits** (**judgment**, F2-J142). Their `task.txt` has, below the
+  text of the task, four parts ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)):
+  - the options that hold for it, each with the note of the person. An answer to a question of the task is
+    there also when no task waited for it, so that no run was told it;
+  - the options that answered the questions of other tasks of the same work. Such an option holds for this task only where it meets
+    the same question;
+  - its questions without an answer, those that a person closed included;
+  - the parts that other tasks have, and the rows of those options.
+
+  The pages of both have one rule. A part that the head leaves out is no finding when the file names it. A fault in what
+  the head does is a finding, and so is a test that it lacks, also when another task is to do that. What an option asks for
+  is decided, so its risk is a finding that does not block. The repair
+  repairs it there. When a finding asks only for a part that the repair must not build, or for what an option rules
+  out, the repair says in a comment what the code does not do, and pushes that. A repair that pushes nothing is refused. A check that only such a part can
+  turn green stays red. The repair names both in its brief, and after the last round a person gets the
+  alert `pr-red` or `relaunch-cap`. The page of a
+  worker lists the parts of other tasks too.
+- **`held_until` is refused** until holds are built (**judgment**, F2-J137). The refusal says to use `deps`.
+- **It needs a model for `tiers.complex`** in the config, because the drafter and the judge have that tier. Without one the
+  question waits, and the alert `unfittable` says why (F5-J153).
+- **Not built:** the questions of any other kind of run. A repair does what it can, and its pull request goes
+  to a person after the last round
+  ([flow 1 §4](flow-01-task-lifecycle.md#4-the-fixer-round-ladder)).
+
 **A redesign question** takes its text from the investigator's
 `redesign_question`. For the 2-cycle backstop and the relaunch cap, the core
 writes a fixed sentence and points the drafter to the briefs and deaths.
@@ -444,7 +496,7 @@ decision keeps its state and cannot default, and a `decision-draft-failed` alert
 names it. The driver orders a new draft with `core decision redraft`.
 
 **What is built** (2026-12-24). A decision that waits for a draft gets one `decision-drafter` job, in the
-pass that raises it or orders the draft. Nothing raises a decision yet, so no such job exists outside tests.
+pass that raises it or orders the draft.
 
 - **One job for each draft number.** Any job of the draft counts, also one that failed or finished. So no
   tick, restart or replay makes a second one (**judgment**, F2-J40).
@@ -507,7 +559,8 @@ checks for a `goal-redesign` and for an ingest item. Each check comes with what 
 A draft that recommends a `moderate` option gets its judging pass when it is posted, also
 when the decision is `held`, unless the decision is the user's already (**judgment**,
 F2-J19). The core computes the gate on every pass, for each `open` decision that is not
-*unrated* ([§1.2](#12-entry)). The first matching row decides (confirmed 2026-12-22, from "a straight
+*unrated* ([§1.2](#12-entry)). **The gate is shut for now** (F2-J135): each decision waits for a
+person, and nothing below applies by itself. The first matching row decides (confirmed 2026-12-22, from "a straight
 pass for easy and a judgement pass on moderate", and "Fundamental decisions should come
 to the user if they concern design"; that every `fundamental` one goes to the user is
 F2-J18):
@@ -548,9 +601,12 @@ default has every one of these reasons, and what the core cannot tell is no reas
 | no ruling with another option | until [§7](#7-replacing-a-ruling) is built |
 | for a redesign, a row that has not ended | when that row was dropped or is done ([§8.1](#81-every-path-that-could-settle-a-decision)) |
 
-- **One place holds every default**: the constant `DEFAULTS_APPLY` in `knobs.rs` (**judgment**, F2-J93).
-  With `false` each decision waits for a person. Drafters and judges go on, and `core decision show` and `next` say that
-  nothing is chosen, and not that the option can apply by itself.
+- **One place holds every default**: the constant `DEFAULTS_APPLY` in `knobs.rs` (**judgment**, F2-J93). It is `false`
+  now (**judgment**, F2-J135), so each decision waits for a person. Drafters and judges go on. `core decision show` and
+  `next` say that nothing is chosen, and the pages of the drafter and the judge say who chooses.
+- **To open the gate**, set the constant to `true`, raise `RULES_VERSION` and record the log of the rules again. The texts
+  follow the constant. The user has not said yet whether the core may act on a recommendation that is easily undone
+  before [§7](#7-replacing-a-ruling) can replace it.
 - **A default never costs a pass** (**judgment**, F2-J94). A pass that makes more than 10,000 decisions is
   refused whole. When it holds a default, the core takes the last one back, with all that came after it, and goes on
   without it. It takes each default back at most once in a pass. The decision stays `open`, and the alert `decision-default-too-large` says why, which event came
@@ -666,7 +722,7 @@ or `withdrawn` from its closing event, with no `decision.carried`.
   would otherwise be dropped at once.
 
 **Built** (2026-12-24): the four steps, `ran_with[]`, the prompt, and each point of the list above
-but `covers[]`. Nothing raises a decision yet, so no log has a carried row. How the parts work:
+but `covers[]`. How the parts work:
 
 - **One rule carries every ruling** (**judgment**, F2-J60): the first one in force that has no
   `carried_by`, whether a default or an answer made it. Its rows and `decision.carried` are one
@@ -692,8 +748,8 @@ but `covers[]`. Nothing raises a decision yet, so no log has a carried row. How 
 - **The prompt quotes what was found out** (**judgment**, F2-J130). A row whose `deps` name a `research` row
   has its findings under the heading "Findings", after the decisions. So an option can first find
   something out and then build on it.
-- **Not built:** what replaces a ruling ([§7](#7-replacing-a-ruling)), `covers[]`, the original of a
-  redesign that closes `done`, and the `needs` and `rulings[]` that a follow-up inherits.
+- **Not built:** what replaces a ruling ([§7](#7-replacing-a-ruling)), `covers[]`, and the original of a
+  redesign that closes `done`.
 
 **Every launch records its rulings** (**judgment**, F2-J17). When a row launches, the
 core adds to its `ran_with[]` the ruling in force of each decision that it needs, in
@@ -707,7 +763,9 @@ row's `follow_ups[]` or `finished_by` gets that row's `needs`. Its `rulings[]` a
 `rulings[]` and the `ran_with[]` of that row, because it exists as a result of that run.
 Without them, work split off from a row would go on building an option that was
 replaced. The rows of a goal that came from a decided ingest item get them from the item
-([flow 11 §1.4](flow-11-generators-goals.md#14-goal)).
+([flow 11 §1.4](flow-11-generators-goals.md#14-goal)). **Built** (2026-12-25) for the rows of a result, and for a fix round,
+which gets the `needs` of the row whose pull request it repairs (**judgment**, F2-J136). So no repair
+starts on an option that is suspended.
 
 **Redesign** (confirmed, J67). The original row is `blocked` with reason
 `redesign` and `needs` on the decision, from `raised` on. The ruling creates the
@@ -1140,7 +1198,8 @@ flags straight to the count. It is a **judgment** (F2-J14) that the user has not
   There is no command that answers several.
 - Each decision shows whose it is ([§1.2](#12-entry)): `user`, `driver` or `unrated`. The
   driver takes the `user` ones to the user. No push service exists yet, so the user hears
-  of them only from the driver.
+  of them only from the driver. **Nothing tells the driver either.** `core status` has a line with the number of
+  questions that somebody can answer now, when there is one.
 - **`--for driver|user`** limits either view (**judgment**, F2-J18 and F2-J19). Without it,
   a decision that waits for the user could stay at the top of `core decision next` and
   hide the ones that the driver can answer. `--for driver` leaves out the unrated ones,
@@ -1152,8 +1211,7 @@ flags straight to the count. It is a **judgment** (F2-J14) that the user has not
 **Built**: `core decision list` and `core decision next`, with `--for` and `--sort`,
 `core decision list --all`, and `core decision show D-n`. They record nothing, and both tokens can read them. Not built are the
 sort by the current milestone, which needs milestones, and the flagged defaults, which need the
-decay guard ([§7](#7-replacing-a-ruling)). Nothing raises a decision yet, so on a real core `list` and
-`next` print one sentence: no question waits.
+decay guard ([§7](#7-replacing-a-ruling)). While no question waits, `list` and `next` print one sentence that says so.
 
 - `list` prints the start of each question, how many tasks it holds up, its priority, when it was
   asked and whose it is. It ends with the ids of the decisions that are not closed and not in the
@@ -1193,7 +1251,7 @@ events, appended in the same transaction.
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `question-cap`: the work of a task has asked all its questions. It names the first task and the ids, and is cleared when no row of that work is left to run (F2-J132). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
 `decision.carried` and `decision.closed` have no `revert_tasks[]`, `dropped_tasks[]`,
 `copies[]` and `ended[]` until [§7](#7-replacing-a-ruling) is built: only the replacement
@@ -1208,8 +1266,7 @@ new version of an event.
 `core decision answer` and `core decision withdraw` are built, with the refusals 4, 5 and 10 of
 [§11](#11-refusals). An answer makes the tasks of the chosen option in the same transaction
 ([§6](#6-carrying-a-ruling-out)). `core decision mark-fundamental`, `mark-irreversible` and `redraft`
-are built too, with the alert `irreversible-in-force`. Nothing raises a decision yet, so each of
-the five answers "unknown decision", as `core decision show` does ([§9](#9-blocked-on-you-two-views)). `core judgment flag` is built, and works on every judgment.
+are built too, with the alert `irreversible-in-force`. `core judgment flag` is built, and works on every judgment.
 
 When a decision closes, its drafter ([§4](#4-drafting)) and its judge ([§5](#the-judging-pass)) are
 cancelled if they still run.
@@ -1317,6 +1374,9 @@ its first event (J85). A second answer to an `answered` decision is refused.
 25. **A carried row without the `covers` of [§6](#6-carrying-a-ruling-out)** has no code
     path (F2-J11): of a task that covers something, on a row of the same goal, or of a
     goal redesign.
+26. **A result that asks more questions than its work has left, or that names a decision which nothing can
+    wait for**, is refused with the kinds `question-cap` and `unusable-decision` of
+    [flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload) (F2-J131, F2-J132).
 
 ## 12. UI view
 
@@ -1809,6 +1869,52 @@ The next nine are of 2026-12-25, for the judge and the default gate, and came af
   can stand as `src/**`, so no row needs more. The options and `recommended` also come first in the
   file, because a cut takes the end. Rejected: a larger file, because the limit belongs to
   all files beside a checkout. Rejected: JSON on one line, because a run reads a file by its lines.
+- **F2-J131**: `questions` stands on the envelope, as [flow 5 §5.1](flow-05-jobs-and-runtimes.md#51-shared-envelope) has it, and
+  one in `payload` is refused, because the core would else lose it without a word. One refusal names all faults,
+  because each refusal costs a run. A key that looks like `D-7` is refused, because the same word would stand for two
+  things. Rejected: to create the row all the same and let it wait for a name that stands for nothing, because
+  no person would ever be asked.
+- **F2-J132**: the bound on questions counts all work that began with one task, also the questions that have an answer.
+  Rejected: a bound for each line of follow-ups, because it grows with the number of lines. Rejected: to count only
+  open questions, because each answer would allow the next one without end. Rejected: only an alert, because
+  the questions would go on until somebody reads it. A person who wants more adds a task with the answer in
+  its text.
+- **F2-J133** (extends F2-J2): ids compare by their number, so D-10 comes after D-9 on every page. A new id is above
+  every number that the state holds, the `needs` of rows included, because an old core stored any word there.
+- **F2-J134**: the page of a worker weighs two costs. A question costs a person time and lets work wait, and a wrong guess
+  costs all that is built on it. So it asks only when both the answer cannot be found and the choice is costly.
+  When in doubt about finding it, the run looks further. When in doubt about undoing it, the run asks. Rejected: to ask
+  whenever a choice exists, because each run makes many. Rejected: to leave it to the run with no rule, because
+  F2-J5 checks only the grade of what was asked, and nobody sees what was not asked.
+- **F2-J135** (narrows F2-J93): the gate is shut from the first question on. The core could act on a recommendation that is
+  easily undone, but a wrong one cannot be replaced yet. So the driver chooses, which costs one command for each question. Rejected: to
+  open it now, because that is the user's call.
+- **F2-J136**: a fix round has the `needs` of the row that it repairs. A mark then holds the repair as it holds the row.
+  It gets no `rulings`, because it exists for the pull request.
+- **F2-J137**: `held_until` is refused and not ignored. The core would otherwise ask at once, and the run had said that it is too
+  early.
+- **F2-J138**: a run cannot wait again for a decision whose option it was told. The new row would start at once with
+  the same option and could do the same without end. When the option came while the run was at work, the
+  result is taken, because the run did not know it.
+- **F2-J139**: the fold and the text of a pull request read of a stored result only the fields that they use, each by itself. The parser of
+  today refuses more than the core that took the result, and a rebuild of the state would then lose the
+  brief and the head of a task. Rejected: a parser for each version of the core, because each new check would need one more.
+- **F2-J140**: the runs of one work share its 10 questions, and one that is at work cannot know what the others ask. So a
+  refusal for that does not count. It makes no loop: each one takes a question that came after the launch, and there are at most 10. A
+  run that asks more than its page allowed, or names something wrong as well, pays as for any refusal. Rejected: to
+  keep a share for each run, because most runs ask nothing.
+- **F2-J141**: a question that the core would not read is refused and not ignored, because the run ended in the belief that somebody
+  answers it. An empty list and a blank name are taken, because nothing is lost with them. Rejected: to raise the question of
+  a repair. Its pull request would then wait with no rule for what happens to the round.
+- **F2-J142**: what the reviewer and the repair need is in `task.txt`, below the text of the task, and not in a file of its own. A daemon refuses a
+  list of files for a head that is reviewed, so one more file needs a new protocol minor and an update of
+  every host. A reviewer that knew only the text of the task called each part that waits a finding, and a repair would have built it
+  without the answer, or against it. Rejected: to leave out the review until the answer is there, because the rest of the work can
+  land. Rejected: a repair that leaves every such part and every test of it to the other task. The review asks for a
+  fault in what the head does, so that repair would push nothing and end at its cap.
+- **F2-J143**: `effort_days` is the time of runs and not of a person. Runs do the work, and a small change takes one about half an
+  hour. A drafter that was not told whose days are meant gave 0.02 and 0.01, and a person read "about 0.02 days of work". Rejected:
+  a field in hours, because the schemas that the real `claude` took would change.
 
 ## 14. Open questions
 

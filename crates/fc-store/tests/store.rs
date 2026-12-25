@@ -229,7 +229,7 @@ async fn a_nul_in_any_recorded_string_is_stored_and_read_back_exactly() {
     assert_eq!(
         result,
         Event {
-            seq: 9,
+            seq: 10,
             recorded_at: T0,
             actor: Actor::Daemon("h\u{0}1".into()),
             idem_key: Some(HOSTILE_KEY.into()),
@@ -239,7 +239,7 @@ async fn a_nul_in_any_recorded_string_is_stored_and_read_back_exactly() {
     assert_eq!(retried.unwrap(), Appended::Duplicate(vec![result.clone()]));
     let stored = store.load_events().await.unwrap();
     assert_eq!(stored[4].body, hostile_task().body);
-    assert_eq!(stored[8], result);
+    assert_eq!(stored[9], result);
     assert_eq!(state.tasks[&TaskId(1)].text, HOSTILE_TEXT);
     assert_eq!(
         store
@@ -249,7 +249,7 @@ async fn a_nul_in_any_recorded_string_is_stored_and_read_back_exactly() {
             .load_projection()
             .await
             .unwrap(),
-        Some((9, state.clone()))
+        Some((10, state.clone()))
     );
     assert_eq!(store.rebuild().await.unwrap(), state);
 }

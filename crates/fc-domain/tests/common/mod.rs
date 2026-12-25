@@ -522,12 +522,35 @@ pub fn brief_final() -> Value {
     })
 }
 
+/// One that waits for the question `q1` asks it.
 pub fn worker_payload(payload: &Value) -> Value {
+    if payload["needs_decision"] == "q1" {
+        return asking(payload, &[asked("q1")]);
+    }
     json!({
         "schema": "worker/1",
         "kind": "worker",
         "payload": payload,
         "brief_final": brief_final()
+    })
+}
+
+/// A worker's result with `questions` beside its payload.
+pub fn asking(payload: &Value, questions: &[Value]) -> Value {
+    json!({
+        "schema": "worker/1",
+        "kind": "worker",
+        "payload": payload,
+        "questions": questions,
+        "brief_final": brief_final()
+    })
+}
+
+/// A question as a worker asks it.
+pub fn asked(key: &str) -> Value {
+    json!({
+        "key": key, "question": "which store?", "context": "both are in use",
+        "options_seen": ["files"],
     })
 }
 

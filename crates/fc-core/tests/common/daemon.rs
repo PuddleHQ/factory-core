@@ -486,10 +486,15 @@ fn pushed(config: &Config, key: &Key, run: &Run) -> (serde_json::Value, pb::Bran
     (payload, branch)
 }
 
+/// It asks the question that `needs_decision` names.
 fn worker_result(payload: &serde_json::Value) -> serde_json::Value {
+    let questions = payload["needs_decision"].as_str().map(|key| {
+        [serde_json::json!({"key": key, "question": "which store?", "context": "both are in use"})]
+    });
     serde_json::json!({
         "schema": "worker/1",
         "kind": "worker",
+        "questions": questions,
         "payload": payload,
         "brief_final": {
             "finished": "the endpoint answers 200",

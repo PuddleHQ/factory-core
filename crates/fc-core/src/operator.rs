@@ -3,7 +3,7 @@
 //! retried key returns the first result with `duplicate` set.
 
 use crate::config::{OperatorActor, OperatorToken, token_hash};
-use crate::convert::{KEY_SEGMENT_MAX, wire_name};
+use crate::convert::{KEY_SEGMENT_MAX, wire_name, wire_tag};
 use crate::decisions;
 use crate::hostlink::{bearer, write_status};
 use crate::queue;
@@ -1267,18 +1267,8 @@ fn status(state: &State) -> pb::StatusReply {
         pools,
         alerts,
         stops: stops::on(state),
+        questions: u32::try_from(state.questions_to_answer()).unwrap_or(u32::MAX),
     }
-}
-
-/// The tag of an internally tagged enum (`state` or `kind`).
-fn wire_tag<T: serde::Serialize>(value: &T) -> String {
-    let value = serde_json::to_value(value).unwrap_or_default();
-    value
-        .get("state")
-        .or_else(|| value.get("kind"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[cfg(test)]

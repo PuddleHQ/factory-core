@@ -375,7 +375,7 @@ fn close(sim: &mut Sim) {
 
 #[test]
 fn a_pull_request_opened_again_after_the_end_of_its_row_says_what_is_left_to_do() {
-    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
     let duplicate = hold(&json!({"reason": "duplicate", "of_task": "T-2"}));
     let merge_there = ", or merge it there when no STOP holds landings. If the core takes it out \
                        of the merge queue, wait 10 min before you add it again";

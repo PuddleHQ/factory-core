@@ -1163,7 +1163,7 @@ fn status_reply() -> pb::StatusReply {
             subject: r#"{"kind":"task","task_id":"T-1"}"#.into(),
             detail: "J-14: 3 counted deaths".into(),
         }],
-        stops: Vec::new(),
+        ..pb::StatusReply::default()
     }
 }
 
@@ -1225,6 +1225,30 @@ async fn status_prints_each_stop_first_and_names_it_beside_the_head_that_it_hold
          stop hard since 2026-12-24T09:30:00Z until 2026-12-24T17:00:00Z reason: \"I need \\\"it\\\"\"\n\
          stop landing since 2026-12-24T09:30:00Z until 2026-12-24T17:00:00Z reason: \"freeze\\nx\"\n\
          task T-1 [P2] running | acme/widgets#12 green at abc, review: V-1 pass, held by landing STOP until 2026-12-24T17:00:00Z \"landing\"\n"
+    );
+}
+
+/// No message goes to anybody, so this line is where a person who looks at the
+/// core hears of a question.
+#[tokio::test]
+async fn status_says_how_many_questions_wait_for_a_person() {
+    let printed = async |questions| {
+        let status = pb::StatusReply {
+            last_event_seq: 9,
+            questions,
+            ..pb::StatusReply::default()
+        };
+        let core = serve_with(false, false, status, "localhost").await;
+        core.cli(&["status"]).await.unwrap()
+    };
+
+    assert_eq!(
+        printed(1).await,
+        "last event 9\n1 question waits for a person: `core decision next` shows it\n"
+    );
+    assert_eq!(
+        printed(12).await,
+        "last event 9\n12 questions wait for a person: `core decision next` shows the first\n"
     );
 }
 
@@ -1300,6 +1324,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
             reason: x("reason"),
             since: x("since"),
         }],
+        questions: 0,
     };
     let core = serve_with(false, false, reply, "localhost").await;
 

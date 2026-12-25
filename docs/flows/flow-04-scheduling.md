@@ -79,7 +79,7 @@ A row or job that fails a filter is *waiting*. It is not a candidate.
 | state | the row is `queued`, or the job is one of §1's rowless jobs, `active` with no live attempt | confirmed ([§1.2](../05-glossary.md#12-launch_queue)) |
 | backoff | now is at or past `next_attempt_at` of the row or the job | confirmed (G12); for jobs **judgment** (F4-J1) |
 | `deps` | every edge is met: its task is `done` and is not a row of a replaced ruling, or has *ended* for an `ended` edge (below) | confirmed ([§1.9](../05-glossary.md#19-deps)); the rest **judgment** (F4-J19) |
-| `needs` | every needed decision is in force, which `defaulted` and `answered` with an option always are. A decision closed with no option leaves no need behind | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1). A need on an id that no decision has is never met. A need on a duplicate waits for the decision that replaced it (**judgment**, F4-J90). Built |
+| `needs` | every needed decision is in force, which `defaulted` and `answered` with an option always are. A decision closed with no option leaves no need behind | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1). A need on an id that no decision has is never met, and no result can make one ([flow 2 §3](flow-02-decisions.md#3-raising-a-question), F2-J131). A need on a duplicate waits for the decision that replaced it (**judgment**, F4-J90). Built |
 | milestone | the row links no goal, or its goal's milestone has been reached | **judgment** (F4-J3) |
 | repair | the row repairs no PR, or its PR needs a run now ([flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red)) | **judgment** (F6-J174, F6-J176) |
 
@@ -245,8 +245,8 @@ decision waits for:
 | `draft 2 failed, held until T-9 ends` | the core orders the next draft when T-9 is done. Until then `core decision redraft` is refused, and the user can still answer the older draft |
 | `draft 1 is not judged yet` | waits for the judging pass |
 | `…, held until T-9 ends` | is `held`. The words before it say whose it is |
-| `closed with no option` | can never come into force. Refusing such a need is part of raising questions |
-| `no decision has this id` | does not exist. Nothing checks yet which decision a result names |
+| `closed with no option` | can never come into force. A result with such a need is refused (F2-J131), and a decision that a row needs cannot be withdrawn |
+| `no decision has this id` | does not exist. Only a row from before 2026-12-25 can name one, because a result that does is refused since then (F2-J131) |
 
 A row that also waits for a dep names the dep first, and one that is also under a STOP names the
 decision first. That is the order of §2 and §4.

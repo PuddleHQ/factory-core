@@ -13,7 +13,7 @@ fn the_decision_row_takes_the_id_after_the_follow_ups() {
     let (mut sim, at) = Sim::running();
     let payload = worker_payload(&json!({
         "outcome": "finish-needs-decision",
-        "needs_decision": "D-12",
+        "needs_decision": "q1",
         "follow_ups": [{
             "name": "docs",
             "text": "write the docs",

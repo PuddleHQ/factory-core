@@ -5,6 +5,7 @@ use super::drafter::drafter_payload_schema;
 use super::fixer::fixer_payload_schema;
 use super::investigator::investigator_payload_schema;
 use super::judge::judge_payload_schema;
+use super::questions::questions_schema;
 use super::research::research_payload_schema;
 use super::review::review_payload_schema;
 use super::wire_name;
@@ -23,6 +24,14 @@ pub(super) fn result_schema(kind: JobKind) -> String {
         json!({"claim": text(), "command": {"type": "string",
             "description": "The command you ran that shows the claim."}}),
     );
+    let asks = kind == JobKind::Worker;
+    let open_questions = if asks {
+        json!({"type": "array", "items": text(),
+            "description": "Notes for a run that comes after this one. No person answers them: a \
+                question to a person is an entry of `questions`."})
+    } else {
+        list(text())
+    };
     let brief_final = object(
         &[
             "finished",
@@ -46,7 +55,7 @@ pub(super) fn result_schema(kind: JobKind) -> String {
                 &["tried", "evidence"],
                 json!({"tried": text(), "evidence": text()}),
             )),
-            "open_questions": list(text()),
+            "open_questions": open_questions,
             "next_step": {"type": "string",
                 "description": "What a successor would do next; `none` when the task is finished."},
         }),
@@ -60,16 +69,25 @@ pub(super) fn result_schema(kind: JobKind) -> String {
         JobKind::Judge => judge_payload_schema(),
         JobKind::Investigator => investigator_payload_schema(),
     };
-    object(
-        &["schema", "kind", "payload", "brief_final"],
-        json!({
-            "schema": {"enum": [kind.schema()]},
-            "kind": {"enum": [wire_name(kind)]},
-            "payload": payload,
-            "brief_final": brief_final,
-        }),
-    )
-    .to_string()
+    let fields = json!({
+        "schema": {"enum": [kind.schema()]},
+        "kind": {"enum": [wire_name(kind)]},
+        "payload": payload,
+        "brief_final": brief_final,
+    });
+    let fields = if asks {
+        with(fields, "questions", questions_schema())
+    } else {
+        fields
+    };
+    object(&["schema", "kind", "payload", "brief_final"], fields).to_string()
+}
+
+fn with(mut fields: Value, name: &str, field: Value) -> Value {
+    if let Some(fields) = fields.as_object_mut() {
+        fields.insert(name.to_owned(), field);
+    }
+    fields
 }
 
 pub(super) fn text() -> Value {
@@ -107,20 +125,27 @@ pub(super) fn pushed_branch_schema(description: &str) -> Value {
                 "description": "The full sha `git rev-parse HEAD` prints once the work is pushed."}}})
 }
 
-/// The new tasks that a result asks for.
-pub(super) fn follow_ups_schema() -> Value {
+/// The new tasks that a result asks for. Only a run that can ask has `needs`: the
+/// others know no decision.
+pub(super) fn follow_ups_schema(can_ask: bool) -> Value {
     let files = list(json!({"type": "string",
         "description": "paths from the root of the repo, as git writes them"}));
-    let follow_up = object(
-        &["name", "text", "footprint", "required_tags"],
-        json!({
-            "name": text(),
-            "text": text(),
-            "footprint": object(&["files", "area"], json!({"files": files, "area": text()})),
-            "required_tags": list(text()),
-            "deps": list(json!({"type": "string", "description": "A task id, T-<n>."})),
-        }),
-    );
+    let fields = json!({
+        "name": text(),
+        "text": text(),
+        "footprint": object(&["files", "area"], json!({"files": files, "area": text()})),
+        "required_tags": list(text()),
+        "deps": list(json!({"type": "string", "description": "A task id, T-<n>."})),
+    });
+    let fields = if can_ask {
+        let needs = list(json!({"type": "string",
+            "description": "The `key` of an entry of `questions`, or the id of a decision, D-<n>. \
+                The new task waits for its answer."}));
+        with(fields, "needs", needs)
+    } else {
+        fields
+    };
+    let follow_up = object(&["name", "text", "footprint", "required_tags"], fields);
     json!({"type": "array", "items": follow_up, "maxItems": knobs::MAX_FOLLOW_UPS,
         "description": "Work this task leaves for a new task. A result with more entries is refused."})
 }
@@ -134,7 +159,8 @@ fn worker_payload_schema() -> Value {
                 "description": "finish: the work is committed and pushed, or the task needed no \
                     change. checkpoint: you stop before the work is finished and the brief says \
                     where it stands. hold: the task cannot be done as written; fill `hold`. \
-                    finish-needs-decision: finished up to the decision named in `needs_decision`."},
+                    finish-needs-decision: nothing of it is of use without the answer that \
+                    `needs_decision` names."},
             "branch": pushed_branch_schema(
                 "The branch that holds the work, also when an earlier attempt \
                     pushed it and you made no commit. Leave it out only when the task needs no \
@@ -142,13 +168,15 @@ fn worker_payload_schema() -> Value {
             "pr": {"type": "object",
                 "description": "The text of the pull request the factory opens from the branch.",
                 "properties": {"title": text(), "body_md": text()}},
-            "follow_ups": follow_ups_schema(),
+            "follow_ups": follow_ups_schema(true),
             "hold": {"type": "object", "required": ["reason"], "properties": {
                 "reason": {"enum": ["not-reproducible", "duplicate"]},
                 "check": object(&["kind", "name"],
                     json!({"kind": {"enum": ["ci_job", "test"]}, "name": text()})),
                 "of_task": {"type": "string", "description": "duplicate: the task id, T-<n>."}}},
-            "needs_decision": {"type": "string", "description": "The id of the held decision."},
+            "needs_decision": {"type": "string",
+                "description": "finish-needs-decision: the `key` of an entry of `questions`, or the \
+                    id of a decision, D-<n>."},
         }),
     )
 }

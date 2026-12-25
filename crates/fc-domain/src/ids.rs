@@ -1,6 +1,7 @@
 //! Identifiers and the small value types every event and rule shares.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::{Add, Sub};
@@ -129,11 +130,51 @@ named_id!(
     /// A runtime a daemon offers, e.g. `claude-cli`.
     RuntimeName
 );
-named_id!(
-    /// A decision (flow 2), written `D-<n>`. A row can need an id that no
-    /// decision has.
-    DecisionId
-);
+/// A decision (flow 2), written `D-<n>`. A row can need an id that no
+/// decision has. The ids stand in the order of their numbers, which the order
+/// of their texts is not (F2-J133).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DecisionId(pub String);
+
+impl DecisionId {
+    pub(crate) fn numbered(number: u64) -> Self {
+        Self(format!("D-{number}"))
+    }
+
+    /// `None` for a text that a run of an old core put in the place of an id.
+    pub(crate) fn number(&self) -> Option<u64> {
+        let digits = self.0.strip_prefix("D-")?;
+        let is_number = digits.bytes().all(|byte| byte.is_ascii_digit());
+        digits.parse().ok().filter(|_| is_number)
+    }
+}
+
+impl Ord for DecisionId {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Of two numbers, the one with more digits is the higher one.
+        (self.0.len(), &self.0).cmp(&(other.0.len(), &other.0))
+    }
+}
+
+impl PartialOrd for DecisionId {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl fmt::Display for DecisionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for DecisionId {
+    fn from(s: &str) -> Self {
+        Self(s.to_owned())
+    }
+}
+
 named_id!(
     /// An option of a decision, such as `A` (flow 2 §4). An option that is
     /// still the same in a new draft keeps its id.

@@ -3,7 +3,7 @@
 
 use super::drafter::{question_file, task_file};
 use super::files::{Files, what_is_beside, whose};
-use super::prompt::{followed, found, quote};
+use super::prompt::{SHOWN_MAX, followed, found, quote};
 use super::schema::object;
 use fc_domain::model::TaskSource;
 use fc_domain::state::{State, Task};
@@ -57,7 +57,7 @@ pub(super) fn run(job_id: JobId, order: Order<'_>, base_branch: &str) -> (String
             question_file(decision),
         );
     }
-    if let Some((_, texts)) = followed(state, row) {
+    if let Some((_, texts)) = followed(state, row, SHOWN_MAX) {
         files.add_cut(
             DECISIONS,
             "what was decided on the questions that your task depends on. Take it as given",

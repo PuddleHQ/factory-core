@@ -250,8 +250,9 @@ pub struct Decision {
     pub dates: Dates,
 }
 
-/// When each part of a decision came, for people to read. No rule asks it. What
-/// sets a part takes its time, so none can be forgotten (F2-J115).
+/// When each part of a decision came, for people to read. One rule asks when it was
+/// raised (F2-J140). What sets a part takes its time, so none can be forgotten
+/// (F2-J115).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dates {
     pub raised: Timestamp,

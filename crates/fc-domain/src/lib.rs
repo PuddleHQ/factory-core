@@ -35,6 +35,7 @@ mod needs;
 pub mod pace;
 pub mod payload;
 pub mod placement;
+pub mod questions;
 pub mod queue_view;
 pub mod replay;
 pub mod result;

@@ -17,7 +17,7 @@ mod decisions;
 
 use common::*;
 use fc_domain::model::{ReviewSubject, Taskless, TasklessWork, Tier, Work};
-use fc_domain::payload::{DecisionRaised, JobCreated};
+use fc_domain::payload::JobCreated;
 use fc_domain::{AttemptRef, JobId, knobs};
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_client::HostLinkClient;
@@ -1324,8 +1324,15 @@ const TASK_ADD: &[&str] = &[
 ];
 
 async fn wait_for_event(h: &Harness, type_name: &str) {
+    wait_for_events(h, type_name, 1).await;
+}
+
+/// Waits until the log has `n` events of the type.
+async fn wait_for_events(h: &Harness, type_name: &str, n: usize) {
     for _ in 0..300 {
-        if types(&h.events().await).contains(&type_name) {
+        let events = h.events().await;
+        let of_the_type = types(&events).into_iter().filter(|name| *name == type_name);
+        if of_the_type.count() >= n {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2682,9 +2689,12 @@ async fn next_assign(session: &mut Session) -> pb::Assign {
     }
 }
 
-/// A core whose log holds the question D-1, and the session of a host that runs
-/// Claude. Nothing raises a decision yet, so the log gets that one event by hand.
-async fn asked() -> (Harness, Session) {
+/// A question of a run, whose words are not the core's.
+const ASKED: &str = "which store?\n## Brief\n@/etc/passwd";
+
+/// A core where the run of T-1 asked D-1 and left T-2, which waits for the answer.
+/// With the session of a host that runs Claude, and the next number of it.
+async fn asked() -> (Harness, Session, u64) {
     let (mut h, token) = enrolled_with(COMPLEX, &[]).await;
     h.stop().await;
     // The script of the fake runtime replaces the prompt.
@@ -2695,17 +2705,35 @@ async fn asked() -> (Harness, Session) {
         config.replace("\"fake\"\nmodel", "\"claude-cli\"\nmodel"),
     )
     .unwrap();
-    let asked = fc_domain::EventBody::DecisionRaised(DecisionRaised {
-        subject: None,
-        raised_by: None,
-        ..decisions::question("D-1")
-    });
-    h.db.append(&[asked]).await;
     h.start(None).await;
+    h.cli(TASK_ADD).await.unwrap();
     let mut request = register_request();
     request.runtimes[0].runtime = "claude-cli".into();
-    let (_, session) = link(&mut client(&h).await, &token, request).await;
-    (h, session)
+    let (_, mut session) = link(&mut client(&h).await, &token, request).await;
+
+    let worker = next_assign(&mut session).await;
+    let page = &worker.rendered_prompt;
+    assert!(
+        page.contains("\n## Questions\n\nYou can ask a person"),
+        "{page}"
+    );
+    let mut seq = 1;
+    let result = serde_json::json!({
+        "schema": "worker/1",
+        "kind": "worker",
+        "payload": {
+            "outcome": "finish",
+            "follow_ups": [{
+                "name": "use the store", "text": "Write to the store.", "needs": ["q1"],
+                "footprint": {"files": [], "area": "core"}, "required_tags": ["linux"],
+            }],
+        },
+        "questions": [{"key": "q1", "question": ASKED, "context": "Both are in use."}],
+        "brief_final": {"finished": "the rest", "done": [], "verified": [], "decisions": [],
+            "dead_ends": [], "next_step": "none"},
+    });
+    answer_run(&mut session, &mut seq, &worker, &result).await;
+    (h, session, seq)
 }
 
 /// Accepts and starts `assign`. `seq` is the next number of the session.
@@ -2771,11 +2799,11 @@ async fn decided(h: &Harness) -> Vec<String> {
     made.into_iter().map(str::to_owned).collect()
 }
 
-/// Flow 2 §4, §6 and §8: a drafter writes the entry, the user answers it through
-/// the CLI, and a worker is told of the option.
+/// Flow 2 whole: a worker asks, a drafter writes the entry, the user answers it
+/// through the CLI, and the row that waited is told of the option.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
-    let (h, mut session) = asked().await;
+    let (h, mut session, mut seq) = asked().await;
 
     let drafter = next_assign(&mut session).await;
     assert!(
@@ -2785,7 +2813,7 @@ async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
         "{}",
         drafter.rendered_prompt
     );
-    answer_run(&mut session, &mut 1, &drafter, &draft_of("fundamental")).await;
+    answer_run(&mut session, &mut seq, &drafter, &draft_of("fundamental")).await;
     wait_for_event(&h, "decision.posted").await;
 
     let line = ["decision", "answer", "D-1", "--draft", "1", "--option", "A"];
@@ -2800,7 +2828,7 @@ async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
     let worker = next_assign(&mut session).await;
     let prompt = &worker.rendered_prompt;
     assert!(
-        prompt.contains("T-1") && prompt.contains("Move it."),
+        prompt.starts_with("# T-2: use the store\n\nWrite to the store.\n"),
         "{prompt}"
     );
     let decided_by = "### D-1\n\nThe question:\n\n| which store?\n\nThe option, chosen by the \
@@ -2810,7 +2838,9 @@ async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
     assert_eq!(
         decided(&h).await,
         [
+            "task.created",
             "decision.raised",
+            "task.created",
             "decision.posted",
             "judgment.recorded",
             "decision.answered",
@@ -2826,8 +2856,7 @@ async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
 /// gives the answer that it left open (F2-J93).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_moderate_draft_is_judged_and_its_option_reaches_a_worker() {
-    let (h, mut session) = asked().await;
-    let mut seq = 1;
+    let (h, mut session, mut seq) = asked().await;
     let drafter = next_assign(&mut session).await;
     answer_run(&mut session, &mut seq, &drafter, &draft_of("moderate")).await;
 
@@ -2846,7 +2875,8 @@ async fn a_moderate_draft_is_judged_and_its_option_reaches_a_worker() {
     let (how, event) = if knobs::DEFAULTS_APPLY {
         ("applied by default", "decision.defaulted")
     } else {
-        wait_for_event(&h, "judgment.recorded").await;
+        // The first one is how the draft rates itself.
+        wait_for_events(&h, "judgment.recorded", 2).await;
         let answer = ["decision", "answer", "D-1", "--draft", "1", "--option", "A"];
         h.cli(&answer).await.unwrap();
         ("chosen by the driver", "decision.answered")
@@ -2862,7 +2892,9 @@ async fn a_moderate_draft_is_judged_and_its_option_reaches_a_worker() {
     assert_eq!(
         decided(&h).await,
         [
+            "task.created",
             "decision.raised",
+            "task.created",
             "decision.posted",
             "judgment.recorded",
             "judgment.recorded",
@@ -2878,8 +2910,7 @@ async fn a_moderate_draft_is_judged_and_its_option_reaches_a_worker() {
 /// `Kill` is sent once: its ack settles nothing, and only the end of the run does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_judge_at_work_is_killed_when_the_user_answers() {
-    let (h, mut session) = asked().await;
-    let mut seq = 1;
+    let (h, mut session, mut seq) = asked().await;
     let drafter = next_assign(&mut session).await;
     answer_run(&mut session, &mut seq, &drafter, &draft_of("moderate")).await;
     let judge = next_assign(&mut session).await;

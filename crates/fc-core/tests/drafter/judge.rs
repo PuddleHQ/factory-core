@@ -30,10 +30,40 @@ fn judged(mut core: Core) -> Core {
 
 #[test]
 fn the_prompt_of_a_judge_is_the_golden_one() {
-    let sent = judged(full()).sent_to(JUDGE);
+    let page = judged(full()).assign_with(JUDGE, false).rendered_prompt;
 
-    assert_eq!(sent.prompt, PROMPT);
-    assert!(!sent.prompt.contains("branch"));
+    assert_eq!(page, PROMPT);
+    assert!(!page.contains("branch"));
+}
+
+/// F2-J135: the page says what an "agree" leads to, whether or not the core can
+/// follow a recommendation by itself.
+#[test]
+fn a_judge_is_told_whether_the_core_can_follow_what_it_agrees_with() {
+    let core = judged(full());
+    let page = |defaults_apply| core.assign_with(JUDGE, defaults_apply).rendered_prompt;
+    let (shut, open) = (page(false), page(true));
+
+    let texts = [
+        (
+            "It says that this one takes some work to undo, and that the user does not have to \
+             decide. You are the only check on that.",
+            "It says that this one takes some work to undo, and that no person has to decide. You \
+             are the only check on that.",
+        ),
+        (
+            "\n- `agree`, with `rated` `easy` or `moderate`: the driver, who runs the factory for the \
+             user, chooses an option and reads your `reason`.\n",
+            "\n- `agree`, with `rated` `easy` or `moderate`: the factory can follow the option with \
+             nobody asked, and start work on it.\n",
+        ),
+    ];
+    let mut opened = shut.clone();
+    for (when_shut, when_open) in texts {
+        assert!(shut.contains(when_shut), "{shut}");
+        opened = opened.replace(when_shut, when_open);
+    }
+    assert_eq!(opened, open);
 }
 
 /// F2-J43, and fresh eyes: the judge knows no more of the drafter than its draft.

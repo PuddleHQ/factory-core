@@ -12,7 +12,7 @@
 
 use crate::brief::BriefFinal;
 use crate::decision::{Rating, WordList, Words};
-use crate::ids::{DecisionId, OptionId, Tags, TaskId};
+use crate::ids::{OptionId, Tags, TaskId};
 use crate::knobs::{
     DEATH_EVIDENCE_MAX, FINDINGS_MAX, MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX,
     REVIEW_TEXT_MAX, ROOT_CAUSE_MAX,
@@ -22,6 +22,7 @@ use crate::model::{
     Cause, FixerOutcome, Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome,
 };
 use crate::payload::{Agreement, Answer, Evidence, JudgmentRecorded, Repeats};
+use crate::questions::{self, Question};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,6 +51,10 @@ pub struct FollowUp {
     pub required_tags: Tags,
     #[serde(default)]
     pub deps: Vec<TaskId>,
+    /// The decisions that it waits for: each the key of a question of the same
+    /// result, or the id of a decision.
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,10 +66,16 @@ pub enum Hold {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
-    Finish { branch: Option<BranchClaim> },
+    Finish {
+        branch: Option<BranchClaim>,
+    },
     Checkpoint,
     Hold(Hold),
-    FinishNeedsDecision { decision: DecisionId },
+    /// `decision` is the key of a question of the same result, or the id of a
+    /// decision.
+    FinishNeedsDecision {
+        decision: String,
+    },
 }
 
 impl Outcome {
@@ -84,6 +95,7 @@ pub struct WorkerResult {
     pub outcome: Outcome,
     pub pr: Option<PrText>,
     pub follow_ups: Vec<FollowUp>,
+    pub questions: Vec<Question>,
     pub brief_final: BriefFinal,
 }
 
@@ -158,6 +170,7 @@ struct RawEnvelope<K, P> {
     kind: K,
     payload: P,
     brief_final: BriefFinal,
+    questions: Option<Value>,
 }
 
 /// The `kind` of a worker result. It keeps its one variant for ever: the
@@ -185,8 +198,21 @@ fn envelope_of<P: DeserializeOwned>(
     if raw.schema != schema {
         return Err(format!("schema {:?}, expected {schema:?}", raw.schema));
     }
+    let in_payload = raw.payload.get("questions").cloned();
     let payload = serde_json::from_value(raw.payload).map_err(|e| e.to_string())?;
+    if asks(raw.questions.as_ref()) || asks(in_payload.as_ref()) {
+        return Err(
+            "`questions` is given, and only a worker can ask a person: leave it out, and say in \
+             the rest of the result what is open"
+                .to_owned(),
+        );
+    }
     Ok((payload, raw.brief_final))
+}
+
+/// Whether the field holds something that would be lost if nobody read it.
+fn asks(questions: Option<&Value>) -> bool {
+    questions.is_some_and(|given| !given.is_null() && *given != Value::Array(Vec::new()))
 }
 
 #[derive(Deserialize)]
@@ -197,7 +223,8 @@ struct RawPayload {
     #[serde(default)]
     follow_ups: Vec<FollowUp>,
     hold: Option<Hold>,
-    needs_decision: Option<DecisionId>,
+    needs_decision: Option<String>,
+    questions: Option<Value>,
 }
 
 /// The core's own validation of a worker result; its verdict is authoritative
@@ -211,7 +238,8 @@ pub fn parse_worker_result(payload: &Value) -> Result<WorkerResult, String> {
     }
     let WorkerTag::Worker = raw.kind;
     check_length(&raw.payload.follow_ups)?;
-    let outcome = match raw.payload.outcome {
+    let kind = raw.payload.outcome;
+    let outcome = match kind {
         WorkerOutcome::Finish => Outcome::Finish {
             branch: raw.payload.branch,
         },
@@ -223,15 +251,71 @@ pub fn parse_worker_result(payload: &Value) -> Result<WorkerResult, String> {
             decision: raw
                 .payload
                 .needs_decision
+                .clone()
                 .ok_or("outcome finish-needs-decision requires `needs_decision`")?,
         },
     };
+    let mut faults = Vec::new();
+    if asks(raw.payload.questions.as_ref()) {
+        faults.push("`questions` is in `payload`, and its place is beside `payload`".to_owned());
+    }
+    let questions = raw.questions.as_ref().map(questions::read);
+    let questions = questions.unwrap_or(Ok(Vec::new())).unwrap_or_else(|fault| {
+        faults.push(fault);
+        Vec::new()
+    });
+    let named = raw.payload.needs_decision.unwrap_or_default();
+    if kind != WorkerOutcome::FinishNeedsDecision && named.contains(is_visible) {
+        faults.push(format!(
+            "`needs_decision` names \"{}\", and with the outcome `{}` nothing would wait for it: \
+             take the outcome `finish-needs-decision`, or name it in the `needs` of a follow-up",
+            quoted(&named),
+            crate::rules::name(kind)
+        ));
+    }
+    if !faults.is_empty() {
+        return Err(faults.join("; "));
+    }
     Ok(WorkerResult {
         outcome,
         pr: raw.payload.pr,
         follow_ups: raw.payload.follow_ups,
+        questions,
         brief_final: raw.brief_final,
     })
+}
+
+/// A result that the core took, whichever version of it did. Each field is read by
+/// itself, and only when it is used: a check that is newer than the result must not
+/// take the rest of it away (F2-J139).
+#[derive(Debug, Clone, Copy)]
+pub struct Taken<'r>(pub &'r Value);
+
+impl Taken<'_> {
+    #[must_use]
+    pub fn brief_final(self) -> Option<BriefFinal> {
+        read(self.0, "brief_final")
+    }
+
+    #[must_use]
+    pub fn branch(self) -> Option<BranchClaim> {
+        read(self.0.get("payload")?, "branch")
+    }
+
+    #[must_use]
+    pub fn pr(self) -> Option<PrText> {
+        read(self.0.get("payload")?, "pr")
+    }
+
+    /// Of a research run.
+    #[must_use]
+    pub fn findings(self) -> Option<String> {
+        read(self.0.get("payload")?, "findings")
+    }
+}
+
+fn read<T: DeserializeOwned>(json: &Value, name: &str) -> Option<T> {
+    T::deserialize(json.get(name)?).ok()
 }
 
 fn check_length(follow_ups: &[FollowUp]) -> Result<(), String> {
@@ -466,17 +550,17 @@ pub fn parse_judge_result(
     }
 }
 
-fn field_of<'j>(json: &'j Value, name: &str) -> Result<&'j Value, String> {
+pub(crate) fn field_of<'j>(json: &'j Value, name: &str) -> Result<&'j Value, String> {
     let field = json.get(name).filter(|value| !value.is_null());
     field.ok_or_else(|| format!("`{name}` is missing"))
 }
 
-fn text_of<'j>(json: &'j Value, name: &str) -> Result<&'j str, String> {
+pub(crate) fn text_of<'j>(json: &'j Value, name: &str) -> Result<&'j str, String> {
     let text = field_of(json, name)?.as_str();
     text.ok_or_else(|| format!("`{name}` is not a text"))
 }
 
-fn texts_of(json: &Value, name: &str) -> Result<Vec<String>, String> {
+pub(crate) fn texts_of(json: &Value, name: &str) -> Result<Vec<String>, String> {
     let list = field_of(json, name)?.as_array();
     let texts = list.and_then(|list| {
         let texts = list.iter().map(|text| text.as_str().map(str::to_owned));

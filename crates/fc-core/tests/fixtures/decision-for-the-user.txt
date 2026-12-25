@@ -21,7 +21,7 @@ What the run that asked says about it:
 Option A, which is recommended:
   | A plain table (CSV)
   | Every spreadsheet opens it. Colours and charts are lost.
-  It takes about 0.5 days of work.
+  It takes the factory about 12 hours.
   New tasks that it starts:
   | Write reports as a plain table
   It is hard to undo later: it sets the direction, so to undo it is to start
@@ -33,7 +33,7 @@ Option A, which is recommended:
 Option B:
   | A finished page (PDF)
   | It looks the same everywhere. Nobody can calculate with it.
-  It takes about 2 days of work.
+  It takes the factory about 2 days.
   It starts no new task.
   It is some work to undo later: it takes several changes, or work that was
   built on it has to be done again.

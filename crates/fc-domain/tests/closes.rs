@@ -405,7 +405,7 @@ fn a_row_that_another_one_finishes_asks_for_the_close_of_its_pull_request() {
     sim.input(unstick());
     let at = sim.current(1);
     sim.start(at);
-    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
 
     let decisions = sim.input(result(
         at,
@@ -481,7 +481,7 @@ fn ended_before_its_pr(outcome: &serde_json::Value) -> Sim {
 }
 
 fn undecided() -> serde_json::Value {
-    json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"})
+    json!({"outcome": "finish-needs-decision", "needs_decision": "q1"})
 }
 
 fn opens_owed(sim: &Sim) -> usize {
@@ -503,7 +503,13 @@ fn a_row_that_ended_before_its_pull_request_opened_is_owed_none() {
         reason: "the login may write now".into(),
     }));
 
-    assert_eq!(on_the_end, (0, vec![]));
+    // The config has no runtime for the drafter of the question.
+    let no_drafter = Alert {
+        kind: AlertKind::Unfittable,
+        subject: Subject::Job { job_id: JobId(66) },
+        detail: "`tiers.complex` names no runtime".into(),
+    };
+    assert_eq!(on_the_end, (0, vec![no_drafter]));
     assert_eq!(opens_owed(&sim), 0);
     sim.assert_replays();
 }

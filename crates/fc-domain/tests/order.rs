@@ -8,6 +8,8 @@
 )]
 
 mod common;
+use common::decisions::{entry_of, full_option};
+use common::drafts::draft;
 use common::*;
 use fc_domain::binding::*;
 use fc_domain::model::*;
@@ -291,13 +293,24 @@ fn a_result_that_ends_a_row_without_a_change_counts_as_a_run_and_a_review_does_n
         "outcome": "hold",
         "hold": {"reason": "not-reproducible", "check": {"kind": "ci_job", "name": "ci"}}
     });
-    let decision = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    let decision = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
     for (time, outcome) in [(3, hold), (4, decision)] {
         let n = add(&mut sim, "ui", Priority::P2);
         let at = sim.current(n);
         work(&mut sim, at, Span::mins(time));
         end(&mut sim, at, &outcome);
     }
+    // The drafter of the question has the slot, and nobody but the user answers.
+    let of_the_user = [
+        full_option("A", "fundamental", &[]),
+        full_option("B", "easy", &[]),
+    ];
+    draft(
+        &mut sim,
+        "D-1",
+        1,
+        &json!({"entry": entry_of(&of_the_user)}),
+    );
     let (job, _) = place_review(&mut sim, head(7, HEAD));
     work(&mut sim, at(job, 1), Span::mins(5));
     sim.input(verdict_of(at(job, 1), "pass", &[]));

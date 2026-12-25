@@ -1,6 +1,6 @@
 # Judge draft 1 of decision D-1
 
-A run of the factory met a question that it could not settle by itself. Another run wrote draft 1 of D-1 for it: two or more options, and the one that it recommends. It says that this one takes some work to undo, and that no person has to decide. You are the only check on that. Judge the recommendation. That is the whole job. You write no options of your own, and you change nothing.
+A run of the factory met a question that it could not settle by itself. Another run wrote draft 1 of D-1 for it: two or more options, and the one that it recommends. It says that this one takes some work to undo, and that the user does not have to decide. You are the only check on that. Judge the recommendation. That is the whole job. You write no options of your own, and you change nothing.
 
 ## What you read
 
@@ -27,7 +27,7 @@ Look in the code for what the draft rests on, before you believe it. Then answer
 
 ## What happens with your answer
 
-- `agree`, with `rated` `easy` or `moderate`: the factory can follow the option with nobody asked, and start work on it.
+- `agree`, with `rated` `easy` or `moderate`: the driver, who runs the factory for the user, chooses an option and reads your `reason`.
 - `disagree` or `unsure`: D-1 waits until a person decides, who reads your `reason`.
 - `rated` `fundamental` or `irreversible`, or any `id` in `irreversible_options`: only the user decides, whatever your `verdict` is. No later draft takes that back.
 

@@ -20,7 +20,7 @@ The run that asked put the question so:
 Option A, which is recommended and was applied before:
   | Only the owners
   | Each owner gets one mail a month.
-  It takes about 0.5 days of work.
+  It takes the factory about 12 hours.
   New tasks that it starts:
   | Send each owner one mail a month
   It is easy to undo later: one small change takes it back.
@@ -30,7 +30,7 @@ Option A, which is recommended and was applied before:
 Option B:
   | Everybody
   | Every member gets one mail a month.
-  It takes about 0.5 days of work.
+  It takes the factory about 12 hours.
   It starts no new task.
   It is easy to undo later: one small change takes it back.
   The reason:

@@ -2312,6 +2312,7 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
             jobs: vec![unplaced],
             failed_jobs: Vec::new(),
             stops: Vec::new(),
+            questions: 0,
         }
     );
 }

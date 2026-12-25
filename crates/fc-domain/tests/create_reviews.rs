@@ -1477,6 +1477,8 @@ fn a_repo_whose_reviews_no_runtime_can_give_raises_an_alert_and_the_others_land(
     assert_eq!(sim.state.attempt(at(job, 1)), None);
     assert_eq!(sim.state.landings[0].state, LandingState::Open);
     assert_eq!(sim.wait(Span::mins(30)), vec![]);
+    // The alert of the repo says it, and none of its reviews says it again.
+    assert_eq!(sim.state.alerts, [no_reviewer()]);
 
     open_pr_in(&mut sim, &gadgets, 2, HEAD2);
     let mut seen = observation(HEAD2, Some(Conclusion::Success));

@@ -1,5 +1,7 @@
 //! The prompt of a worker, and what the prompts and files of every kind share.
 
+use super::questions::questions;
+use super::task::left_to_others;
 use fc_domain::brief::{Brief, LastFailure};
 use fc_domain::decision::{Decision, Person, Ruling, RulingSource};
 use fc_domain::state::{State, Task};
@@ -14,14 +16,21 @@ const BRIEF_SHOWN_MAX: usize = link::DAEMON_MSG_MAX;
 /// always fits: its draft has at most `DECISION_ENTRY_MAX` bytes as JSON, and the
 /// marks of its lines add at most half of that. So do the findings of three rows,
 /// each with at most `FINDINGS_MAX` characters.
-const SHOWN_MAX: usize = 256 * 1024;
+pub(super) const SHOWN_MAX: usize = 256 * 1024;
+/// The least bytes that a decision gets when there are too many bytes of them. It has
+/// room for the words of the core and a note of each cut.
+const OPTION_SHOWN_MIN: usize = 1_024;
 
 /// The prompt of a worker attempt: the task, the options that it follows, what was
-/// found out for it, its brief so far and, for an unstick, the driver's reason.
+/// found out for it, what is left to others, what it can ask, its brief so far and,
+/// for an unstick, the driver's reason.
 #[must_use]
 pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
     let decisions = decisions(state, task);
     let findings = findings(state, task);
+    let left = left_to_others(state, task)
+        .map_or_else(String::new, |texts| format!("{}\n", texts.trim_start()));
+    let questions = questions(state, task);
     let brief = brief_json(brief, BRIEF_SHOWN_MAX);
     let branch = task.branch();
     let merged = merged_elsewhere(state, task);
@@ -34,7 +43,7 @@ pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
          after each verified step with `git push`. Do not open a pull request: the factory opens \
          it from the pushed branch.\n\nWhen the work is pushed, return the structured result: \
          `outcome` is `finish`, `branch.name` is {branch} and `branch.head_sha` is what \
-         `git rev-parse HEAD` prints.\n\n{decisions}{findings}{merged}## Brief\n\n{brief}\n{unstick}",
+         `git rev-parse HEAD` prints.\n\n{decisions}{findings}{merged}{left}{questions}## Brief\n\n{brief}\n{unstick}",
         task.task_id, task.title, task.text,
     )
 }
@@ -66,7 +75,7 @@ fn merged_elsewhere(state: &State, task: &Task) -> String {
 /// What was decided on the questions that the row waited for, or nothing when it
 /// waited for none.
 fn decisions(state: &State, task: &Task) -> String {
-    followed(state, task).map_or_else(String::new, |(ids, texts)| {
+    followed(state, task, SHOWN_MAX).map_or_else(String::new, |(ids, texts)| {
         format!(
             "## Decisions\n\nThis task depends on {ids}. Do what the task above asks, and build \
              on the option that is given here and on no other one. {texts}\n"
@@ -116,13 +125,32 @@ pub(super) fn found(state: &State, task: &Task) -> Option<(String, String)> {
 /// The ids of the decisions that a launch of the row followed (F2-J17), and the
 /// ruling of each. A mark can suspend one after that, and an `unstick` still
 /// launches the row.
-///
-/// A run wrote the option and a person the note, so both are quoted (F2-J62).
-pub(super) fn followed(state: &State, task: &Task) -> Option<(String, String)> {
-    let followed = task.ran_with.iter().filter_map(|named| state.ruling(named));
-    let shown: Vec<Shown<'_>> = followed.filter_map(shown).collect();
+pub(super) fn followed(state: &State, task: &Task, max: usize) -> Option<(String, String)> {
+    options(
+        task.ran_with.iter().filter_map(|named| state.ruling(named)),
+        max,
+    )
+}
+
+/// The ids of the decisions, and the option of each. A run wrote the option and a
+/// person the note, so both are quoted (F2-J62). The options have at most `max`
+/// bytes. When they have more, each gets an equal share, so that a long one takes no
+/// other one out.
+pub(super) fn options<'a>(
+    chosen: impl IntoIterator<Item = (&'a Decision, &'a Ruling)>,
+    max: usize,
+) -> Option<(String, String)> {
+    let chosen: Vec<_> = chosen.into_iter().collect();
+    let within = |share| chosen.iter().filter_map(move |it| shown(*it, share));
+    let mut shown: Vec<Shown<'_>> = within(usize::MAX).collect();
     if shown.is_empty() {
         return None;
+    }
+    let bytes: usize = shown.iter().map(|shown| shown.text.len() + 1).sum();
+    if bytes > max {
+        // One byte of each share is the line between two options.
+        let share = (max / shown.len()).saturating_sub(1);
+        shown = within(share.max(OPTION_SHOWN_MIN)).collect();
     }
     let ids: Vec<&str> = shown.iter().map(|shown| shown.id).collect();
     let ids = ids.join(", ");
@@ -133,7 +161,7 @@ pub(super) fn followed(state: &State, task: &Task) -> Option<(String, String)> {
     };
     let texts: Vec<String> = shown.into_iter().map(|shown| shown.text).collect();
     let mut texts = texts.join("\n");
-    link::cut(&mut texts, SHOWN_MAX);
+    link::cut(&mut texts, max);
     let texts = format!(
         "The lines that start with `{QUOTE}` quote the run that wrote the option{person}.\n\n\
          {texts}"
@@ -148,7 +176,9 @@ struct Shown<'a> {
     has_note: bool,
 }
 
-fn shown<'a>((decision, ruling): (&'a Decision, &Ruling)) -> Option<Shown<'a>> {
+/// `max` is not below [`OPTION_SHOWN_MIN`]. The option gives way to its question and
+/// the note, which are short.
+fn shown<'a>((decision, ruling): (&'a Decision, &Ruling), max: usize) -> Option<Shown<'a>> {
     let entry = &decision.drafts.get(&ruling.draft_no)?.entry;
     let option = entry.option(&ruling.option_id)?;
     let (how, note) = match &ruling.source {
@@ -164,21 +194,33 @@ fn shown<'a>((decision, ruling): (&'a Decision, &Ruling)) -> Option<Shown<'a>> {
     } else {
         ""
     };
-    let mut text = format!(
-        "### {}\n\n{again}The question:\n\n{}\nThe option, {how}:\n\n{}",
+    let head = format!(
+        "### {}\n\n{again}The question:\n\n{}\nThe option, {how}:\n\n",
         decision.asked.decision_id,
-        quote(&entry.question),
-        quote(&format!("{id}: {title}\n\n{}", option.summary)),
+        quoted_in(&entry.question, max / 4),
     );
-    if let Some(note) = note {
-        text.push_str("\nThe note of the person who chose it:\n\n");
-        text.push_str(&quote(note));
-    }
+    let has_note = note.is_some();
+    let note = note.map_or_else(String::new, |note| {
+        let note = quoted_in(note, max / 4);
+        format!("\nThe note of the person who chose it:\n\n{note}")
+    });
+    let left = max.saturating_sub(head.len() + note.len());
+    let option = quoted_in(&format!("{id}: {title}\n\n{}", option.summary), left);
     Some(Shown {
         id: &decision.asked.decision_id.0,
-        text,
-        has_note: note.is_some(),
+        text: format!("{head}{option}{note}"),
+        has_note,
     })
+}
+
+/// The quoted text in at most `max` bytes, with a line end after a cut.
+fn quoted_in(text: &str, max: usize) -> String {
+    let mut quoted = quote(text);
+    if quoted.len() > max {
+        link::cut(&mut quoted, max - 1);
+        quoted.push('\n');
+    }
+    quoted
 }
 
 /// The brief as a run reads it, in at most about `max` bytes.

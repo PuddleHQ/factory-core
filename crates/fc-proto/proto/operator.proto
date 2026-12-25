@@ -231,6 +231,7 @@ message StatusReply {
   // their own because a CLI from before it prints each of `jobs` as active.
   repeated JobStatus failed_jobs = 7;
   repeated StopStatus stops = 8;       // those that are on
+  uint32 questions = 9;                // the decisions that a person can answer now
 }
 message StopStatus {
   string scope = 1; string until = 2; string reason = 3;

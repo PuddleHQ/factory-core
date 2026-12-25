@@ -18,7 +18,7 @@ use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, DeathsExcused,
     EffectFailed, JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
 };
-use crate::result::{Outcome, parse_fixer_result, parse_research_result, parse_worker_result};
+use crate::result::Taken;
 use crate::rules::{BRIEF_MAX_BYTES_SINCE, ahead};
 use crate::state::{
     ApiErrors, Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats,
@@ -1530,40 +1530,26 @@ impl State {
             .attestation
             .as_ref()
             .map(|a| a.remote_head_sha.clone());
-        let payload = &received.payload;
-        let mut findings = None;
-        let parsed = match e.outcome {
-            Applied::Fixer { .. } => {
-                // One that finishes always names its branch.
-                let result = parse_fixer_result(payload).ok();
-                result.map(|result| (true, result.brief_final))
-            }
-            Applied::Research => parse_research_result(payload).ok().map(|result| {
-                findings = Some(result.findings);
-                (false, result.brief_final)
-            }),
+        let taken = Taken(&received.payload);
+        let last = taken.brief_final();
+        let named = taken.branch().is_some();
+        let findings = match e.outcome {
+            Applied::Research => taken.findings(),
             Applied::Worker { .. }
+            | Applied::Fixer { .. }
             | Applied::Review { .. }
             | Applied::DecisionDrafter
             | Applied::Judge { .. }
-            | Applied::Investigator => {
-                let result = parse_worker_result(payload).ok();
-                result.map(|result| {
-                    let named = matches!(result.outcome, Outcome::Finish { branch: Some(_) });
-                    (named, result.brief_final)
-                })
-            }
+            | Applied::Investigator => None,
         };
         // The fence of §3.7 lands the head that the attempt speaks for: the
         // one it named, or the one it started from and left in place. Any
         // other head on the branch is somebody else's push (F5-J60).
-        let named = parsed.as_ref().is_some_and(|(named, _)| *named);
         let speaks =
             outcome == WorkerOutcome::Finish && (named || attempt.unmoved_head().is_some());
         if speaks {
             attempt.reported_head_sha.clone_from(&head);
         }
-        let last = parsed.map(|(_, last)| last);
         let max = self.brief_max();
         if let Some(task) = self.task_of_mut(e.at.job_id) {
             if let Some(last) = last {

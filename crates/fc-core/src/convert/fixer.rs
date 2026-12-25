@@ -2,8 +2,9 @@
 
 use super::files::{Files, brief_file, whose};
 use super::prompt::{QUOTE, quote};
-use super::review::{judgment_file, task_file};
+use super::review::judgment_file;
 use super::schema::{follow_ups_schema, object, pushed_branch_schema};
+use super::task::{beyond_its_text, task_file};
 use fc_domain::brief::Brief;
 use fc_domain::model::{FailedCheck, FixOf, FixReason};
 use fc_domain::payload::JudgmentRecorded;
@@ -32,7 +33,7 @@ pub(super) fn fixer_payload_schema() -> Value {
                 "description": "finish: what you could repair is committed and pushed. \
                     checkpoint: you stop half-way, and the brief says where the work stands."},
             "branch": pushed_branch_schema("The branch of the pull request, which you pushed to."),
-            "follow_ups": follow_ups_schema(),
+            "follow_ups": follow_ups_schema(false),
         }),
     )
 }
@@ -49,6 +50,39 @@ pub struct Round<'a> {
     pub owner: Option<&'a Task>,
     /// The review that blocks the head, when that is the reason.
     pub judgment: Option<&'a JudgmentRecorded>,
+}
+
+/// What the run does with the parts of `task.txt` below the text of the task. The page
+/// names a finding or a check only to a run that has one.
+fn beyond_the_task(round: Round<'_>, dir: &str, has_checks: bool) -> String {
+    let beyond = round.owner.and_then(|it| beyond_its_text(round.state, it));
+    if beyond.is_none() {
+        return String::new();
+    }
+    let mut page = format!(
+        "- Below the text of the task, `{dir}/{TASK}` says which options were chosen for it and for \
+         other tasks, which questions have no answer, and what is left to other tasks. Follow an \
+         option that was chosen for it, also where the text of the task says something else. What the \
+         head does has to be right by itself: when this page names a fault in it, or a test that it \
+         lacks, repair that here, also when the file leaves it to another task. Build no other part \
+         that another task has, or that a question without an answer is about."
+    );
+    if matches!(round.fix.reason, FixReason::Block { .. }) {
+        page.push_str(
+            " When a finding asks only for such a part, or for what an option rules out, the finding \
+             is wrong: write in a comment, at the place that it names, what the code does not do, \
+             and push that.",
+        );
+    }
+    if has_checks {
+        page.push_str(
+            " When only such a part can turn a failing check green, leave the check red, name both \
+             in the brief with the tool `brief_update`, and finish: no run can repair that, and a \
+             person gets it in the end.",
+        );
+    }
+    page.push('\n');
+    page
 }
 
 /// The prompt of a fixer and its files. The prompt's words are the core's own,
@@ -70,14 +104,17 @@ pub(super) fn run(
 
     let mut wrong = what_is_wrong(round, base_branch, &dir, &mut files);
     let checks = round.state.checks_to_fix(fix);
-    if matches!(fix.reason, FixReason::Checks) || !checks.is_empty() {
+    let of_the_head = matches!(fix.reason, FixReason::Checks) || !checks.is_empty();
+    let of_the_queue =
+        matches!(&fix.reason, FixReason::QueueRemoval { checks, .. } if !checks.is_empty());
+    if of_the_head {
         wrong.push(failed_checks(head, &checks, &dir, &mut files));
     }
     if let Some(owner) = round.owner {
         files.add(
             TASK,
             "the task that the pull request is for",
-            task_file(owner),
+            task_file(round.state, owner, "the task of this pull request"),
         );
         files.add(
             TASK_BRIEF,
@@ -85,6 +122,7 @@ pub(super) fn run(
             brief_file(&format!("The brief of {}", owner.task_id), &owner.brief),
         );
     }
+    let beyond = beyond_the_task(round, &dir, of_the_head || of_the_queue);
     let relaunch = if row.brief == Brief::default() {
         String::new()
     } else {
@@ -126,6 +164,7 @@ pub(super) fn run(
          first at what they already repair.\n\
          - Change only what the repair needs, and keep what the task asks for. A fault that you \
          see beside it goes into `follow_ups` of the result.\n\
+         {beyond}\
          - Do not weaken what judges the code. Delete or skip no test, loosen no limit and \
          switch off no check to get a green one. When a test itself is wrong, correct it, and \
          give the reason in a comment at the test. The next review sees the changed test and not \

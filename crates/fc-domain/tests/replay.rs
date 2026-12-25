@@ -10,9 +10,10 @@
 mod common;
 use common::deaths::*;
 use common::decisions::*;
+use common::drafts::{draft, judge_draft};
 use common::*;
 use fc_domain::binding::{Binding, BindingKind, Waiter};
-use fc_domain::decision::{CarriedBy, Person};
+use fc_domain::decision::Person;
 use fc_domain::model::*;
 use fc_domain::pace::{PaceMode, PaceWindow};
 use fc_domain::payload::*;
@@ -1244,7 +1245,7 @@ fn scoped_stops() -> Sim {
 /// Edges that move to a follow-up and to the original of a duplicate, one that
 /// is removed, and a duplicate that is refused because it leads back.
 fn edges() -> Sim {
-    let mut sim = Sim::ready();
+    let mut sim = Sim::ready_with(config_with_complex(None));
     for n in 1..=4 {
         sim.start_row(without_area(n));
     }
@@ -1255,7 +1256,7 @@ fn edges() -> Sim {
     }
     let duplicate =
         |of: &str| json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": of}});
-    let decision = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    let decision = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
     for (n, payload) in [
         (1, decision),
         (2, duplicate("T-4")),
@@ -2455,7 +2456,7 @@ fn merged_before_its_close() -> Sim {
 fn opened_after_its_row(made: bool) -> Sim {
     let (mut sim, first) = Sim::running();
     sim.input(finish_with_branch(first, HEAD));
-    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
     sim.input(EventBody::EffectFailed(EffectFailed {
         effect: Effect::OpenPr {
             task_id: TaskId(1),
@@ -2565,9 +2566,8 @@ fn handed_over() -> Sim {
     sim
 }
 
-/// The commands on a decision and on a judgment as a person gives them. Nothing
-/// raises a decision yet, and there is no judgment, so they change nothing, and
-/// `State::admit` refuses them.
+/// The commands on a decision and on a judgment that the core does not have. They
+/// change nothing, and `State::admit` refuses them.
 fn commands_on_no_decision() -> Sim {
     let mut sim = Sim::ready();
     for command in [
@@ -2581,6 +2581,87 @@ fn commands_on_no_decision() -> Sim {
         assert!(sim.state.admit(&command).is_err());
         assert_eq!(sim.input(command), []);
     }
+    sim
+}
+
+/// A core with a tier for drafters and judges, as `DEFAULTS_APPLY` has it, whose
+/// T-1 asked `q1` and left T-2, which waits for the answer.
+fn asked_by_a_worker() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    sim.defaults_apply = knobs::DEFAULTS_APPLY;
+    let at = sim.start_row(without_area(1));
+    let rest = json!({
+        "name": "the rest", "text": "Do the rest.", "needs": ["q1"],
+        "footprint": {"files": [], "area": ""}, "required_tags": [],
+    });
+    let payload = json!({"outcome": "finish", "follow_ups": [rest]});
+    sim.input(result(at, asking(&payload, &[asked("q1")]), None));
+    sim
+}
+
+/// An entry that recommends A, which has a row.
+fn entry_with_a_row(grade: &str) -> Value {
+    json!({"entry": entry_of(&[
+        full_option("A", grade, &[row_of("r1", &[])]),
+        full_option("B", "easy", &[]),
+    ])})
+}
+
+/// A question of a worker, its draft, the word of a judge on a `moderate` one, and
+/// the option that applies by itself or is answered. T-2 runs with it and hands on.
+fn asked_and_decided(grade: &str) -> Sim {
+    let mut sim = asked_by_a_worker();
+    draft(&mut sim, "D-1", 1, &entry_with_a_row(grade));
+    if grade == "moderate" {
+        judge_draft(&mut sim, "D-1", 1, &verdict("agree", "moderate"));
+    }
+    let ruled = |sim: &Sim| sim.state.decisions[&"D-1".into()].ruling.is_some();
+    assert_eq!(ruled(&sim), knobs::DEFAULTS_APPLY);
+    if !ruled(&sim) {
+        sim.input(answered("D-1", 1, "A", Person::Driver));
+    }
+    let at = sim.current(2);
+    sim.start(at);
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
+    sim.input(result(at, worker_payload(&undecided), None));
+    let handed_on = &sim.state.tasks[&TaskId(4)];
+    assert_eq!(handed_on.needs, ["D-1".into(), "D-2".into()]);
+    assert_eq!(handed_on.rulings.len(), 1);
+    sim
+}
+
+/// Two tasks ask the same. The drafter of the second question finds that out.
+fn asked_twice() -> Sim {
+    let mut sim = asked_by_a_worker();
+    let at = sim.start_row(without_area(3));
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
+    sim.input(result(at, worker_payload(&undecided), None));
+    draft(&mut sim, "D-2", 1, &json!({"duplicate_of": "D-1"}));
+    assert_eq!(sim.state.tasks[&TaskId(4)].needs, ["D-1".into()]);
+    sim
+}
+
+/// A result with a name that stands for nothing, and one with too many questions.
+fn asked_in_vain() -> Sim {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    let mut at = sim.start_row(without_area(1));
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-9"});
+    sim.input(result(at, worker_payload(&undecided), None));
+    let questions = ["a", "b", "c", "d", "e"].map(asked);
+    for outcome in ["checkpoint", "checkpoint", "finish"] {
+        at = sim.current(1);
+        sim.start(at);
+        sim.input(result(
+            at,
+            asking(&json!({"outcome": outcome}), &questions),
+            None,
+        ));
+    }
+    assert_eq!(sim.state.decisions.len(), 10);
+    assert_eq!(sim.state.questions_left(&sim.state.tasks[&TaskId(1)]), 0);
+    let alerts = sim.state.alerts.iter();
+    let caps = alerts.filter(|alert| alert.kind == AlertKind::QuestionCap);
+    assert_eq!(caps.count(), 1);
     sim
 }
 
@@ -2639,6 +2720,9 @@ fn every_run() -> Vec<Sim> {
     runs.extend(scopes.iter().map(repairs_that_a_stop_holds));
     runs.push(fix_round());
     runs.push(commands_on_no_decision());
+    runs.extend(["easy", "moderate"].map(asked_and_decided));
+    runs.push(asked_twice());
+    runs.push(asked_in_vain());
     runs.push(three_rounds());
     runs.push(dropped_round());
     runs.push(looked_into());
@@ -2804,14 +2888,9 @@ fn a_gap_in_the_sequence_fails_the_replay() {
 /// One event of each type that no rule and no command records yet. The change
 /// that brings the first one adds a run with it, and takes it out here.
 fn not_recorded_yet() -> Vec<EventBody> {
-    let options = [option("A", "moderate"), option("B", "easy")];
-    vec![
-        raised("D-1"),
-        drafted("D-1", 1, &options),
-        defaulted("D-1", 1, "A"),
-        carried("D-1", 1, "A", CarriedBy::WorkOnly),
-        superseded("D-1", "D-2"),
-    ]
+    let default = defaulted("D-1", 1, "A");
+    let is_shut = !knobs::DEFAULTS_APPLY;
+    is_shut.then_some(default).into_iter().collect()
 }
 
 #[test]

@@ -1,0 +1,316 @@
+{
+  "properties": {
+    "brief_final": {
+      "properties": {
+        "assumed": {
+          "items": {
+            "properties": {
+              "claim": {
+                "type": "string"
+              },
+              "command": {
+                "description": "The command you ran that shows the claim.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "claim",
+              "command"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "dead_ends": {
+          "items": {
+            "properties": {
+              "evidence": {
+                "type": "string"
+              },
+              "tried": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tried",
+              "evidence"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "decisions": {
+          "items": {
+            "properties": {
+              "chose": {
+                "type": "string"
+              },
+              "rejected": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "chose",
+              "rejected",
+              "why"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "done": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "finished": {
+          "description": "What is finished, in one or two sentences.",
+          "maxLength": 400,
+          "type": "string"
+        },
+        "next_step": {
+          "description": "What a successor would do next; `none` when the task is finished.",
+          "type": "string"
+        },
+        "open_questions": {
+          "description": "Notes for a run that comes after this one. No person answers them: a question to a person is an entry of `questions`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "verified": {
+          "items": {
+            "properties": {
+              "claim": {
+                "type": "string"
+              },
+              "command": {
+                "description": "The command you ran that shows the claim.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "claim",
+              "command"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "finished",
+        "done",
+        "verified",
+        "decisions",
+        "dead_ends",
+        "next_step"
+      ],
+      "type": "object"
+    },
+    "kind": {
+      "enum": [
+        "worker"
+      ]
+    },
+    "payload": {
+      "properties": {
+        "branch": {
+          "description": "The branch that holds the work, also when an earlier attempt pushed it and you made no commit. Leave it out only when the task needs no change.",
+          "properties": {
+            "head_sha": {
+              "description": "The full sha `git rev-parse HEAD` prints once the work is pushed.",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "head_sha"
+          ],
+          "type": "object"
+        },
+        "follow_ups": {
+          "description": "Work this task leaves for a new task. A result with more entries is refused.",
+          "items": {
+            "properties": {
+              "deps": {
+                "items": {
+                  "description": "A task id, T-<n>.",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "footprint": {
+                "properties": {
+                  "area": {
+                    "type": "string"
+                  },
+                  "files": {
+                    "items": {
+                      "description": "paths from the root of the repo, as git writes them",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "files",
+                  "area"
+                ],
+                "type": "object"
+              },
+              "name": {
+                "type": "string"
+              },
+              "needs": {
+                "items": {
+                  "description": "The `key` of an entry of `questions`, or the id of a decision, D-<n>. The new task waits for its answer.",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "required_tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "text",
+              "footprint",
+              "required_tags"
+            ],
+            "type": "object"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "hold": {
+          "properties": {
+            "check": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "ci_job",
+                    "test"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            },
+            "of_task": {
+              "description": "duplicate: the task id, T-<n>.",
+              "type": "string"
+            },
+            "reason": {
+              "enum": [
+                "not-reproducible",
+                "duplicate"
+              ]
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        "needs_decision": {
+          "description": "finish-needs-decision: the `key` of an entry of `questions`, or the id of a decision, D-<n>.",
+          "type": "string"
+        },
+        "outcome": {
+          "description": "finish: the work is committed and pushed, or the task needed no change. checkpoint: you stop before the work is finished and the brief says where it stands. hold: the task cannot be done as written; fill `hold`. finish-needs-decision: nothing of it is of use without the answer that `needs_decision` names.",
+          "enum": [
+            "finish",
+            "checkpoint",
+            "hold",
+            "finish-needs-decision"
+          ]
+        },
+        "pr": {
+          "description": "The text of the pull request the factory opens from the branch.",
+          "properties": {
+            "body_md": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "questions": {
+      "description": "Questions that only a person can settle. Most results have none. The task says when to ask one.",
+      "items": {
+        "properties": {
+          "context": {
+            "description": "What you found out, what depends on the answer, and why you cannot settle it. At most 8000 bytes as JSON. A result with more is refused.",
+            "type": "string"
+          },
+          "key": {
+            "description": "A name for it in this result: one word, such as q1.",
+            "maxLength": 40,
+            "type": "string"
+          },
+          "options_seen": {
+            "description": "The answers that you see, one text for each. At most 8000 bytes as JSON. A result with more is refused.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "question": {
+            "description": "One question, in plain words, for a person who knows the product and not the code. At most 8000 bytes as JSON. A result with more is refused.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "question",
+          "context"
+        ],
+        "type": "object"
+      },
+      "maxItems": 5,
+      "type": "array"
+    },
+    "schema": {
+      "enum": [
+        "worker/1"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "kind",
+    "payload",
+    "brief_final"
+  ],
+  "type": "object"
+}

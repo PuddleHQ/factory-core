@@ -2,7 +2,7 @@
 //! read or a worktree (flow 5 §3.10). The daemon holds the files to
 //! [`check_files`] before it writes them, and refuses the `Assign` of others.
 //! The core does not check them: it keeps each text small enough. The largest
-//! set today, that of a fixer, has 4,059,450 of the 4,194,304 bytes
+//! set today, that of a fixer, has 4,182,620 of the 4,194,304 bytes
 //! ([`FILES_BYTES_MAX`]). So a kind of job that gets one more text, such as the
 //! log of a check, has to cut its files in the core.
 #![warn(clippy::pedantic)]

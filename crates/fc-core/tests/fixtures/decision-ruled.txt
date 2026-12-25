@@ -20,7 +20,7 @@ The run that asked put the question so:
 Option B, which is recommended:
   | Everybody
   | Every member gets one mail a month.
-  It takes about 0.5 days of work.
+  It takes the factory about 12 hours.
   It starts no new task.
   It is easy to undo later: one small change takes it back.
   The reason:
@@ -29,7 +29,7 @@ Option B, which is recommended:
 Option A, which was applied before:
   | Only the owners
   | Each owner gets one mail a month.
-  It takes about 0.5 days of work.
+  It takes the factory about 12 hours.
   Tasks that it started already:
   T-7 (queued):
   | Send each owner one mail a month
@@ -71,7 +71,7 @@ Draft 1. Draft 2 replaced it.
 Option A, which is recommended and was applied before:
   | Only the owners
   | Each owner gets one mail a month.
-  It takes about 0.5 days of work.
+  It takes the factory about 12 hours.
   Tasks that it started already:
   T-7 (queued):
   | Send each owner one mail a month
@@ -82,7 +82,7 @@ Option A, which is recommended and was applied before:
 Option B:
   | Everybody
   | Every member gets one mail a month.
-  It takes about 0.5 days of work.
+  It takes the factory about 12 hours.
   It starts no new task.
   It is easy to undo later: one small change takes it back.
   The reason:

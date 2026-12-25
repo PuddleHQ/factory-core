@@ -1094,9 +1094,13 @@ async fn attest_result(
         }),
     )
     .await;
+    let questions = outcome["needs_decision"].as_str().map(|key| {
+        [serde_json::json!({"key": key, "question": "which store?", "context": "both are in use"})]
+    });
     let payload = serde_json::json!({
         "schema": "worker/1",
         "kind": "worker",
+        "questions": questions,
         "payload": outcome,
         "brief_final": {
             "finished": "the endpoint serves",
@@ -5810,8 +5814,7 @@ async fn a_pr_that_a_person_opens_from_the_branch_of_an_ended_row_is_left_alone(
         job_id: job.job_id,
         attempt: attempt.no,
     };
-    let undecided =
-        serde_json::json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    let undecided = serde_json::json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
     let verified = serde_json::json!([]);
     attest_result(&writer, second, 1, TASK_HEAD, undecided, verified).await;
     assert!(writer.state().tasks[&TaskId(1)].state.is_terminal());

@@ -227,9 +227,10 @@ pub const JUDGE_SCHEMA: &str = "judge/1";
 
 /// Whether the core follows a recommendation that no person chose (flow 2 §5).
 /// With `false` every decision waits for an answer, and drafters and judges go on
-/// as before. Every pass and every page of a decision follows it (F2-J93). A change
-/// of it is a change of the rules, so it needs another `RULES_VERSION`.
-pub const DEFAULTS_APPLY: bool = true;
+/// as before. Every pass and every page follows it (F2-J93). It stays `false` until
+/// the user says that the core may act before a ruling can be replaced (F2-J135).
+/// To change it, raise `RULES_VERSION` and record the log of the rules again.
+pub const DEFAULTS_APPLY: bool = false;
 pub const INVESTIGATOR_SCHEMA: &str = "investigator/1";
 
 /// `INVESTIGATORS_MAX`: how many investigators one job of a task gets, one each
@@ -298,3 +299,10 @@ pub const READ_PERMISSION: &str = "contents:read";
 /// an undo plan of a draft. Each entry becomes a task row in the same pass, so
 /// the list is bounded where it is parsed (J123, F2-J72).
 pub const MAX_FOLLOW_UPS: usize = 20;
+
+/// The most `questions` of one result (flow 2 §3).
+pub const MAX_QUESTIONS: usize = 5;
+/// The most questions that the runs of one task ask, together with the runs of all
+/// that came from it (F2-J132). Each costs a person's attention, and nothing else
+/// ends a chain of tasks that ask and ask again.
+pub const QUESTIONS_OF_WORK_MAX: usize = 10;
