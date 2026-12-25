@@ -48,6 +48,7 @@ A unit is done when its pull requests have merged. What is left of an issue is n
 | 20 `directives` | a worker at its budget (75 turns or 250,000 context tokens) is told once to hand over, instead of dying at its ceiling. The resume-readiness check is not built, because it needs `mechanical` jobs | #134 |
 | 21 `landing-gaps` | the core knows whether auto-merge is on | #39 |
 | 22 `run-end` | a run ends when its runtime exits | #28, #65 |
+| 23 `gate-leftovers` | a gate that ignores SIGTERM ends with its run, the mutants gate copies the tree to a disk, a slow reader fails no run, and the CI check refuses tabs | closes issue 33 |
 | 24 `kill-deadline` | a kill that an online host never answers ends at a deadline, with an alert | #78 |
 
 Outside the units, the live trial and the reviews led to fixes in landing (#90, #91, #93, #94, #102,
@@ -206,7 +207,6 @@ To run one: `tools/dev-live.sh` starts a local instance. Give each its own workt
 | 13 | on a repo that does not require `review`, a pushed head whose checks pass before the next poll can merge unattested |
 | 27 | a `done` edge into a milestone that has not started holds the active milestone, and nothing refuses it. Settle it before the milestone filter of unit 12 |
 | 32 | two waits hold a milestone and are not in flow 11's list. For units 12 and 15 |
-| 33 | small leftovers of the gate scripts. Unit 23 |
 | 40 | when something outside keeps turning auto-merge on, the core turns it off at every poll and raises no alert |
 | 41 | a task that every host rejects is placed again every 15 s, with no cap and no alert |
 | 42 | keep the `gh` login and the credential helper out of a worker's easy reach |
@@ -363,9 +363,8 @@ needs have merged. The units that are done are in the table [above](#done).
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
-| 23 | `gate-leftovers` | issue 33 | 1 |
 
-Units 16, 18, 19 and 23 need nothing that is still open, so they can fill a free slot. The first work after the MWE is a
+Units 16, 18 and 19 need nothing that is still open, so they can fill a free slot. The first work after the MWE is a
 separate OS user for the workers (the user's answer to question 1 of
 [flow 6](docs/flows/flow-06-landing.md#open-questions)).
 

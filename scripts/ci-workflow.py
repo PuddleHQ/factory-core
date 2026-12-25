@@ -14,7 +14,7 @@ Usage:
   and so does a named file that is gone. Comments, blank lines and the order of keys are not read;
 - the reader read every line: YAML it does not know (a flow mapping, an anchor, a folded scalar, a
   key twice) fails the check, and is not skipped or read as text;
-- every character is printable ASCII, a tab or a line feed. Python and GitHub's YAML reader
+- every character is printable ASCII or a line feed. Python and GitHub's YAML reader
   disagree about which other characters are blanks and which end a line;
 - the `gates` job of ci.yml needs every other job. A diff shows the review each line that changed,
   and not the line a new job should have added. No ci.yml, or one without jobs, fails;
@@ -43,7 +43,7 @@ NOT_PLAIN = re.compile(r"[{\[&*!|>%@`'\"]|[-?:](\s|$)")
 QUOTED = re.compile(r"'[^']*'|\"[^\"\\]*\"")
 # Python's `\s` and `strip()` take U+00A0 for a blank, and GitHub's reader takes U+2028, U+2029 and
 # U+0085 for line ends. Either one moves the end of a comment, so a file holds none of them.
-NOT_READ_ALIKE = re.compile(r"[^\t\x20-\x7e]")
+NOT_READ_ALIKE = re.compile(r"[^\x20-\x7e]")
 
 
 class Unread(Exception):
@@ -61,7 +61,7 @@ def parse(text):
         other = NOT_READ_ALIKE.search(line)
         if other:
             raise Unread(f"line {i + 1} holds U+{ord(other.group()):04X}: the reader knows "
-                         "printable ASCII, tabs and line feeds, and GitHub may not read another character as Python does")
+                         "printable ASCII and line feeds, and GitHub may not read another character as Python does")
 
     def indent_of(line):
         return len(line) - len(line.lstrip(" "))
@@ -367,7 +367,7 @@ CHECKS = "jobs.checks.steps"
 DIFF_BASE = "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
 SHARDS = "${{ fromJSON(needs.mutants-plan.outputs.shards) }}"
 GATE_STEP = "      - name: scripts/check.sh ci\n"
-ASCII_ONLY = "the reader knows printable ASCII, tabs and line feeds, and GitHub may not read another character as Python does"
+ASCII_ONLY = "the reader knows printable ASCII and line feeds, and GitHub may not read another character as Python does"
 # (the edit, its text in GOOD, the text that replaces it, each difference the check prints)
 EDITS = [
     ("a comment, a blank line and another order of keys", "    needs: mutants-plan\n    strategy:\n      matrix:\n"
@@ -464,6 +464,8 @@ EDITS = [
      [f"line 12 holds U+000D: {ASCII_ONLY}"]),
     ("a line that ends with a carriage return", "        run: scripts/check.sh ci\n", "        run: scripts/check.sh ci\r\n",
      [f"line 22 holds U+000D: {ASCII_ONLY}"]),
+    ("a tab in the indentation", GATE_STEP, GATE_STEP + "\t        continue-on-error: true\n",
+     [f"line 20 holds U+0009: {ASCII_ONLY}"]),
     ("a NUL", "run: scripts/check.sh ci", "run: scripts/check.sh ci \x00",
      [f"line 22 holds U+0000: {ASCII_ONLY}"]),
     ("a byte order mark", "# A comment.\n", "\ufeff# A comment.\n", [f"line 1 holds U+FEFF: {ASCII_ONLY}"]),
