@@ -245,12 +245,17 @@ fn has_drive(file: &str) -> bool {
     matches!(file.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
+/// The most characters of a right path that a refusal gives. The check of a draft
+/// cuts a fault at 400, and this one fits also behind the longest names of an
+/// option and a row.
+const RIGHT_PATH_MAX: usize = 120;
+
 fn check_path(file: &str) -> Result<(), String> {
     let why = if file.trim().is_empty() {
         return Err("a footprint file is empty: write a path of the repo, such as src/a.rs".into());
     } else if file.contains(is_control) {
         return Err(format!(
-            "the footprint file \"{}\" has a line break or another control character",
+            "a footprint file has a line break or another control character: \"{}\"",
             quoted(file)
         ));
     } else if file.trim() != file {
@@ -270,12 +275,12 @@ fn check_path(file: &str) -> Result<(), String> {
     } else {
         return Ok(());
     };
-    // Half a path would be a wrong one.
-    let instead = git_path(file).filter(|path| shortened(path) == *path);
-    let instead = instead.map_or_else(
-        || "Write the path from the root of the repo".to_owned(),
-        |path| format!("Write `{path}`"),
-    );
+    let instead = match git_path(file) {
+        None => "Write the path from the root of the repo".to_owned(),
+        Some(path) if path.chars().count() <= RIGHT_PATH_MAX => format!("Write `{path}`"),
+        // Half a path would be a wrong one.
+        Some(_) => "Write it as git does".to_owned(),
+    };
     Err(format!(
         "the footprint file `{}` {why}. {instead}",
         shortened(file)

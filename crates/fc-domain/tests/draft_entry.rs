@@ -331,34 +331,46 @@ fn a_fault_is_cut_after_400_characters() {
     assert_eq!(first, Some(cut.as_str()));
 }
 
-/// The path is cut, and not what is wrong with it.
+/// A path is cut, and neither what is wrong with it nor the right path, also behind
+/// the longest names of an option and a row.
 #[test]
 fn a_long_path_leaves_room_for_what_is_wrong_with_it() {
-    let file = |path: String| {
-        let files = "/options/0/rows/0/footprint/files";
-        let mut sim = asked();
-        let entry = with(good_entry(), files, json!([path]));
-        let decisions = draft(&mut sim, "D-1", 1, &of_entry(&entry));
+    let (option, row) = ("o".repeat(40), "r".repeat(40));
+    let refusal_of = |path: String| {
+        let mut rows = [row_of(&row, &[])];
+        rows[0]["footprint"]["files"] = json!([path]);
+        let options = [
+            full_option(&option, "easy", &rows),
+            full_option("B", "easy", &[]),
+        ];
+        let decisions = draft(&mut asked(), "D-1", 1, &of_entry(&entry_of(&options)));
         refused(&decisions).map(str::to_owned)
     };
-    let starts = "starts with /, and a path begins at the root of the repo";
+    let told = |shown: &str, instead: &str| {
+        Some(format!(
+            "option {option}, row {row}: the footprint file `/{shown}...` starts with /, and a path \
+             begins at the root of the repo. {instead}"
+        ))
+    };
+    let shown = "é".repeat(79);
 
-    let at_80 = "é".repeat(80);
+    let longest = "é".repeat(120);
     assert_eq!(
-        file(format!("/{at_80}")),
-        Some(format!(
-            "option A, row r1: the footprint file `/{}...` {starts}. Write `{at_80}`",
-            "é".repeat(79)
-        ))
+        refusal_of(format!("/{longest}")),
+        told(&shown, &format!("Write `{longest}`"))
     );
-    assert_eq!(
-        file(format!("/{}", "é".repeat(1_000))),
-        Some(format!(
-            "option A, row r1: the footprint file `/{}...` {starts}. Write the path from the root \
-             of the repo",
-            "é".repeat(79)
-        ))
+    for length in [121, 1_000] {
+        let path = format!("/{}", "é".repeat(length));
+        assert_eq!(refusal_of(path), told(&shown, "Write it as git does"));
+    }
+    // What is wrong stands before a text whose escapes are longer than a fault.
+    let path = "\u{202e}".repeat(80);
+    let told = format!(
+        "option {option}, row {row}: a footprint file has a line break or another control \
+         character: {path:?}"
     );
+    let cut: String = told.chars().take(400).collect();
+    assert_eq!(refusal_of(path), Some(cut));
 }
 
 /// A name of a run stands in lines that the core writes, on a page and in a list.
@@ -388,7 +400,7 @@ fn a_name_is_one_line_that_a_person_can_see() {
         let told = format!("`required_tags` has {text:?}, which is no tag");
         assert_eq!(refusal_of("required_tags", json!([text])), Some(told));
         let told =
-            format!("the footprint file {text:?} has a line break or another control character");
+            format!("a footprint file has a line break or another control character: {text:?}");
         assert_eq!(refusal_of("footprint/files", json!([text])), Some(told));
     }
     let unseen = [

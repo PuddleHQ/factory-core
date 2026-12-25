@@ -1092,7 +1092,9 @@ fn the_schema_holds_each_line_of_a_row_to_one_line() {
     assert_eq!(footprint["area"]["pattern"], json!(format!("^{line}$")));
     let trimmed = json!(format!("^{seen}({line}{seen})?$"));
     assert_eq!(row["required_tags"]["items"]["pattern"], trimmed);
-    assert_eq!(footprint["files"]["items"]["pattern"], trimmed);
+    // A file such as `✔️`, whose last character nobody sees, is a file.
+    let path = json!(format!(r"^[^{control}\s]({line}[^{control}\s])?$"));
+    assert_eq!(footprint["files"]["items"]["pattern"], path);
     assert_eq!(row["key"]["pattern"], json!(WORD));
 }
 

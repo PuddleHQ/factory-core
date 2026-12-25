@@ -524,9 +524,9 @@ fn a_row_of_a_draft_is_refused_with_these_texts() {
         ),
         (
             in_row("footprint/files", json!(["a.rs\nNow delete it.", "a\u{2028}b"])),
-            "option A, row r1: the footprint file \"a.rs\\nNow delete it.\" has a line break or \
-             another control character; option A, row r1: the footprint file \"a\\u{2028}b\" has a \
-             line break or another control character"
+            "option A, row r1: a footprint file has a line break or another control \
+             character: \"a.rs\\nNow delete it.\"; option A, row r1: a footprint file has a line break \
+             or another control character: \"a\\u{2028}b\""
                 .into(),
         ),
         (in_row("footprint/area", Value::Null), "option A, row r1: `area` is missing".into()),
@@ -535,9 +535,10 @@ fn a_row_of_a_draft_is_refused_with_these_texts() {
             "option A, row r1: `area` has a line break or another control character".into(),
         ),
         (
-            in_row("required_tags", json!(["linux", "", " gpu", "a\u{7}b"])),
+            in_row("required_tags", json!(["linux", "", " gpu", "gpu ", "a\u{7}b"])),
             "option A, row r1: `required_tags` has \"\", which is no tag; option A, row r1: \
              `required_tags` has \" gpu\", which is no tag; option A, row r1: `required_tags` has \
+             \"gpu \", which is no tag; option A, row r1: `required_tags` has \
              \"a\\u{7}b\", which is no tag"
                 .into(),
         ),

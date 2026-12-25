@@ -1473,7 +1473,9 @@ The next nine are of 2026-12-24, for the check of a draft, and came after the si
 - **F2-J70**: one refusal of a draft names every fault in it, up to 20, and counts the others (§4). A
   job gets three runs in all. An entry over the size limit is told only that, because nothing else in it is read. More than 20 rows or 10 deps are one fault too, and the faults
   inside that list stay hidden until it is short enough, because an entry can hold thousands. The refusal says so.
-  What is wrong stands before the names that a run gave, since one fault is cut at 400 characters.
+  One fault is cut at 400 characters. So what is wrong stands before a list of names, and before a path with a control
+  character, whose escapes are long. Any other text of a run can stand before what is wrong with it, and only its
+  first 80 characters are quoted.
   Rejected: the first fault only, because an entry with four faults would then fail its job. Rejected: the
   texts of the JSON reader. They list the values that a field can have, which changes with the code, and a
   refusal in the log must stay as it is.
@@ -1509,7 +1511,9 @@ The next nine are of 2026-12-24, for the check of a draft, and came after the si
   the row and the task would wait for each other or for nothing. Both look at the last task of a chain that handed
   its work on, because the dep of the new row moves there. A dep on an open task that itself waits for lost work
   is taken: that task has its `dep-dropped` alert, and goes on once a person has dealt with it. The board can also change
-  between the draft and the ruling. The row then gets that alert. Rejected: to drop the dep, because only a run or a
+  between the draft and the ruling. A row whose dep has lost its work by then gets that alert. In a redesign of T-1
+  a dep T-2 can hand its work on to T-3, which waits for T-1: when T-1 closes, the edge of T-3 is then removed as a `cycle`
+  with no alert, and T-3 can start before the new row. Rejected: to drop the dep, because only a run or a
   person knows whether the row needs that work.
 - **F2-J78** (extends F2-J19): a new draft keeps the option of a suspended ruling. The ruling cannot be replaced yet, so
   the user can only answer with that option, and in the newest draft. Without it nobody could answer. Rejected: only the

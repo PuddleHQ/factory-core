@@ -72,6 +72,18 @@ const NAME: &str = concat!(
     "]*$"
 );
 
+/// One line with no space around it. The name of a file can end in a character that
+/// nobody sees, as one with an emoji does.
+const PATH: &str = concat!(
+    "^[^",
+    control!(),
+    r"\s]([^",
+    control!(),
+    "]*[^",
+    control!(),
+    r"\s])?$"
+);
+
 /// One line that begins and ends with something to see.
 const TRIMMED: &str = concat!(
     "^[^",
@@ -195,7 +207,7 @@ fn rows(what: &str) -> Value {
                 "description": "The title of the task."},
             "text": written("All that its worker has to know: it does not see this entry."),
             "footprint": object(&["files", "area"], json!({
-                "files": list(line(TRIMMED, "A path from the root of the repo, as git writes it.")),
+                "files": list(line(PATH, "A path from the root of the repo, as git writes it.")),
                 "area": line(LINE, "The part of the product that the task belongs to.")})),
             "required_tags": list(line(TRIMMED, "What a machine needs to have, such as linux.")),
             "deps": {"type": "array", "maxItems": knobs::ROW_DEPS_MAX,

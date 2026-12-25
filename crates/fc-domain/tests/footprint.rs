@@ -90,9 +90,8 @@ fn a_path_with_a_line_break_is_refused_and_quoted() {
         ("a\u{2029}b", "a\\u{2029}b"),
         ("\u{202e}sr.a", "\\u{202e}sr.a"),
     ] {
-        let why = format!(
-            "the footprint file \"{quoted}\" has a line break or another control character"
-        );
+        let why =
+            format!("a footprint file has a line break or another control character: \"{quoted}\"");
         assert_eq!(of(&["src/b.rs", file]).check(), Err(why));
     }
 }
