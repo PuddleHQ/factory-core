@@ -5,16 +5,15 @@
 //! Its job has no row and waits by itself. So nothing of it reaches the brief,
 //! the backoff or the current job of the task that it looks into (F5-J140).
 
-use super::attempts::refuse;
+use super::attempts::{refuse, refuse_unwanted};
 use super::dispatch::job_created;
-use super::{Batch, at, backoff_end, cancel_first, death, finished, release};
-use crate::binding::Binding;
+use super::{Batch, at, backoff_end, cancel_first, finished, release};
 use crate::decision::{Bounded, WordList, Words};
 use crate::event::EventBody;
 use crate::knobs;
 use crate::model::{
-    Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, DeathsSubject, JobOutcome,
-    JobState, KillReason, ReleaseCause, ResultRefusal, Subject, TaskState, Taskless, TasklessWork,
+    Alert, AlertKind, Applied, BlockedReason, Cause, DeathsSubject, JobOutcome, JobState,
+    KillReason, ReleaseCause, ResultRefusal, Subject, TaskState, Taskless, TasklessWork,
     TransitionCause, Work,
 };
 use crate::payload::{
@@ -92,7 +91,7 @@ fn due<'s>(
         return Err(NoInvestigator::UnstickWaits);
     }
     if let Some(job) = active(state, row) {
-        return Err(if lacks_a_model(job) {
+        return Err(if lacks_a_model(state, job) {
             NoInvestigator::NoModel(job)
         } else {
             NoInvestigator::Active
@@ -120,11 +119,11 @@ fn active<'s>(state: &'s State, row: &Task) -> Option<&'s Job> {
     investigators.find(|job| job.state == JobState::Active)
 }
 
-fn lacks_a_model(job: &Job) -> bool {
-    job.own().is_some_and(|(_, wait)| {
-        let binding = wait.held.as_ref().map(|hold| &hold.binding);
-        matches!(binding, Some(Binding::Runtime { runtime: None, .. }))
-    })
+/// Whether the job waits for a launch that the config rules out. Its hold does not
+/// say so: a STOP or a backoff can come first there.
+fn lacks_a_model(state: &State, job: &Job) -> bool {
+    let is_placed = job.attempts.last().is_some_and(|run| run.state.is_live());
+    !is_placed && state.config.choices(job.tier).is_empty()
 }
 
 /// Creates the investigator of the first task at its cap that needs one. It
@@ -301,8 +300,8 @@ pub(super) fn result(
     let row = state.tasks.get(&subject.task_id);
     let of_the_cap = row.and_then(|row| Some((row, cap_of(state, row)?.1)));
     let Some((row, dead)) = of_the_cap.filter(|_| !is_over(state, job)) else {
-        let (cause, by) = (Cause::Cancelled, AttestedBy::Core);
-        return death(state, job, attempt, cause, by, None);
+        let reason = "nobody waits for this verdict any more".to_owned();
+        return refuse_unwanted(state, job, attempt, reason);
     };
     let found = match found(dead, payload) {
         Ok(found) => found,

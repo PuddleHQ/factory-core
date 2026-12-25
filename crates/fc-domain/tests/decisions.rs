@@ -637,12 +637,13 @@ fn a_flag_stays_beside_its_judgment_and_the_first_one_stands() {
     assert_ignored(&judged, flagged(1, "another reason"));
 }
 
-/// A rule reads only the draft that a decision waits for (`drafter.rs`).
+/// A rule reads the draft that a decision waits for (`drafter.rs`) and the default
+/// that applies (`gate.rs`), and nothing of a decision that waits for the user.
 #[test]
-fn the_rules_decide_nothing_about_a_decision_whose_draft_is_in() {
+fn the_rules_decide_nothing_about_a_draft_that_waits_for_the_user() {
     let sim = Sim::ready();
-    let easy = [option("A", "easy"), option("B", "easy")];
-    let events = [raised("D-1"), drafted("D-1", 1, &easy)];
+    let options = [option("A", "fundamental"), option("B", "easy")];
+    let events = [raised("D-1"), drafted("D-1", 1, &options)];
 
     let state = then(&sim.state, &events);
 

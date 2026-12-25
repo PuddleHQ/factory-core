@@ -1112,7 +1112,7 @@ job needs, or a later one:
 | 3 | also places the head of a branch to read, with files (F5-J111, below) |
 | 4 | also writes files beside a worktree (F5-J122, below). Minor 3 rejects them, and an older one ignores them |
 
-The core asks for minor 2 for a judged head, 3 for a drafter and 4 for a fixer. A job with no such
+The core asks for minor 2 for a judged head, 3 for a drafter and a judge, and 4 for a fixer. A job with no such
 host waits with the binding `runtime` and raises `unfittable`, which names the minor. `core status` shows both, and the review of the PR as
 the waiting job. In the other direction nothing waits: a daemon of minor 2 under an older core
 gets two empty fields and writes no file.
@@ -1131,8 +1131,8 @@ Flow 6 §8 removes the directory once the job has finished
 **A job that judges no head** reads the head of the integration branch, or of the row's branch
 [MWE] (**judgment**, F5-J111). The drafter and the judge of a decision and the investigator of
 deaths are such jobs, and nobody has a commit id for them. The drafter
-([flow 2 §4](flow-02-decisions.md#4-drafting)) and the investigator (§5.3) are built, and the judge is
-not. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
+([flow 2 §4](flow-02-decisions.md#4-drafting)), the judge ([flow 2 §5](flow-02-decisions.md#the-judging-pass))
+and the investigator (§5.3) are built. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
 `start_from_sha`, `previous_verdict` and `task_text` empty. The directory is made as for a judged head,
 with these differences:
 
@@ -1344,14 +1344,14 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   2026-12-20). `worker`/`fixer`: `--tools "Read Edit Write Glob Grep Bash"`;
   pre-approved: those tools and `mcp__factory__brief_update`; denied:
   `WebFetch WebSearch` and the `Bash` patterns `git push --force*`, `gh *`,
-  `curl *`. `exit-check`/`judge`: `--tools "Read Glob Grep
+  `curl *`. `exit-check`: `--tools "Read Glob Grep
   Bash"`, pre-approved `Bash` patterns for the repo's test and inspection
-  commands, and `brief_update`. `decision-drafter` and the `investigator` of deaths:
+  commands, and `brief_update`. `decision-drafter`, `judge` and the `investigator` of deaths:
   `--tools "Read Glob Grep"`, with nothing
   pre-approved, as for `review`. The code names every kind, so a new one has no tools until somebody
   chooses them (**judgment**, F5-J130). A kind that judges a head somebody else wrote
   runs no shell (F5-J33); `review` is built that way, and F5-J33 says what is
-  open for the other three. **Consequence of the read-only `Bash`
+  open for `exit-check` and the `investigator` of a red pull request. **Consequence of the read-only `Bash`
   auto-approval:** a profile cannot forbid `cat` or `ls` by leaving them out
   of the allow list, so no profile is a read boundary. A job can read
   whatever the daemon's user can read; the boundary is the host account and
@@ -1722,7 +1722,7 @@ ask GitHub for this.
   | state of the task at its cap | what the core does | what a person can do |
   |---|---|---|
   | its investigator waits for a launch or runs | nothing to the task: its brief, its backoff and its `current_job` stay. `core status` and `core queue` show the job as `investigator the deaths of T-1 in J-5`, with what holds it. There is no alert `relaunch-cap`. When no registered host fits the job, `unfittable` names it | wait, or `core task unstick <task> --reason <text>`, which cancels the investigator with `superseded` and starts a new run. `core task drop` cancels it too. A `hard` STOP holds its launch |
-  | its investigator waits, and the config names no runtime for `tiers.complex` | nothing launches it before the config changes. So the alert `relaunch-cap` says that at once, and a red pull request of the task does not wait for the verdict | name a runtime there and start the core again, which launches the investigator, or `unstick` or `drop` |
+  | its investigator waits, and the config names no runtime for `tiers.complex` | nothing launches it before the config changes. So the alert `relaunch-cap` says that at once, also while a STOP or a backoff holds it, and a red pull request of the task does not wait for the verdict | name a runtime there and start the core again, which launches the investigator, or `unstick` or `drop` |
   | verdict `infrastructure`: that is the class of every death | `deaths.excused` takes them from the count, the job is `active` again, and the task is `queued` with the backoff for the cause: that of `network` when one of the deaths has that cause, and else none. No reset time is known for a death of the cause `usage`, because the core counts no death that has one, and the gate `usage` holds the launch while a limit is on. The next run is the next attempt of the same job | nothing is needed. `core judgment show <V-n>` prints what was said of each death |
   | verdict `task`: that is the class of one death or more | no death leaves the count. The task stays `blocked`, with the alert `relaunch-cap`, which quotes the reason and names the judgment | `unstick` with a reason that the next run reads, or `drop` |
   | the investigator failed at a cap of its own | the task stays `blocked`, with the alert `subject-job-failed`, which names the task | the same |
@@ -1740,7 +1740,8 @@ ask GitHub for this.
   stands there behind `| ` on each line, so that none can pass for the core's (as F2-J43).
 - **The check.** `classification` has exactly one entry for each death that counts. A result that leaves
   one out, names one twice, names another attempt, has no evidence or an unknown cause is refused as
-  `invalid-result`. That counts for the investigator, whose next attempt reads why.
+  `invalid-result`. That counts for the investigator, whose next attempt reads why. A result that nobody
+  waits for any more is refused whatever it says, and its job ends `cancelled`, as that of a drafter does (F2-J75).
 - `red` mode (confirmed, G14): `needs-redesign` → a redesign decision at once
   (`blocked` with reason `redesign`); `plan` → the plan goes into the brief and
   the next fixer round, or the investigator fixes it itself: it runs as a
@@ -1784,8 +1785,8 @@ a death `invalid-result` (§7). What the check asks, and what may be a fault, is
 ### 5.5 `judge` payloads [MWE]
 
 The modes are defined in
-[flow 2 §1.4](flow-02-decisions.md#14-judgment-record). `decision-default` has the
-payload of [flow 2 §5](flow-02-decisions.md#the-judging-pass), and `duplicate` that
+[flow 2 §1.4](flow-02-decisions.md#14-judgment-record). `decision-default` is built, with the
+payload of [flow 2 §5](flow-02-decisions.md#the-judging-pass), and `duplicate` has that
 of [flow 11 §4](flow-11-generators-goals.md#4-duplicates). `comparison` [v1] is
 the one defined here:
 
@@ -2763,8 +2764,9 @@ Reversible defaults, for the register in
 - **F5-J33** (2026-12-22, replaces the first read-only profile; revised the same
   day after its second review) — a kind that judges a head somebody else wrote
   runs under one rule, `JobKind::judges_a_head`. `review` is the first such kind.
-  `exit-check`, `judge` and `investigator` take the same property when they are
-  built.
+  `exit-check` and the `investigator` of a red pull request take the same property
+  when they are built. The `judge` of a draft and the `investigator` of deaths judge
+  no head (F5-J111), and have the same tools.
   - **Tools.** `Read`, `Glob` and `Grep`. No shell, and nothing pre-approved. A
     prefix rule on a shell command is no boundary: `git log --output=<file>` passed
     the first profile and wrote files. Under `dontAsk` a read inside the working
@@ -2837,7 +2839,7 @@ Reversible defaults, for the register in
     limits the time. In the `dev` credential mode the token the daemon
     fetches with has full rights. A kind that must run the head's tests
     (`exit-check`) needs a sandbox, which this rule does not give, and §4.1 still
-    lists a read-only `Bash` for `investigator`, `exit-check` and `judge`. The unit
+    lists a read-only `Bash` for `investigator` and `exit-check`. The unit
     that builds each of them settles that. What an attack on a review can still do is
     listed in one place,
     [flow 6 §3.4](flow-06-landing.md#34-what-stops-an-attack-on-a-review-and-what-does-not-mwe).
@@ -3388,6 +3390,7 @@ The next eight are of 2026-12-23, for the `review` job.
 - **F5-J130** (2026-12-24): the tool profile is chosen for each kind by name (§4.1). A kind that is not
   named does not compile, and a test over all kinds fails until it says which tools the new one has. A
   drafter gets the tools of a review: it reads a repo and texts of others, and it has nothing to run.
+  A judge of a draft gets the same (2026-12-25).
   Rejected: worker tools for each kind that judges no head, as before, because the drafter
   would then have a shell. Rejected: `Bash` with patterns for a drafter, because a pattern
   is no boundary (F5-J33).
@@ -3419,7 +3422,8 @@ The next eight are of 2026-12-23, for the `review` job.
   leaves the cap or an `unstick` waits. An investigator that fails raises `subject-job-failed` in its place,
   so that a task has one alert. A log of older rules that has the alert loses it at the first pass, and the task gets its
   investigator then. An investigator that waits for a runtime that the config does not name counts as
-  nobody at work, because only a person ends that wait. Rejected: an alert at each cap, which asks for a person when nobody is needed.
+  nobody at work, because only a person ends that wait. The config says so, and not the hold, which a
+  STOP or a backoff can take first. Rejected: an alert at each cap, which asks for a person when nobody is needed.
 - **F5-J146** (2026-12-25): the words of the investigator stand in the alert between quotes, with
   line ends, quotes and backticks escaped, so that they end no sentence of the core and show no command.
   The reason of a refused result stands there in the same way, because it can repeat what the run wrote.

@@ -158,9 +158,11 @@ The factory makes the judgments, and the driver evaluates them and flags wrong
 ones (confirmed 2026-12-22). So each one is stored with its verdict and reason,
 in one shape for all flows (**judgment**, F2-J7):
 
-`{judgment_id: V-<n>, kind, job_id, subject, verdict, rated?, reason, evidence[], flag?}`
+`{judgment_id: V-<n>, kind, job_id, subject, verdict, rated?, irreversible_options[]?, reason,
+evidence[], flag?}`
 
-`rated` is the judging pass's own rating of the decision ([§5](#the-judging-pass)).
+`rated` is the judging pass's own rating of the recommended option, and `irreversible_options[]` has the ids
+of the options that it found impossible to undo ([§5](#the-judging-pass)).
 
 The `subject` of `decision-draft` and `decision-default` is `{kind: decision, decision_id,
 draft_no}`. That of `investigation` is `{kind: deaths, task_id, job_id}` or `{kind: red,
@@ -210,7 +212,8 @@ result gives at most one record. `V-<n>` is the highest number in the state plus
   review.
 
 `core judgment show V-<n>` prints the verdict, the reason, each finding with its id and what it
-repeats, and each answer to the last verdict. It changes nothing, and works for every kind.
+repeats, and each answer to the last verdict. Of a judge it also prints the rating, the options that
+cannot be undone and what it looked at. It changes nothing, and works for every kind.
 
 **The `judge` job kind** has these modes, and this table is their only
 definition (**judgment**, F2-J6):
@@ -223,7 +226,8 @@ definition (**judgment**, F2-J6):
 
 Every mode is a fresh job that did not write what it judges, has no task link,
 and reads the repo without writing. The first two store their verdicts as
-judgment records under the mode's name.
+judgment records under the mode's name. `decision-default` is built. Its job holds no mode, because
+the subject says it (**judgment**, F2-J91).
 
 ## 2. States and transitions
 
@@ -460,7 +464,9 @@ pass that raises it or orders the draft. Nothing raises a decision yet, so no su
 | `other-decisions.txt` | the id, the standing and the question of each other decision, with its repo when that is another one, the open ones first and then the newest | there is one |
 
   A file has at most 512 KiB, and the core cuts what is longer. A list leaves out whole
-  entries at its end, and says how many.
+  entries at its end, and says how many. A draft is written with its options first, without their `rows`, and
+  with `recommended`. Then come the `rows` of each option, the undo plan and `detail_md`. So a cut
+  takes what stands last, and never an option (**judgment**, F2-J98).
 - **Its result** is checked and posted in one pass. A good entry gives `decision.posted` and the
   `decision-draft` record of [§1.4](#14-judgment-record), and ends the job. The verdict of the record is the
   grade of the recommended option, or `irreversible` when that option has a class (**judgment**, F2-J74). A good
@@ -479,8 +485,8 @@ pass that raises it or orders the draft. Nothing raises a decision yet, so no su
 | `rows` | at most 20 for each option, and for the undo plan | F2-J72 |
 | `kind` | `worker` | F2-J72 |
 | `name` | one line of at most 200 characters, with one that a person can see | F2-J72 |
-| `area`, `goal`, each tag | one line, and a tag begins and ends with a character that a person can see | F2-J72 |
-| `files` | paths as git writes them, each on one line, as for `core task add` | F2-J72 |
+| `area`, `goal`, each tag | one line, and a tag begins and ends with a character that a person can see. At most 20 tags for each row | F2-J72, F2-J98 |
+| `files` | at most 100 for each row. Paths as git writes them, each on one line, as for `core task add` | F2-J72, F2-J98 |
 | `deps` | at most 10. Each is a `key` of the same list or a task. No circle, no task whose work is lost, and in a redesign no task that waits for the one it replaces. For a task that handed its work on, the last one of the chain counts | F2-J72, F2-J77 |
 
 - **A draft that nobody waits for** (**judgment**, F2-J75). When the decision is closed or has this draft
@@ -526,6 +532,32 @@ F2-J18):
 - A decision that stays `open` blocks only the rows that need it, however long the user
   takes. The scheduler routes around them (principle 5).
 
+**Built** (2026-12-25), as one pure function over the state, `default_of` in `rules/gate.rs`. It stands
+directly before the rule that carries a ruling out, and records only `decision.defaulted`. A
+default has every one of these reasons, and what the core cannot tell is no reason
+(**judgment**, F2-J95):
+
+| the default needs | so there is none |
+|---|---|
+| the state `open` | while the decision is `raised` or `held`, and once it is `defaulted` or closed |
+| that nobody asked for a hold (`held_until`) | when the question came with one, also when no hold began. Holds are not built, so the gate cannot tell whether one has ended |
+| the driver's decision ([§1.2](#12-entry)) | after a mark, a class on any option of any draft, a recommended option that was ever graded `fundamental`, or a judge that rated a recommended option `fundamental` or `irreversible` or found any option impossible to undo |
+| every rating | while a drafter still writes the newest draft, or an older `moderate` draft has no verdict |
+| the grade `easy` and no verdict on the draft, or the grade `moderate` and a verdict that names this draft, says `agree`, rates it `easy` or `moderate` and has no `irreversible_options` | on `disagree`, `unsure` and `failed`, on the word about another draft, and when the record is not there |
+| an undo plan ([§1.3](#13-undo-plan)) | when the entry has none. The check of a draft refuses such an entry, and the gate does not count on that |
+| no ruling with another option | until [§7](#7-replacing-a-ruling) is built |
+| for a redesign, a row that has not ended | when that row was dropped or is done ([§8.1](#81-every-path-that-could-settle-a-decision)) |
+
+- **One place holds every default**: the constant `DEFAULTS_APPLY` in `knobs.rs` (**judgment**, F2-J93).
+  With `false` each decision waits for a person. Drafters and judges go on, and `core decision show` and `next` say that
+  nothing is chosen, and not that the option can apply by itself.
+- **A default never costs a pass** (**judgment**, F2-J94). A pass that makes more than 10,000 decisions is
+  refused whole. When it holds a default, the core takes the last one back, with all that came after it, and goes on
+  without it. It takes each default back at most once in a pass. The decision stays `open`, and the alert `decision-default-too-large` says why, which event came
+  last, and how to answer it.
+- **Not built:** the close of an unrated decision whose subject ended. Until then it stays `open`, and
+  the driver withdraws it.
+
 ### The judging pass
 
 A `judge` job with mode `decision-default` (**judgment** unless labelled, F2-J6).
@@ -535,12 +567,14 @@ A `judge` job with mode `decision-default` (**judgment** unless labelled, F2-J6)
   and it can read the repo. It does not see the drafter's brief.
 - **Tier `complex` and the same priority rule** as the drafter. If the driver often flags its
   verdicts, the retro has the numbers to move it to `frontier`.
-- **It answers two questions:** is the recommendation sound, and is it really no
-  harder to undo than `moderate`?
+- **It answers three questions:** is the recommendation sound, is it really no
+  harder to undo than `moderate`, and does any option of the draft do something that no
+  later work can undo (**judgment**, F2-J97)?
 
 ```json
 {"verdict": "agree | disagree | unsure",
  "rated": "easy | moderate | fundamental | irreversible",
+ "irreversible_options": ["id of an option"],
  "reason": "...", "evidence": ["file, test, commit or decision id"]}
 ```
 
@@ -548,6 +582,9 @@ A `judge` job with mode `decision-default` (**judgment** unless labelled, F2-J6)
   `fundamental` or `irreversible`, and records the verdict as `disagree`. Refusing the
   result would relaunch the judge, and at the cap the rating would be lost. The core
   refuses a verdict without a reason.
+- **An option in `irreversible_options` makes the decision irreversible**, also one that is not
+  recommended (**judgment**, F2-J97). An `agree` stays as it is then, because it is about the
+  recommended option. The decision is the user's all the same.
 - **One verdict per draft.** The core never asks again for the same draft, so it
   cannot repeat the question until a judge agrees. An infrastructure death
   relaunches the job as usual. If the job fails at its relaunch cap, the core
@@ -562,6 +599,21 @@ A `judge` job with mode `decision-default` (**judgment** unless labelled, F2-J6)
   deferral or a redraft the pass runs on. Its rating then still counts for the decision,
   and its verdict only for its own draft. If the user answers or withdraws first, the core
   cancels the judge (kill reason `superseded`) and applies no verdict.
+
+**Built** (2026-12-25):
+
+- **What the judge gets** (**judgment**, F2-J90): the question, its task with the brief, the tasks that wait
+  for the decision, and the draft, each as a file beside its checkout and marked as text of others. It
+  gets nothing of the run that wrote the draft but the draft. Its tools are Read, Glob and Grep.
+- **The core refuses an answer** that has a field missing, a value that is not in the list, an id that is no
+  option of the draft, an empty `reason`, or a text over DECISION_TEXT_MAX (8,000 bytes as JSON). One refusal names every fault. The
+  page and the schema say the same, and a test holds the three together.
+- **At the cap** the alert `decision-judge-failed` comes in place of `subject-job-failed`
+  (**judgment**, F2-J96). It says whose the decision is and how to answer it, and it ends when the
+  decision closes or a new draft is ordered.
+- **A close cancels the judge**, also a close as a duplicate (**judgment**, F2-J92). A result that was on its way
+  is taken, and its verdict is not recorded. A bad one starts no other run, and the job ends as `cancelled`.
+  The same holds for a drafter.
 
 ## 6. Carrying a ruling out
 
@@ -630,8 +682,8 @@ but `covers[]`. Nothing raises a decision yet, so no log has a carried row. How 
   allows 20 rows with 10 deps each (F2-J72). Such an option settles on chains of 49 tasks. On longer ones an
   answer that chooses it is refused each time, with an `input-refused` alert. The decision stays open for an
   answer with another option, and the rest of the board goes on. This holds only for a ruling that is an input. A
-  default is made by a rule and has no input of its own, so its pass would fail with whatever input began it.
-  That case belongs to the unit that builds the default gate (D5).
+  default is made by a rule and has no input of its own. The core takes one that is too large back, and raises
+  the alert `decision-default-too-large` ([§5](#5-the-default-gate), F2-J94).
 - **The prompt quotes the question, the option and the note** (**judgment**, F2-J62), under the
   heading "Decisions" before the brief. It holds each ruling in `ran_with[]` that no other option
   replaced, and says whether it was applied by default or chosen by the user or the driver. When a
@@ -1138,7 +1190,7 @@ events, appended in the same transaction.
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
 `decision.carried` and `decision.closed` have no `revert_tasks[]`, `dropped_tasks[]`,
 `copies[]` and `ended[]` until [§7](#7-replacing-a-ruling) is built: only the replacement
@@ -1156,8 +1208,8 @@ new version of an event.
 are built too, with the alert `irreversible-in-force`. Nothing raises a decision yet, so each of
 the five answers "unknown decision", as `core decision show` does ([§9](#9-blocked-on-you-two-views)). `core judgment flag` is built, and works on every judgment.
 
-Not built: the cancel of a judge that still runs when its decision closes. It comes with the judge
-(unit D5). The drafter of a decision that closes is cancelled ([§4](#4-drafting)).
+When a decision closes, its drafter ([§4](#4-drafting)) and its judge ([§5](#the-judging-pass)) are
+cancelled if they still run.
 
 **Limits** (**judgment**, F2-J28). An entry has at most DECISION_ENTRY_MAX (128,000) bytes as
 JSON. Each other text or list of a decision, and the reason of a flag and of each judgment
@@ -1595,8 +1647,10 @@ The next eleven are of 2026-12-25, for `core decision list`, `next` and `show`, 
 - **F2-J119** (adds to F2-J19): with `--for user`, a held decision comes after every other one, however
   many tasks wait for it. Its page says directly below the question that it is held. Rejected: to sort it
   as the others, because `next` would then start with one that waits for a task.
-- **F2-J120** (adds to F2-J88): if an earlier draft found that an option cannot be undone, and the draft
-  on the page does not say so, the page says both, and not how easy it is to undo. A page that calls it
+- **F2-J120** (adds to F2-J88): if an earlier draft or its judge found that an option cannot be undone, and the draft
+  on the page does not say so, the page says both, and not how easy it is to undo. It has one line for
+  each thing that an earlier draft found and this one does not say, and one for each judge, also the judge of
+  this draft when it found the option harder to undo than the draft says. A page that calls it
   easy to undo next to a final command would lead to an answer that nobody can take back. Rejected: to
   carry the class over to the later draft, because the text of a draft would then not be what its run
   wrote.
@@ -1684,6 +1738,64 @@ The next nine are of 2026-12-24, for the check of a draft, and came after the si
 - **F2-J78** (extends F2-J19): a new draft keeps the option of a suspended ruling. The ruling cannot be replaced yet, so
   the user can only answer with that option, and in the newest draft. Without it nobody could answer. Rejected: only the
   option in force.
+
+The next nine are of 2026-12-25, for the judge and the default gate, and came after the signoff.
+
+- **F2-J90** (adds to F2-J6): the judge also reads the tasks that wait for the decision. An option with no
+  rows would look empty without them, though the waiting tasks do its work. It is not told of the other decisions,
+  because it cannot name a duplicate. Rejected: the verdict on an earlier draft, because the judge would
+  follow it or argue with it, and the question is whether this draft is sound. Rejected: a shell for the
+  tests, because no pattern makes one read-only (F5-J33).
+- **F2-J91**: a judge is stored with its subject and no mode. The subject of `decision-default` is a draft, and
+  that of `duplicate` will be a proposal, so the mode would say the same twice. Rejected: a field `mode`,
+  because it could disagree with the subject.
+- **F2-J92**: the core cancels a judge with the reason `superseded` when its decision closes, however it
+  closes. Rejected: to let it run, because it pays for a word that nobody reads. Rejected: a cancel when a
+  new draft is ordered, because the rating of the older draft can still make the decision the user's
+  (F2-J19).
+- **F2-J93**: one constant holds the gate as a whole. The pass of the core reads it, and so do the pages of a
+  decision, and both hand it on as an argument. So the tests of what a default does stay as they are when it changes. A judge still runs and
+  its verdict is recorded, so nothing is lost when defaults are allowed again. A change of it needs another
+  `RULES_VERSION`. Rejected: a setting in the config or a command, because nobody has asked to
+  switch it while the core runs, and each would need an event, a view and a refusal. Rejected: a STOP, because
+  one ends by itself.
+- **F2-J94**: a default that makes its pass too large is taken back, and an alert keeps the decision for a
+  person. It names the event that came last, because that says what there was too much of. The alert is also the record that the gate reads, so the core does not try the same default
+  on every pass. It stays when the board changes, since the driver can answer with the same option. A new
+  draft is tried again. Defaults apply one at a time: the next one waits until the rows of the last are made and their
+  deps have moved. So the last one is the one that did not fit. When two fit only one by one, the second
+  waits for a person. The bound of this work: with n decisions in the state, a pass is filled at most n + 1 times,
+  because what was taken back does not apply again in it. When an earlier default is taken back too, the alerts on
+  the later ones stay for that reason. These alerts come on top of the 10,000, so a pass that fits without its
+  defaults never fails for them. Rejected: to drop those alerts with all else that came after the earlier default, because n
+  defaults would then fill the pass 2^n times. Rejected: to let the pass fail, because the result of
+  the drafter or the judge would be refused with it, and on a tick the core would end and start again without end
+  (J131). Rejected: to count the decisions beforehand, because the count would have to repeat what the rules
+  do. Rejected: one default for each pass, because the pass would then end with work left, and a replay
+  counts on a state in which nothing is left to decide.
+- **F2-J95**: the gate asks for a reason and not for an objection. A draft with the grade `easy` and a verdict has
+  none, because no rule asks a judge about it. A redesign whose row ended has none, because its option would
+  build work that nobody asks for (§8.1). A question that came with a hold has none, because
+  nothing ends a hold yet. What builds the holds has to replace that check. An entry with no undo plan
+  has none, because an event in the log is read without a check. Rejected: to trust the verdict number that the draft holds, without a
+  look at the record that it names.
+- **F2-J96**: the alert on a judge that failed says what is so now. It is made anew on each pass, so
+  after a mark it names the user. Rejected: the text of `subject-job-failed`, because it says that nothing starts the job again, and the
+  person would not learn that an answer is wanted. Rejected: no alert, because a decision that no task needs
+  would then wait and nobody would know.
+- **F2-J97** (extends F2-J6 and F2-J44): the judge also names each option of the draft that no later work
+  can undo, a paid one included. The drafter says that none is, because the decision would else be the user's
+  already, and nobody checked that for the options that it does not recommend. The driver could then choose one with
+  its own token. The field is a list of ids, so the page can say which option it is. Rejected: `rated: irreversible`
+  for any option, because the page would then say of the recommended one that it cannot be undone.
+  Rejected: a rating for each option, because no rule would read the others. Rejected: to ask a judge also about an
+  `easy` draft, because it applies with no check ("a straight pass for easy").
+- **F2-J98** (extends F2-J72): a row has at most 100 `files` and 20 tags. In the file of a judge each of them is
+  a line of its own, so 30,000 names of one letter fit the limit of an entry, and pushed the
+  second option out of the file. The judge would then have agreed to a draft that it saw half of. A directory
+  can stand as `src/**`, so no row needs more. The options and `recommended` also come first in the
+  file, because a cut takes the end. Rejected: a larger file, because the limit belongs to
+  all files beside a checkout. Rejected: JSON on one line, because a run reads a file by its lines.
 
 ## 14. Open questions
 

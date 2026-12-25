@@ -99,11 +99,7 @@ impl<'a> Board<'a> {
 
     /// The choices of the candidate's tier, in the user's order.
     fn choices(&self, candidate: &Candidate<'_>) -> &'a [RuntimeChoice] {
-        let tiers = &self.state.config.tiers;
-        tiers
-            .get(&candidate.tier())
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+        self.state.config.choices(candidate.tier())
     }
 
     /// Every gate of flow 4 §4 on the candidate, and the host for its next

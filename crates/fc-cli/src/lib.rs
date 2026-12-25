@@ -806,8 +806,17 @@ fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
             judgment.flagged_by, judgment.flag_reason
         ));
     }
-    let evidence = judgment.evidence.iter();
-    lines.extend(evidence.map(|fact| format!("evidence: {fact}")));
+    if !judgment.rated.is_empty() {
+        lines.push(format!("rates the recommended option: {}", judgment.rated));
+    }
+    let list = |what: &str, items: &[String]| -> Vec<String> {
+        items.iter().map(|item| format!("{what}: {item}")).collect()
+    };
+    lines.extend(list(
+        "cannot be undone, option",
+        &judgment.irreversible_options,
+    ));
+    lines.extend(list("looked at", &judgment.evidence));
     for f in &judgment.findings {
         let weight = if f.blocking { "blocking" } else { "note" };
         let line = f.line.map_or_else(String::new, |line| format!(":{line}"));

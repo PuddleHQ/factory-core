@@ -4,6 +4,7 @@
 use super::drafter::drafter_payload_schema;
 use super::fixer::fixer_payload_schema;
 use super::investigator::investigator_payload_schema;
+use super::judge::judge_payload_schema;
 use super::review::review_payload_schema;
 use super::wire_name;
 use fc_domain::knobs;
@@ -54,6 +55,7 @@ pub(super) fn result_schema(kind: JobKind) -> String {
         JobKind::Fixer => fixer_payload_schema(),
         JobKind::Review => review_payload_schema(),
         JobKind::DecisionDrafter => drafter_payload_schema(),
+        JobKind::Judge => judge_payload_schema(),
         JobKind::Investigator => investigator_payload_schema(),
     };
     object(

@@ -11,7 +11,8 @@
 //! payload a log already holds (`tests/refusal_texts.rs`).
 
 use crate::brief::BriefFinal;
-use crate::ids::{DecisionId, Tags, TaskId};
+use crate::decision::{Rating, WordList, Words};
+use crate::ids::{DecisionId, OptionId, Tags, TaskId};
 use crate::knobs::{
     DEATH_EVIDENCE_MAX, MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX, REVIEW_TEXT_MAX,
     ROOT_CAUSE_MAX,
@@ -20,10 +21,11 @@ use crate::line::is_visible;
 use crate::model::{
     Cause, FixerOutcome, Footprint, HoldCheck, JobKind, ReviewVerdict, WorkerOutcome,
 };
-use crate::payload::{Answer, Evidence, JudgmentRecorded, Repeats};
+use crate::payload::{Agreement, Answer, Evidence, JudgmentRecorded, Repeats};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchClaim {
@@ -340,6 +342,122 @@ pub fn parse_drafter_result(payload: &Value) -> Result<Value, String> {
     Ok(payload)
 }
 
+/// What a judge says of a draft (flow 2 §5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgeResult {
+    pub verdict: Agreement,
+    pub rated: Rating,
+    pub irreversible_options: BTreeSet<OptionId>,
+    pub reason: Words,
+    pub evidence: WordList,
+}
+
+/// The core's own validation of a judge's result. A refusal names every fault, as
+/// that of a draft does (F2-J70). `options` are those of the draft.
+///
+/// The rating beats the verdict: a judge that agrees with an option and rates it
+/// `fundamental` or `irreversible` disagrees with the grade of the draft.
+pub fn parse_judge_result(
+    payload: &Value,
+    options: &BTreeSet<&OptionId>,
+) -> Result<JudgeResult, String> {
+    let (said, _): (Value, _) = envelope_of("judge", JobKind::Judge.schema(), payload)?;
+    let verdict = one_of(&said, "verdict", "verdict", |verdict| match verdict {
+        "agree" => Some(Agreement::Agree),
+        "disagree" => Some(Agreement::Disagree),
+        "unsure" => Some(Agreement::Unsure),
+        _ => None,
+    });
+    let rated = one_of(&said, "rated", "rating", |rated| match rated {
+        "easy" => Some(Rating::Easy),
+        "moderate" => Some(Rating::Moderate),
+        "fundamental" => Some(Rating::Fundamental),
+        "irreversible" => Some(Rating::Irreversible),
+        _ => None,
+    });
+    let reason = text_of(&said, "reason").and_then(|reason| {
+        if reason.trim().is_empty() {
+            return Err("`reason` is empty".to_owned());
+        }
+        Words::new(reason.to_owned()).map_err(|long| format!("`reason` is too long: {long}"))
+    });
+    let irreversible = texts_of(&said, "irreversible_options").and_then(|ids| {
+        let ids: BTreeSet<OptionId> = ids.into_iter().map(OptionId).collect();
+        let unknown = ids.iter().filter(|id| !options.contains(id));
+        let mut unknown = unknown.map(|id| format!("\"{}\"", quoted(&id.0)));
+        let named: Vec<String> = unknown.by_ref().take(IDS_NAMED).collect();
+        if named.is_empty() {
+            return Ok(ids);
+        }
+        let more = match unknown.count() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let named = named.join(", ");
+        Err(format!(
+            "`irreversible_options` has {named}{more}, and the draft has no option with such an `id`"
+        ))
+    });
+    let evidence = texts_of(&said, "evidence").and_then(|texts| {
+        WordList::new(texts).map_err(|long| format!("`evidence` is too long: {long}"))
+    });
+    match (verdict, rated, irreversible, reason, evidence) {
+        (Ok(verdict), Ok(rated), Ok(irreversible_options), Ok(reason), Ok(evidence)) => {
+            Ok(JudgeResult {
+                verdict: match (verdict, rated) {
+                    (Agreement::Agree, Rating::Fundamental | Rating::Irreversible) => {
+                        Agreement::Disagree
+                    }
+                    (said, _) => said,
+                },
+                rated,
+                irreversible_options,
+                reason,
+                evidence,
+            })
+        }
+        (verdict, rated, irreversible, reason, evidence) => {
+            let faults = [
+                verdict.err(),
+                rated.err(),
+                irreversible.err(),
+                reason.err(),
+                evidence.err(),
+            ];
+            Err(faults.into_iter().flatten().collect::<Vec<_>>().join("; "))
+        }
+    }
+}
+
+fn field_of<'j>(json: &'j Value, name: &str) -> Result<&'j Value, String> {
+    let field = json.get(name).filter(|value| !value.is_null());
+    field.ok_or_else(|| format!("`{name}` is missing"))
+}
+
+fn text_of<'j>(json: &'j Value, name: &str) -> Result<&'j str, String> {
+    let text = field_of(json, name)?.as_str();
+    text.ok_or_else(|| format!("`{name}` is not a text"))
+}
+
+fn texts_of(json: &Value, name: &str) -> Result<Vec<String>, String> {
+    let list = field_of(json, name)?.as_array();
+    let texts = list.and_then(|list| {
+        let texts = list.iter().map(|text| text.as_str().map(str::to_owned));
+        texts.collect()
+    });
+    texts.ok_or_else(|| format!("`{name}` is not a list of texts"))
+}
+
+fn one_of<T>(
+    json: &Value,
+    name: &str,
+    what: &str,
+    read: impl FnOnce(&str) -> Option<T>,
+) -> Result<T, String> {
+    let text = text_of(json, name)?;
+    read(text).ok_or_else(|| format!("`{name}` \"{}\" is no {what}", quoted(text)))
+}
+
 #[derive(Deserialize)]
 struct RawInvestigation {
     mode: String,
@@ -530,6 +648,9 @@ impl ReviewResult {
 
 /// The most characters of a result's string that a field of the core quotes.
 const QUOTED_MAX: usize = 80;
+
+/// The most unknown ids that one refusal names. It counts the others.
+const IDS_NAMED: usize = 20;
 
 /// The text, or its first [`QUOTED_MAX`] characters and three dots.
 pub(crate) fn shortened(text: &str) -> String {

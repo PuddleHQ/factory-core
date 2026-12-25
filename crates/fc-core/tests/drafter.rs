@@ -18,6 +18,9 @@ use fc_proto::hostlink::v1 as pb;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "drafter/judge.rs"]
+mod judge;
+
 const REPO: &str = "acme/widgets";
 const DRAFTER: JobId = JobId(20);
 const PROMPT: &str = include_str!("fixtures/drafter-prompt.md");
@@ -207,7 +210,11 @@ impl Core {
     }
 
     fn sent(&self) -> Sent {
-        let assign = self.assign(DRAFTER);
+        self.sent_to(DRAFTER)
+    }
+
+    fn sent_to(&self, job_id: JobId) -> Sent {
+        let assign = self.assign(job_id);
         let worktree = assign.worktree.expect("a checkout");
         assert_eq!(fc_proto::checkout::check_files(&worktree.files), Ok(()));
         let files = worktree.files.iter();
@@ -314,6 +321,12 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
     }));
     let kind = TaskKind::Fixer;
     core.job(JobId(22), Work::Task { kind, task_id });
+    core.apply(posted(
+        "D-1",
+        1,
+        &[option("A", "moderate"), option("B", "easy")],
+    ));
+    core.taskless(judge::JUDGE, judge::judge(1));
     let subject = DeathsSubject {
         task_id: TaskId(1),
         job_id: JobId(5),
@@ -321,7 +334,14 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
     };
     let repo = REPO.into();
     core.taskless(JobId(23), TasklessWork::Investigator { subject, repo });
-    let jobs = [JobId(5), DRAFTER, JobId(21), JobId(22), JobId(23)];
+    let jobs = [
+        JobId(5),
+        DRAFTER,
+        JobId(21),
+        JobId(22),
+        judge::JUDGE,
+        JobId(23),
+    ];
     let sent: BTreeMap<String, pb::ToolProfile> = jobs
         .map(|job_id| core.assign(job_id))
         .map(|sent| (sent.kind, sent.tools.expect("a tool profile")))
@@ -335,7 +355,9 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
     };
     for (kind, tools) in sent {
         match kind.as_str() {
-            "decision-drafter" | "review" | "investigator" => assert_eq!(tools, reader, "{kind}"),
+            "decision-drafter" | "judge" | "review" | "investigator" => {
+                assert_eq!(tools, reader, "{kind}");
+            }
             "worker" | "fixer" => assert!(tools.tools.contains(&"Bash".to_owned())),
             other => panic!("which tools does a {other} have?"),
         }
@@ -632,6 +654,7 @@ fn judged(verdict: Agreement) -> EventBody {
             },
             verdict,
             rated: None,
+            irreversible_options: [].into(),
             evidence: bounded(vec![]),
             reason: words("too coarse"),
         },
@@ -671,23 +694,35 @@ fn a_redraft_gets_the_earlier_draft_with_what_became_of_it() {
                 D-1 is irreversible, by the driver:\n| it costs money\noptions to keep that draft 2 \
                 does not have:\n| {\n|   \"id\": \"C\",\n";
     assert_eq!(file.get(..head.len()), Some(head), "{file}");
-    let parts = file.split_once("the entry of draft 2, but for `detail_md`:\n");
-    let (_, entry) = parts.expect("the entry");
-    let (entry, detail) = entry.split_once("its `detail_md`:\n").expect("the detail");
-    assert_eq!(detail, "| # Found\n| Two callers.\n");
-    let entry: String = entry
-        .lines()
-        .filter_map(|line| line.strip_prefix("| "))
-        .collect();
-    let mut entry: Value = serde_json::from_str(&entry).expect("JSON");
-    assert_eq!(entry.get("detail_md"), None);
-    entry["detail_md"] = json!("# Found\nTwo callers.");
+    assert!(file.ends_with("its `detail_md`:\n| # Found\n| Two callers.\n"));
     let id: DecisionId = "D-1".into();
-    assert_eq!(entry, json!(*core.0.decisions[&id].drafts[&2].entry));
+    let entry = &core.0.decisions[&id].drafts[&2].entry;
+    assert_eq!(entry_in(file, 2), json!(**entry));
 
     assert!(sent.prompt.starts_with("# Write draft 3 of decision D-1\n"));
     let earlier = sent.section("The earlier draft").expect("the section");
     assert!(earlier.starts_with("A new draft was ordered after draft 2, and yours replaces it."));
+}
+
+/// The entry of draft `draft_no` as a run puts it together again from the file.
+fn entry_in(file: &str, draft_no: u32) -> Value {
+    let after = |head: &str| {
+        let (_, part) = file.split_once(head).expect("the part");
+        let quoted = part.lines().map_while(|line| line.strip_prefix("| "));
+        quoted.collect::<Vec<_>>().join("\n")
+    };
+    let json = |head: &str| -> Value { serde_json::from_str(&after(head)).expect("JSON") };
+    let mut entry = json(&format!(
+        "the entry of draft {draft_no}, but for its `rows`, `undo_plan` and `detail_md`:\n"
+    ));
+    for option in entry["options"].as_array_mut().expect("options") {
+        assert_eq!(option.get("rows"), None);
+        let id = option["id"].as_str().expect("an id");
+        option["rows"] = json(&format!("the `rows` of option {id}:\n"));
+    }
+    entry["undo_plan"] = json("its `undo_plan`:\n");
+    entry["detail_md"] = Value::from(after("its `detail_md`:\n"));
+    entry
 }
 
 /// F2-J78: the user can answer only with the option that a mark took back.
@@ -900,6 +935,7 @@ fn a_redraft_is_told_why_the_decision_is_the_users() {
             },
             verdict: Agreement::Disagree,
             rated: Some(Rating::Fundamental),
+            irreversible_options: [].into(),
             evidence: bounded(vec![]),
             reason: words("the direction"),
         },

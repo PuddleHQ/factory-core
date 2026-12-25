@@ -91,7 +91,7 @@ pub fn finding(classification: &[Value], root_cause: &str) -> Value {
 
 /// The answer that puts the first `infrastructure` of the counted deaths of the
 /// job down to a lost host, and the others to the task.
-pub fn verdict(sim: &Sim, job: u64, infrastructure: usize) -> Value {
+pub fn death_verdict(sim: &Sim, job: u64, infrastructure: usize) -> Value {
     let counted = sim.state.jobs[&JobId(job)].counted();
     let entries = counted
         .enumerate()

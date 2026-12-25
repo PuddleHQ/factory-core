@@ -8,7 +8,7 @@
 
 use super::reviews::{self, NoReview};
 use super::rounds::{self, NoRound};
-use super::{Batch, drafts, edges, fill, investigator, name};
+use super::{Batch, drafts, edges, fill, gate, investigator, judges, name};
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
@@ -83,7 +83,13 @@ impl<'s> Later<'s> {
         match &alert.subject {
             Subject::Job { job_id } => self.replaces(*job_id) || self.is_for_nobody(*job_id),
             Subject::Host { host_id } => self.clears_host(host_id, alert).unwrap_or(false),
-            Subject::Decision { decision_id } => !drafts::has_failed(self.state, decision_id),
+            Subject::Decision { decision_id } => {
+                if alert.kind == AlertKind::DecisionDefaultTooLarge {
+                    !gate::is_wanted(self.state, decision_id)
+                } else {
+                    !drafts::has_failed(self.state, decision_id)
+                }
+            }
             Subject::Task { .. }
             | Subject::Pool { .. }
             | Subject::Pr { .. }
@@ -103,15 +109,16 @@ impl<'s> Later<'s> {
         before.is_some_and(|before| self.jobs_of(before).any(|job| job.job_id > job_id))
     }
 
-    /// Whether nobody waits for the job: a review whose row ended, a drafter
-    /// whose draft its decision does not wait for, or an investigator whose task
-    /// left the cap. An `unstick` that still waits can be cancelled, and leaves the
-    /// task where it was.
+    /// Whether nobody waits for the job: a review whose row ended, a drafter whose
+    /// draft its decision does not wait for, a judge whose decision is closed, or an
+    /// investigator whose task left the cap. An `unstick` that still waits can be
+    /// cancelled, and leaves the task where it was.
     fn is_for_nobody(&self, job_id: JobId) -> bool {
         let job = self.state.jobs.get(&job_id);
         job.is_some_and(|job| {
             reviews::has_no_row(self.state, job)
                 || drafts::is_over(self.state, job)
+                || judges::is_over(self.state, job)
                 || investigator::has_left_the_cap(self.state, job)
         })
     }
@@ -174,6 +181,7 @@ impl<'s> Later<'s> {
             Owner::Own { .. } => {
                 reviews::has_left_its_head(self.state, job)
                     || drafts::is_over(self.state, job)
+                    || judges::is_over(self.state, job)
                     || investigator::has_left_the_cap(self.state, job)
             }
         }
@@ -543,8 +551,7 @@ fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
 /// A repo that requires `review` while no runtime can give one. It stands
 /// before any review waits (F6-J35).
 fn repos_without_a_reviewer(state: &State) -> impl Iterator<Item = Alert> + '_ {
-    let choices = state.config.tiers.get(&Tier::Complex);
-    let no_reviewer = choices.is_none_or(Vec::is_empty);
+    let no_reviewer = state.config.choices(Tier::Complex).is_empty();
     state
         .repos
         .values()
@@ -706,6 +713,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(fill::alerts(state));
     out.extend(edges::alerts(state));
     out.extend(irreversible_in_force(state));
+    out.extend(judges::alerts(state));
     out.extend(investigator::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());

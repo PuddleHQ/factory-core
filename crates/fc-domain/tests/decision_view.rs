@@ -36,6 +36,7 @@ fn of(person: Person) -> View {
 fn reader(person: Person) -> Reader {
     Reader {
         person,
+        defaults_apply: true,
         time: |at| format!("+{}m", (at.0 - T0.0) / 60_000),
     }
 }
@@ -91,6 +92,10 @@ fn row(n: u64, needs: &[&str], deps: &[u64]) -> EventBody {
 
 fn easy() -> [Value; 2] {
     [option("A", "easy"), option("B", "easy")]
+}
+
+fn moderate() -> [Value; 2] {
+    [option("A", "moderate"), option("B", "easy")]
 }
 
 /// `drafted`, with fields of the entry replaced.
@@ -293,9 +298,8 @@ fn one_of_each() -> Sim {
     for id in ["D-1", "D-2", "D-4", "D-6", "D-7"] {
         fold(&mut sim, drafted(id, 1, &easy()));
     }
-    let moderate = [option("A", "moderate"), option("B", "easy")];
     for event in [
-        drafted("D-3", 1, &moderate),
+        drafted("D-3", 1, &moderate()),
         fundamental("D-1"),
         fundamental("D-4"),
         defaulted("D-6", 1, "A"),
@@ -634,7 +638,6 @@ type Scene = (&'static str, [Value; 2], Vec<EventBody>, Option<u64>);
 
 /// The states in which a decision can wait.
 fn scenes() -> Vec<Scene> {
-    let moderate = || [option("A", "moderate"), option("B", "easy")];
     let hard = || [option("A", "moderate"), option("B", "fundamental")];
     let b_first = || drafted("D-1", 2, &[option("B", "easy"), option("A", "easy")]);
     let failed = || [&[redraft("D-1")][..], &drafter_failed(2)].concat();
@@ -946,8 +949,9 @@ fn an_option_that_an_earlier_draft_found_irreversible_is_never_called_easy_to_un
     let fourth = part(4);
     assert_has(
         &fourth,
-        "  It cannot be undone, because it uses or changes passwords, keys or other secrets.\n  The \
-         reason:\n| A is easy\n",
+        "  It cannot be undone, because it uses or changes passwords, keys or other secrets.\n  \
+         Draft 2 also found that it reaches people outside the factory.\n  What this draft says \
+         about it:\n| A is easy\n",
     );
     assert_eq!(fourth.matches("Draft 2 found").count(), 1);
     for part in [second, third, fourth] {
@@ -1131,7 +1135,6 @@ fn a_page_says_how_the_task_of_the_question_ended() {
 
 #[test]
 fn a_page_says_what_the_judge_found_and_nothing_when_there_is_no_verdict() {
-    let moderate = [option("A", "moderate"), option("B", "easy")];
     let easy_words = "easy to undo later: one small change takes it back";
     let moderate_words = "some work to undo later: it takes several changes, or work that was \
                           built on it has to be done again";
@@ -1159,7 +1162,7 @@ fn a_page_says_what_the_judge_found_and_nothing_when_there_is_no_verdict() {
                 Some("something that cannot be undone"),
             ),
         ] {
-            let mut sim = with_draft(&moderate);
+            let mut sim = with_draft(&moderate());
             assert!(!page(&sim, "D-1", Person::User).contains("The judge of draft 1 "));
             fold(&mut sim, judged(1, "D-1", 1, verdict, rated));
             let rates = words.map_or_else(String::new, |words| {
@@ -1261,11 +1264,212 @@ fn a_page_tells_what_happened_in_order_with_who_and_when() {
     }
 }
 
+/// The part of the page of a draft of D-1 on one of its two options.
+fn about_option(sim: &Sim, draft_no: u32, id: &str) -> String {
+    let page = sim.state.draft_page(&"D-1".into(), draft_no, USER());
+    let page = text(&page.expect("a draft"));
+    let (_, option) = page
+        .split_once(&format!("\nOption {id}"))
+        .expect("the option");
+    let end = option
+        .find("\nOption ")
+        .or_else(|| option.find("\nWhy draft"));
+    option[..end.expect("the end")].to_owned()
+}
+
+const JUDGE_1_FOUND: &str = "  The judge of draft 1 found that it cannot be undone. This draft does \
+                             not say so.\n  What this draft says about it:\n";
+
+/// F2-J120: what the judge of an earlier draft found counts like a class there. The
+/// core applied no default, and the user reads the next draft before a final answer.
+#[test]
+fn an_option_that_the_judge_of_an_earlier_draft_found_irreversible_is_never_called_easy_to_undo() {
+    let mut sim = with_draft(&moderate());
+    fold(
+        &mut sim,
+        EventBody::DecisionMarkedIrreversible(marked("D-1", "x", Person::Driver)),
+    );
+    let rated = Some(Rating::Irreversible);
+    fold(&mut sim, judged(1, "D-1", 1, Agreement::Disagree, rated));
+    fold(
+        &mut sim,
+        EventBody::DecisionRedraftRequested(DecisionRedraft {
+            decision_id: "D-1".into(),
+            by: Person::User,
+        }),
+    );
+    fold(&mut sim, drafted("D-1", 2, &easy()));
+
+    for draft_no in [1, 2] {
+        let option = about_option(&sim, draft_no, "A");
+        assert_has(&option, JUDGE_1_FOUND);
+        assert!(!option.contains("to undo later"), "{option}");
+    }
+    let option = about_option(&sim, 2, "B");
+    assert_has(&option, "  It is easy to undo later");
+}
+
+/// F2-J97: what a judge found, on each option that it is about and on no other.
+#[test]
+fn the_page_says_of_each_option_what_the_judges_found() {
+    let direction = "  The judge of draft 1 found that it is hard to undo later: it sets the \
+                     direction, so to undo it is to start that part over. This draft does not say \
+                     so.\n  What this draft says about it:\n";
+    let some_work = "  It is some work to undo later";
+    let easy = "  It is easy to undo later";
+    let cases = [
+        (
+            judged_irreversible(1, "D-1", 1, &["B"]),
+            some_work,
+            JUDGE_1_FOUND,
+        ),
+        (
+            judged_irreversible(1, "D-1", 1, &["A"]),
+            JUDGE_1_FOUND,
+            easy,
+        ),
+        (
+            judged(1, "D-1", 1, Agreement::Disagree, Some(Rating::Fundamental)),
+            direction,
+            easy,
+        ),
+        (
+            judged(1, "D-1", 1, Agreement::Agree, Some(Rating::Easy)),
+            some_work,
+            easy,
+        ),
+        (
+            judged(1, "D-1", 1, Agreement::Failed, None),
+            some_work,
+            easy,
+        ),
+    ];
+    for (word, of_a, of_b) in cases {
+        let mut sim = with_draft(&moderate());
+        fold(&mut sim, word);
+
+        for (id, expected) in [("A", of_a), ("B", of_b)] {
+            let option = about_option(&sim, 1, id);
+            assert_has(&option, expected);
+            let lines = [JUDGE_1_FOUND, direction, some_work, easy];
+            let told = lines.iter().filter(|line| option.contains(**line));
+            assert_eq!(told.count(), 1, "{option}");
+        }
+    }
+}
+
+/// The draft says it itself, so there is nothing to add.
+#[test]
+fn a_draft_that_agrees_with_an_earlier_judge_is_not_contradicted() {
+    let mut sim = with_draft(&moderate());
+    fold(&mut sim, judged_irreversible(1, "D-1", 1, &["A"]));
+    let rated = Some(Rating::Fundamental);
+    fold(&mut sim, redraft("D-1"));
+    let own = [option_of_class("A", "easy", "paid"), option("B", "easy")];
+    fold(&mut sim, drafted("D-1", 2, &own));
+    let paid = "  It cannot be undone, because it spends money.\n  The reason:\n| A is easy\n";
+    assert_has(&about_option(&sim, 2, "A"), paid);
+
+    let mut sim = with_draft(&moderate());
+    fold(&mut sim, judged(1, "D-1", 1, Agreement::Disagree, rated));
+    fold(&mut sim, redraft("D-1"));
+    let own = [option("A", "fundamental"), option("B", "easy")];
+    fold(&mut sim, drafted("D-1", 2, &own));
+    let hard = "  It is hard to undo later: it sets the direction, so to undo it is to start that \
+                part over.\n  The reason:\n| A is fundamental\n";
+    assert_has(&about_option(&sim, 2, "A"), hard);
+}
+
+/// F2-J120: one line for each class that the draft on the page does not have.
+#[test]
+fn the_page_names_each_class_that_an_earlier_draft_found() {
+    let of_class = |class| [option_of_class("A", "easy", class), option("B", "easy")];
+    let mut sim = with_draft(&easy());
+    let later = [
+        of_class("outward"),
+        easy(),
+        of_class("outward"),
+        of_class("paid"),
+        easy(),
+        of_class("paid"),
+    ];
+    for (draft_no, options) in (2..).zip(later) {
+        fold(&mut sim, redraft("D-1"));
+        fold(&mut sim, drafted("D-1", draft_no, &options));
+    }
+
+    assert_has(
+        &about_option(&sim, 6, "A"),
+        "  Draft 2 found that it cannot be undone, because it reaches people outside the factory. \
+         This draft does not say so.\n  Draft 5 found that it cannot be undone, because it spends \
+         money. This draft does not say so.\n  What this draft says about it:\n",
+    );
+    assert_has(
+        &about_option(&sim, 7, "A"),
+        "  It cannot be undone, because it spends money.\n  Draft 2 also found that it reaches \
+         people outside the factory.\n  What this draft says about it:\n",
+    );
+}
+
+/// The page promises a default only when the gate would let it through (F2-J93).
+#[test]
+fn the_page_says_that_the_option_can_apply_by_itself_only_when_it_can() {
+    let left = |sim: &Sim, defaults_apply| {
+        let reader = Reader {
+            defaults_apply,
+            ..USER()
+        };
+        let page = text(&sim.state.decision_page(&"D-1".into(), reader).expect("D-1"));
+        let (_, after) = page.split_once("If nobody answers: ").expect("the part");
+        after.split_once(". ").expect("a sentence").0.to_owned()
+    };
+    let can = "the recommended option can apply by itself if the judge of draft 1 agrees";
+    let stays = "nothing is chosen, and D-1 stays open for as long as it takes";
+    let judging = with_draft(&moderate());
+    assert_eq!(left(&judging, true), can);
+    assert_eq!(left(&judging, false), stays);
+
+    // The verdict of an older draft is all that the newest waits for.
+    let mut older = with_draft(&moderate());
+    fold(&mut older, redraft("D-1"));
+    fold(&mut older, drafted("D-1", 2, &easy()));
+    let waits = "nothing is chosen before the judge of draft 1 has finished";
+    assert!(
+        left(&older, true).starts_with(waits),
+        "{}",
+        left(&older, true)
+    );
+    assert_eq!(left(&older, false), stays);
+
+    let mut without_a_plan = sim([raised("D-1")]);
+    let no_plan = json!({"undo_plan": null});
+    fold(
+        &mut without_a_plan,
+        drafted_with("D-1", 1, &moderate(), &no_plan),
+    );
+    assert_eq!(left(&without_a_plan, true), stays);
+
+    let mut too_large = with_draft(&moderate());
+    let subject = Subject::Decision {
+        decision_id: "D-1".into(),
+    };
+    fold(
+        &mut too_large,
+        alert(AlertKind::DecisionDefaultTooLarge, subject, "too large"),
+    );
+    assert_eq!(left(&too_large, true), stays);
+}
+
 /// The core applies the events of a step to its own state. After a restart it
 /// reads them from the log, and the page has to be the same.
 #[test]
 fn an_answer_has_its_time_in_the_step_that_records_it() {
-    let mut sim = with_draft(&easy());
+    let mut sim = Sim::ready();
+    fold(&mut sim, raised("D-1"));
+    wait_minutes(&mut sim, 1);
+    for event in left_open(1, "D-1") {
+        fold(&mut sim, event);
+    }
     sim.advance(Span::mins(3));
 
     sim.input(answered("D-1", 1, "A", Person::User));
@@ -1273,7 +1477,7 @@ fn an_answer_has_its_time_in_the_step_that_records_it() {
     assert_has(
         &page(&sim, "D-1", Person::User),
         "\nWhat happened:\n  +0m a run asked the question (job J-12)\n  +1m draft 1 was written by \
-         job J-20\n  +4m the user answered, and option \"A\" is its answer\n",
+         job J-20\n  +1m the judge of draft 1 ended\n  +4m the user answered, and option \"A\" is its answer\n",
     );
 }
 

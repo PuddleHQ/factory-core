@@ -26,7 +26,7 @@ use crate::model::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ---------- core ----------
 
@@ -641,8 +641,12 @@ pub enum Judged {
     DecisionDefault {
         subject: DraftSubject,
         verdict: Agreement,
-        /// `None` when the pass failed.
+        /// Of the recommended option. `None` when the pass failed.
         rated: Option<Rating>,
+        /// The options of the draft that no later work can undo, by this pass. The
+        /// recommended one can be rated so and not stand here (F2-J97).
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        irreversible_options: BTreeSet<OptionId>,
         evidence: WordList,
         reason: Words,
     },

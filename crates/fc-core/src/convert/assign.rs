@@ -2,7 +2,8 @@
 
 use super::prompt::render_prompt;
 use super::schema::result_schema;
-use super::{drafter, fixer, investigator, review, wire_name};
+use super::{drafter, fixer, investigator, judge, review, wire_name};
+use fc_domain::decision::{BoundedEntry, DraftSubject};
 use fc_domain::model::{FixReason, JobKind, ReviewSubject, TaskKind, TasklessWork};
 use fc_domain::payload::JudgmentRecorded;
 use fc_domain::state::{Attempt, Job, Owner, State, Task, Wait};
@@ -26,6 +27,8 @@ pub enum Assigned<'a> {
         last_verdict: Option<&'a JudgmentRecorded>,
     },
     Draft(drafter::Order<'a>),
+    /// With the entry of the draft that it judges.
+    Judge(drafter::Order<'a>, &'a BoundedEntry),
     Deaths(investigator::Order<'a>),
 }
 
@@ -54,30 +57,44 @@ impl<'a> Assigned<'a> {
                     })
                 }))
             }
-            Owner::Own { job, wait, .. } => Some(match &job.work {
-                TasklessWork::Review { subject } => Self::Review {
-                    subject,
-                    wait,
-                    row: state.row_of(&subject.pr_ref()),
-                    last_verdict: state.last_verdict(subject),
-                },
-                TasklessWork::DecisionDrafter { subject, repo } => Self::Draft(drafter::Order {
-                    state,
-                    decision: state.decisions.get(&subject.decision_id)?,
-                    draft: subject,
-                    repo,
-                    priority: state.priority_of(job),
-                    wait,
-                }),
-                TasklessWork::Investigator { subject, repo } => Self::Deaths(investigator::Order {
-                    state,
-                    deaths: subject,
-                    row: state.tasks.get(&subject.task_id)?,
-                    dead: state.jobs.get(&subject.job_id)?,
-                    repo,
-                    wait,
-                }),
-            }),
+            Owner::Own { job, wait, .. } => {
+                let of_the_draft = |subject: &'a DraftSubject, repo| {
+                    Some(drafter::Order {
+                        state,
+                        decision: state.decisions.get(&subject.decision_id)?,
+                        draft: subject,
+                        repo,
+                        priority: state.priority_of(job),
+                        wait,
+                    })
+                };
+                Some(match &job.work {
+                    TasklessWork::Review { subject } => Self::Review {
+                        subject,
+                        wait,
+                        row: state.row_of(&subject.pr_ref()),
+                        last_verdict: state.last_verdict(subject),
+                    },
+                    TasklessWork::DecisionDrafter { subject, repo } => {
+                        Self::Draft(of_the_draft(subject, repo)?)
+                    }
+                    TasklessWork::Judge { subject, repo } => {
+                        let order = of_the_draft(subject, repo)?;
+                        let draft = order.decision.drafts.get(&subject.draft_no)?;
+                        Self::Judge(order, &draft.entry)
+                    }
+                    TasklessWork::Investigator { subject, repo } => {
+                        Self::Deaths(investigator::Order {
+                            state,
+                            deaths: subject,
+                            row: state.tasks.get(&subject.task_id)?,
+                            dead: state.jobs.get(&subject.job_id)?,
+                            repo,
+                            wait,
+                        })
+                    }
+                })
+            }
         }
     }
 
@@ -89,7 +106,7 @@ impl<'a> Assigned<'a> {
             Self::Task(task, _) => Some(&task.repo),
             Self::Fix(round) => Some(&round.fix.repo),
             Self::Review { subject, .. } => Some(&subject.repo),
-            Self::Draft(order) => Some(order.repo),
+            Self::Draft(order) | Self::Judge(order, _) => Some(order.repo),
             Self::Deaths(order) => Some(order.repo),
         }
     }
@@ -148,6 +165,10 @@ pub fn assign(
         Assigned::Draft(order) => {
             let (prompt, worktree) = drafter::run(at.job_id, order, &base_branch);
             (JobKind::DecisionDrafter, prompt, worktree)
+        }
+        Assigned::Judge(order, entry) => {
+            let (prompt, worktree) = judge::run(at.job_id, order, entry, &base_branch);
+            (JobKind::Judge, prompt, worktree)
         }
         Assigned::Deaths(order) => {
             let (prompt, worktree) = investigator::run(at.job_id, order, &base_branch);
@@ -214,10 +235,12 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
         // under `dontAsk` a read inside the working directory needs no
         // approval, and one outside it is denied. A job without a task has
         // no brief to update.
-        JobKind::Review | JobKind::DecisionDrafter | JobKind::Investigator => pb::ToolProfile {
-            tools: list(&["Read", "Glob", "Grep"]),
-            allow: Vec::new(),
-            deny: Vec::new(),
-        },
+        JobKind::Review | JobKind::DecisionDrafter | JobKind::Judge | JobKind::Investigator => {
+            pb::ToolProfile {
+                tools: list(&["Read", "Glob", "Grep"]),
+                allow: Vec::new(),
+                deny: Vec::new(),
+            }
+        }
     }
 }

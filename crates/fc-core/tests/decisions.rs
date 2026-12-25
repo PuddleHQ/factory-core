@@ -84,6 +84,10 @@ fn mark(key: &str, reason: &str) -> pb::DecisionMarkRequest {
     }
 }
 
+fn step_with_defaults(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
+    fc_domain::step_with(state, input, true)
+}
+
 /// The two marks, which take the same request.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Of {
@@ -93,8 +97,9 @@ enum Of {
 
 impl Core {
     /// A core whose log holds `log`. Nothing raises a decision yet.
+    /// The default gate is open, whatever `DEFAULTS_APPLY` says.
     async fn on(log: &[EventBody]) -> Self {
-        Self::with(log, fc_domain::step).await
+        Self::with(log, step_with_defaults).await
     }
 
     async fn with(log: &[EventBody], step: Step) -> Self {
@@ -186,10 +191,11 @@ impl Core {
     }
 }
 
-/// D-1 with a draft that offers an easy A and an easy B.
-fn easy() -> Vec<EventBody> {
-    let options = [option("A", "easy"), option("B", "easy")];
-    vec![raised("D-1"), drafted("D-1", 1, &options)]
+/// D-1 with a draft that offers A and B. It waits for the driver.
+fn open() -> Vec<EventBody> {
+    let mut log = vec![raised("D-1")];
+    log.extend(left_open(1, "D-1"));
+    log
 }
 
 fn fundamental(id: &str) -> EventBody {
@@ -212,7 +218,7 @@ async fn an_answer_is_recorded_once_with_the_person_of_its_token() {
         (USER, Person::User, Actor::User),
         (DRIVER, Person::Driver, Actor::Driver),
     ] {
-        let core = Core::on(&easy()).await;
+        let core = Core::on(&open()).await;
         let with_note = pb::DecisionAnswerRequest {
             note: "keep it small".into(),
             ..answer("k1", 1, "B")
@@ -251,15 +257,15 @@ async fn recorded_after(core: &Core, seq: u64) -> Vec<&'static str> {
 #[tokio::test]
 async fn an_answer_makes_the_tasks_of_its_option_once() {
     let rows = [entry_row("r1", &[]), entry_row("r2", &["r1"])];
-    let options = [option_with_rows("A", &rows), option("B", "easy")];
+    let options = [option("A", "fundamental"), option_with_rows("B", &rows)];
     let core = Core::on(&[raised("D-1"), drafted("D-1", 1, &options)]).await;
     let before = core.last_seq();
 
-    let first = core.answer(USER, answer("k1", 1, "A")).await.unwrap();
+    let first = core.answer(USER, answer("k1", 1, "B")).await.unwrap();
     let made = recorded_after(&core, before).await;
     let after = core.last_seq();
-    let again = core.answer(USER, answer("k1", 1, "A")).await.unwrap();
-    let (_, closed) = refusal(core.answer(USER, answer("k2", 1, "A")).await);
+    let again = core.answer(USER, answer("k1", 1, "B")).await.unwrap();
+    let (_, closed) = refusal(core.answer(USER, answer("k2", 1, "B")).await);
 
     let decided = [
         "tick.clock",
@@ -308,7 +314,7 @@ async fn a_withdrawal_is_recorded_once_with_the_person_of_its_token() {
         (USER, Person::User, Actor::User),
         (DRIVER, Person::Driver, Actor::Driver),
     ] {
-        let core = Core::on(&easy()).await;
+        let core = Core::on(&open()).await;
 
         let first = core.withdraw(token, withdraw("k1")).await.unwrap();
         let again = core.withdraw(token, withdraw("k1")).await.unwrap();
@@ -335,7 +341,7 @@ async fn a_withdrawal_is_recorded_once_with_the_person_of_its_token() {
 /// command. Nobody gets the answer of another person with it.
 #[tokio::test]
 async fn a_key_that_was_used_gives_nobody_another_answer() {
-    let log = [easy(), vec![fundamental("D-1")]].concat();
+    let log = [open(), vec![fundamental("D-1")]].concat();
     let core = Core::on(&log).await;
     let seq = core.answer(USER, answer("k1", 1, "A")).await.unwrap();
     let seq = seq.event_seq;
@@ -369,7 +375,7 @@ async fn a_key_that_was_used_gives_nobody_another_answer() {
 /// A refused command records nothing, so its key is still free.
 #[tokio::test]
 async fn the_driver_answers_and_withdraws_nothing_of_the_user() {
-    let log = [easy(), vec![fundamental("D-1")]].concat();
+    let log = [open(), vec![fundamental("D-1")]].concat();
     let core = Core::on(&log).await;
     let before = core.last_seq();
 
@@ -396,7 +402,7 @@ async fn a_mark_is_recorded_once_with_the_person_of_its_token() {
         (DRIVER, Person::Driver, Actor::Driver),
     ] {
         for of in [Of::Fundamental, Of::Irreversible] {
-            let core = Core::on(&easy()).await;
+            let core = Core::on(&open()).await;
 
             let first = core.mark(token, of, mark("k1", "it is not easy")).await;
             let again = core.mark(token, of, mark("k1", "it is not easy")).await;
@@ -452,7 +458,7 @@ async fn a_redraft_makes_one_job_and_answers_a_second_time_with_the_same() {
         (USER, Person::User, Actor::User),
         (DRIVER, Person::Driver, Actor::Driver),
     ] {
-        let core = Core::on(&easy()).await;
+        let core = Core::on(&open()).await;
         let before = core.writer.state().jobs.len();
 
         let first = core.redraft(token, "k1", "D-1").await.unwrap();
@@ -500,7 +506,7 @@ async fn only_the_user_orders_a_draft_while_the_first_one_is_written() {
 /// Refused before anything is recorded, so the key stays free.
 #[tokio::test]
 async fn a_mark_and_a_redraft_need_an_open_decision_a_reason_and_a_free_key() {
-    let core = Core::on(&easy()).await;
+    let core = Core::on(&open()).await;
     let before = core.last_seq();
     let f = Of::Fundamental;
     let named = |id: &str| pb::DecisionMarkRequest {
@@ -568,7 +574,7 @@ async fn a_mark_and_a_redraft_need_an_open_decision_a_reason_and_a_free_key() {
 /// F2-J28. The note and the reason have the same limit, in bytes as JSON.
 #[tokio::test]
 async fn what_does_not_fit_is_refused_before_it_is_recorded() {
-    let core = Core::on(&easy()).await;
+    let core = Core::on(&open()).await;
     let before = core.last_seq();
     let noted = |bytes: usize| pb::DecisionAnswerRequest {
         // The quotes count too.
@@ -630,7 +636,7 @@ async fn what_does_not_fit_is_refused_before_it_is_recorded() {
 /// The CLI sends nothing else. Another client of the API can.
 #[tokio::test]
 async fn a_view_that_does_not_exist_is_refused_and_so_is_a_reader_with_no_token() {
-    let core = Core::on(&easy()).await;
+    let core = Core::on(&open()).await;
     let list = |whose: &str, sort: &str| pb::DecisionListRequest {
         whose: whose.into(),
         sort: sort.into(),
@@ -684,7 +690,7 @@ async fn a_view_that_does_not_exist_is_refused_and_so_is_a_reader_with_no_token(
 
 #[tokio::test]
 async fn a_note_of_spaces_is_no_note() {
-    let core = Core::on(&easy()).await;
+    let core = Core::on(&open()).await;
     let blank = pb::DecisionAnswerRequest {
         note: " \n".into(),
         ..answer("k1", 1, "A")
@@ -698,10 +704,10 @@ async fn a_note_of_spaces_is_no_note() {
     assert_eq!(recorded.note, None);
 }
 
-/// The rules of a later unit: a tick with a command applies the default of a
-/// decision that is the driver's.
+/// The rules of a later unit, in which a tick can end a hold: the tick of a command
+/// applies the default of a decision that is the driver's.
 fn defaults_on_the_tick(state: &mut State, input: &EventBody) -> Result<Vec<EventBody>, Unsettled> {
-    let mut decided = fc_domain::step(state, input)?;
+    let mut decided = step_with_defaults(state, input)?;
     let is_of_a_command =
         matches!(input, EventBody::TickClock(tick) if tick.trigger == TickTrigger::Input);
     let decision = &state.decisions[&DecisionId::from("D-1")];
@@ -723,7 +729,7 @@ fn defaults_on_the_tick(state: &mut State, input: &EventBody) -> Result<Vec<Even
 /// the refusal names it.
 #[tokio::test]
 async fn a_default_that_the_tick_of_a_command_applies_is_not_replaced() {
-    let core = Core::with(&easy(), defaults_on_the_tick).await;
+    let core = Core::with(&open(), defaults_on_the_tick).await;
     let before = core.last_seq();
 
     let another = refusal(core.answer(USER, answer("k1", 1, "B")).await);
@@ -823,60 +829,81 @@ impl Dice {
     }
 }
 
-/// What the core can have decided about `id` and what a person did, in an order
+/// What the core can have decided about the `n`th of `ids` and what a person did, in an order
 /// that does not have to fit. The store takes only an input after the start, so
-/// the rest is in the log that the core starts on.
-fn some_event(dice: &mut Dice, id: &str, verdict: u64) -> EventBody {
+/// the rest is in the log that the core starts on. Most drafts that need the word of
+/// a judge bring it with them, or every decision would wait for it.
+fn some_events(dice: &mut Dice, ids: &[String; 3], n: u64, verdict: u64) -> Vec<EventBody> {
+    let id = &*ids[usize::try_from(n).unwrap()];
     let draft_no = dice.pick(&[1, 1, 2]);
+    let word = |dice: &mut Dice, ratings: &[Rating]| {
+        let said = [Agreement::Agree, Agreement::Disagree, Agreement::Failed];
+        let rated = Some(dice.pick(ratings));
+        judged(verdict, id, draft_no, dice.pick(&said), rated)
+    };
     match dice.below(10) {
         0..=4 => {
-            let grades = ["easy", "easy", "easy", "moderate", "fundamental"];
+            let grades = ["easy", "easy", "moderate", "moderate", "fundamental"];
             let [a, b] = [(); 2].map(|()| dice.pick(&grades));
             let mut options = [option("A", a), option("B", b)];
             if dice.below(8) == 0 {
                 options[1] = option_of_class("B", b, "outward");
             }
             options.rotate_left(usize::from(dice.below(2) == 0));
-            drafted(id, draft_no, &options)
+            let mut events = vec![drafted(id, draft_no, &options)];
+            if options[0]["reversibility"] == "moderate" && dice.below(5) > 0 {
+                events.push(word(dice, &[Rating::Moderate]));
+            }
+            events
         }
-        5 | 6 => {
-            let ratings = [Rating::Moderate, Rating::Moderate, Rating::Irreversible];
-            let rated = Some(dice.pick(&ratings));
-            judged(verdict, id, draft_no, Agreement::Agree, rated)
-        }
-        7 => redraft(id),
-        8 => defaulted(id, draft_no, "A"),
-        _ => superseded(id, dice.pick(&["D-1", "D-2", "D-3"])),
+        5 | 6 => vec![word(
+            dice,
+            &[Rating::Moderate, Rating::Moderate, Rating::Irreversible],
+        )],
+        7 => vec![redraft(id)],
+        8 => vec![defaulted(id, draft_no, "A")],
+        _ => vec![superseded(id, dice.pick(&ids.each_ref().map(|id| &**id)))],
     }
 }
 
-/// How many decisions the driver and the user settled. It fails on one that was
-/// not theirs to settle, with the state as it was before the event.
-fn settled_by(log: Vec<Event>) -> [u32; 2] {
-    let mut counts = [0, 0];
+/// How many decisions the driver, the user and the default gate settled. It fails on
+/// one that was not theirs to settle, with the state as it was before the event.
+fn settled_by(log: Vec<Event>) -> [u32; 3] {
+    let mut counts = [0, 0, 0];
     let mut settled = BTreeSet::new();
     let mut state = State::default();
+    let mut has_started = false;
     for event in log {
+        has_started |= matches!(event.body, EventBody::CoreBooted(_));
         let (id, by, option_id) = if let EventBody::DecisionAnswered(answer) = &event.body {
             let newest = state.decisions[&answer.decision_id].newest_draft();
             assert_eq!(newest.unwrap().0, answer.draft_no, "event {}", event.seq);
             (&answer.decision_id, answer.by, Some(&answer.option_id))
         } else if let EventBody::DecisionWithdrawn(withdrawn) = &event.body {
             (&withdrawn.decision_id, withdrawn.by, None)
+        } else if let EventBody::DecisionDefaulted(default) = &event.body
+            // Before the start of the core, the log holds events that need not fit.
+            && has_started
+        {
+            let decision = &state.decisions[&default.decision_id];
+            assert_eq!(decision.state, DecisionState::Open, "event {}", event.seq);
+            assert_eq!(decision.whose(), Whose::Driver, "event {}", event.seq);
+            counts[2] += 1;
+            state.apply(&event);
+            continue;
         } else {
-            let marks = |state: &State| -> Vec<[bool; 2]> {
-                let both = |d: &Decision| [d.fundamental.is_some(), d.irreversible.is_some()];
-                state.decisions.values().map(both).collect()
+            let marks = |state: &State| -> BTreeSet<(DecisionId, bool)> {
+                let of = |d: &Decision| {
+                    let id = &d.asked.decision_id;
+                    let fundamental = d.fundamental.as_ref().map(|_| (id.clone(), true));
+                    let irreversible = d.irreversible.as_ref().map(|_| (id.clone(), false));
+                    [fundamental, irreversible]
+                };
+                state.decisions.values().flat_map(of).flatten().collect()
             };
             let before = marks(&state);
             state.apply(&event);
-            for (before, after) in before.iter().zip(marks(&state)) {
-                assert!(
-                    after >= *before && (after[1] || !before[1]),
-                    "event {}",
-                    event.seq
-                );
-            }
+            assert!(marks(&state).is_superset(&before), "event {}", event.seq);
             for decision in state.decisions.values() {
                 let is_the_users = decision.whose() == Whose::User;
                 assert!(!(is_the_users && decision.in_force().is_some() && !decision.is_closed()));
@@ -907,88 +934,112 @@ fn settled_by(log: Vec<Event>) -> [u32; 2] {
     counts
 }
 
+/// How many cores the race runs on, and how many times three decisions each has.
+const CORES: u64 = 8;
+const GROUPS: u64 = 10;
+
 /// The safeguard of the user, over the real service and its writer. In each
 /// round the driver gives two commands at the same moment as one of the two people
 /// gives a mark or orders a draft, with old drafts and with keys that were used before.
+/// A round is about one of three decisions, which can replace each other.
 #[tokio::test]
 async fn whatever_comes_at_the_same_moment_the_drivers_token_settles_nothing_of_the_user() {
-    let ids = ["D-1", "D-2", "D-3"];
-    let mut by_driver = 0;
-    let mut by_user = 0;
+    let mut settled = [0; 3];
     let mut refused = 0;
     let marks_taken = Cell::new(0);
-    for seed in 0..60 {
+    for seed in 0..CORES {
         let mut dice = Dice(seed);
-        let mut log: Vec<EventBody> = ids.map(raised).into();
-        for verdict in 1..=12 {
-            let id = dice.pick(&ids);
-            log.push(some_event(&mut dice, id, verdict));
-        }
-        let core = Core::on(&log).await;
-        for round in 0..6 {
-            let id = dice.pick(&ids);
-            let decision = core.writer.state().decisions[&DecisionId::from(id)].clone();
-            let newest = decision.newest_draft().map_or(1, |(draft_no, _)| draft_no);
-            let command = |dice: &mut Dice| {
-                let key = format!("k{}", dice.below(12));
-                let answer = pb::DecisionAnswerRequest {
-                    decision_id: id.into(),
-                    ..answer(
-                        &key,
-                        dice.pick(&[newest, newest, 1, 2]),
-                        dice.pick(&["A", "B"]),
-                    )
-                };
-                let withdraw = pb::DecisionWithdrawRequest {
-                    decision_id: id.into(),
-                    ..withdraw(&key)
-                };
-                (dice.below(8) == 0, answer, withdraw)
-            };
-            let give = async |token, (is_withdrawal, answer, withdraw)| {
-                if is_withdrawal {
-                    core.withdraw(token, withdraw).await.map(|r| r.event_seq)
-                } else {
-                    core.answer(token, answer).await.map(|r| r.event_seq)
-                }
-            };
-            let token = dice.pick(&[USER, DRIVER]);
-            let marks = (dice.below(8), format!("k{}", dice.below(12)));
-            let [first, second, third] = [(); 3].map(|()| command(&mut dice));
-            // Not each time, or nothing is left for the driver.
-            let users = async {
-                if round % 3 == 2 {
-                    give(USER, third).await.ok();
-                }
-            };
-            let (one, (), two, ()) = tokio::join!(
-                give(DRIVER, first),
-                async {
-                    let (which, key) = marks;
-                    let request = pb::DecisionMarkRequest {
-                        decision_id: id.into(),
-                        ..mark(&key, "x")
-                    };
-                    let is_taken = match which {
-                        0 => core.mark(token, Of::Fundamental, request).await.is_ok(),
-                        1 => core.mark(token, Of::Irreversible, request).await.is_ok(),
-                        2 => core.redraft(token, &key, id).await.is_ok(),
-                        _ => return,
-                    };
-                    marks_taken.set(marks_taken.get() + u32::from(is_taken));
-                },
-                give(DRIVER, second),
-                users
-            );
-            for answer in [one, two] {
-                refused += u32::from(answer.is_err());
+        let mut log = Vec::new();
+        for group in 0..GROUPS {
+            let ids = ids_of(group);
+            log.extend(ids.each_ref().map(|id| raised(id)));
+            for verdict in 1..=12 {
+                let id = dice.below(3);
+                log.extend(some_events(&mut dice, &ids, id, group * 12 + verdict));
             }
         }
-
-        let [driver, user] = settled_by(core.log().await);
-        by_driver += driver;
-        by_user += user;
+        let core = Core::on(&log).await;
+        for group in 0..GROUPS {
+            let ids = ids_of(group);
+            for round in 0..6 {
+                let id = &*ids[usize::try_from(dice.below(3)).unwrap()];
+                refused += race(&core, &mut dice, id, (group, round), &marks_taken).await;
+            }
+        }
+        let of_the_core = settled_by(core.log().await);
+        for (sum, count) in settled.iter_mut().zip(of_the_core) {
+            *sum += count;
+        }
     }
-    let counts: [u32; 4] = [by_driver, by_user, refused, marks_taken.get()];
+    let [by_driver, by_user, by_default] = settled;
+    let counts: [u32; 5] = [by_driver, by_user, by_default, refused, marks_taken.get()];
     assert!(counts.iter().all(|count| *count >= 20), "{counts:?}");
+}
+
+fn ids_of(group: u64) -> [String; 3] {
+    [1, 2, 3].map(|no| format!("D-{}", group * 3 + no))
+}
+
+/// One round about `id`. Returns how many commands of the driver were refused.
+async fn race(
+    core: &Core,
+    dice: &mut Dice,
+    id: &str,
+    (group, round): (u64, u64),
+    marks_taken: &Cell<u32>,
+) -> u32 {
+    let decision = core.writer.state().decisions[&DecisionId::from(id)].clone();
+    let newest = decision.newest_draft().map_or(1, |(draft_no, _)| draft_no);
+    let key = |dice: &mut Dice| format!("k{group}-{}", dice.below(12));
+    let command = |dice: &mut Dice| {
+        let key = key(dice);
+        let answer = pb::DecisionAnswerRequest {
+            decision_id: id.into(),
+            ..answer(
+                &key,
+                dice.pick(&[newest, newest, 1, 2]),
+                dice.pick(&["A", "B"]),
+            )
+        };
+        let withdraw = pb::DecisionWithdrawRequest {
+            decision_id: id.into(),
+            ..withdraw(&key)
+        };
+        (dice.below(8) == 0, answer, withdraw)
+    };
+    let give = async |token, (is_withdrawal, answer, withdraw)| {
+        if is_withdrawal {
+            core.withdraw(token, withdraw).await.map(|r| r.event_seq)
+        } else {
+            core.answer(token, answer).await.map(|r| r.event_seq)
+        }
+    };
+    let token = dice.pick(&[USER, DRIVER]);
+    let (which, mark_key) = (dice.below(8), key(dice));
+    let [first, second, third] = [(); 3].map(|()| command(dice));
+    // Not each time, or nothing is left for the driver.
+    let users = async {
+        if round % 3 == 2 {
+            give(USER, third).await.ok();
+        }
+    };
+    let (one, (), two, ()) = tokio::join!(
+        give(DRIVER, first),
+        async {
+            let request = pb::DecisionMarkRequest {
+                decision_id: id.into(),
+                ..mark(&mark_key, "x")
+            };
+            let is_taken = match which {
+                0 => core.mark(token, Of::Fundamental, request).await.is_ok(),
+                1 => core.mark(token, Of::Irreversible, request).await.is_ok(),
+                2 => core.redraft(token, &mark_key, id).await.is_ok(),
+                _ => return,
+            };
+            marks_taken.set(marks_taken.get() + u32::from(is_taken));
+        },
+        give(DRIVER, second),
+        users
+    );
+    u32::from(one.is_err()) + u32::from(two.is_err())
 }

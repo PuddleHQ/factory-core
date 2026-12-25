@@ -2862,9 +2862,7 @@ async fn a_judgment_is_shown_with_its_findings_by_id_and_records_nothing() {
                 ),
             ],
             previous: vec![],
-            flagged_by: String::new(),
-            flag_reason: String::new(),
-            evidence: vec![],
+            ..pb::JudgmentShowReply::default()
         }
     );
     assert_eq!(unknown, (Code::NotFound, "no judgment V-9".into()));

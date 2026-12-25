@@ -17,7 +17,7 @@ impl Board<'_> {
         let class = candidate.class();
         let default = match class.kind {
             JobKind::Worker | JobKind::Fixer => knobs::WORKER_SIZE,
-            JobKind::Review | JobKind::DecisionDrafter | JobKind::Investigator => {
+            JobKind::Review | JobKind::DecisionDrafter | JobKind::Judge | JobKind::Investigator => {
                 knobs::REVIEW_SIZE
             }
         };

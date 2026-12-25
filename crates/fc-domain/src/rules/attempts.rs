@@ -3,8 +3,8 @@
 
 use super::dispatch::token_scope;
 use super::{
-    Batch, at, death, drafts, finished, fixer, investigator, landing, name, release, reviews,
-    subject_job_failed,
+    Batch, at, death, drafts, finished, fixer, investigator, judges, landing, name, release,
+    reviews, subject_job_failed,
 };
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
@@ -192,6 +192,7 @@ pub(crate) fn results(state: &State) -> Batch {
                     TasklessWork::DecisionDrafter { .. } => {
                         drafts::result(state, job, attempt, payload)
                     }
+                    TasklessWork::Judge { .. } => judges::result(state, job, attempt, payload),
                     TasklessWork::Investigator { subject, .. } => {
                         investigator::result(state, subject, job, attempt, payload)
                     }
@@ -232,6 +233,24 @@ pub(super) fn refuse(
         reason,
     })];
     out.extend(died);
+    out
+}
+
+/// Refuses the result of a job that nobody waits for: it ends, and no run writes
+/// the result again (F2-J75).
+pub(super) fn refuse_unwanted(
+    state: &State,
+    job: &Job,
+    attempt: &Attempt,
+    reason: String,
+) -> Batch {
+    let mut out = vec![EventBody::ResultRefused(ResultRefused {
+        at: at(job, attempt),
+        refusal: ResultRefusal::Schema,
+        reason,
+    })];
+    let (cause, by) = (Cause::Cancelled, AttestedBy::Core);
+    out.extend(death(state, job, attempt, cause, by, None));
     out
 }
 

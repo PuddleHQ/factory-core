@@ -29,11 +29,28 @@ pub const HEAD2: &str = "2222222222222222222222222222222222222222";
 /// waits for a person.
 pub const STOPPED: Option<Conclusion> = Some(Conclusion::Cancelled);
 
+/// A pass of the core with the default gate open, whatever `DEFAULTS_APPLY` says:
+/// the tests of what a default does hold then too (F2-J93).
+pub fn step_with_defaults(
+    state: &mut State,
+    input: &EventBody,
+) -> Result<Vec<EventBody>, Unsettled> {
+    step_with(state, input, true)
+}
+
+/// The same of `decide`.
+pub fn decide_with_defaults(state: &State) -> Result<Vec<EventBody>, Unsettled> {
+    decide_with(state, true)
+}
+
 pub struct Sim {
     pub state: State,
     pub clock: Timestamp,
     /// Every event of the run, as the store would hold it.
     pub log: Vec<Event>,
+    /// Whether the default gate is open: it is, unless a test says otherwise. A
+    /// replay decides with `DEFAULTS_APPLY`, so a log for one takes that.
+    pub defaults_apply: bool,
 }
 
 impl Sim {
@@ -42,6 +59,7 @@ impl Sim {
             state: State::default(),
             clock: T0,
             log: Vec::new(),
+            defaults_apply: true,
         }
     }
 
@@ -175,9 +193,10 @@ impl Sim {
 
     fn pass(&mut self, body: EventBody) -> Vec<EventBody> {
         let first_seq = self.state.last_seq + 1;
-        let decisions = step(&mut self.state, &body).expect("the pass settles");
+        let decisions = step_with(&mut self.state, &body, self.defaults_apply);
+        let decisions = decisions.expect("the pass settles");
         assert_eq!(
-            decide(&self.state),
+            decide_with(&self.state, self.defaults_apply),
             Ok(vec![]),
             "decide reaches a fixpoint after {body:?}"
         );

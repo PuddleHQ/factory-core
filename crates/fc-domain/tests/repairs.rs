@@ -845,6 +845,7 @@ impl Walk {
             self.sim.input(raised(&id));
             let options = [option("A", "easy"), option("B", "easy")];
             self.sim.input(drafted(&id, 1, &options));
+            self.in_force.insert(need);
             return;
         }
         let decision = &self.sim.state.decisions[&need];
@@ -856,10 +857,6 @@ impl Walk {
             (DecisionState::Open, Whose::User) => {
                 self.in_force.insert(need);
                 answered(&id, 1, "A", Person::User)
-            }
-            (DecisionState::Open, _) => {
-                self.in_force.insert(need);
-                defaulted(&id, 1, "A")
             }
             _ => return,
         };

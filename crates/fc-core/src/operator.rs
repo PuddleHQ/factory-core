@@ -789,8 +789,21 @@ fn judgment_shown(judgment: &JudgmentRecorded) -> pb::JudgmentShowReply {
             subject, verdict, ..
         } => plain_shown(draft_name(subject), *verdict),
         Judged::DecisionDefault {
-            subject, verdict, ..
-        } => plain_shown(draft_name(subject), *verdict),
+            subject,
+            verdict,
+            rated,
+            irreversible_options,
+            evidence,
+            ..
+        } => pb::JudgmentShowReply {
+            rated: rated.map(wire_name).unwrap_or_default(),
+            irreversible_options: irreversible_options
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            evidence: evidence.to_vec(),
+            ..plain_shown(draft_name(subject), *verdict)
+        },
         Judged::Investigation {
             subject,
             verdict,
@@ -881,7 +894,9 @@ fn review_shown(
 pub(crate) fn subject_name(work: &TasklessWork) -> String {
     match work {
         TasklessWork::Review { subject } => head_name(subject),
-        TasklessWork::DecisionDrafter { subject, .. } => draft_name(subject),
+        TasklessWork::DecisionDrafter { subject, .. } | TasklessWork::Judge { subject, .. } => {
+            draft_name(subject)
+        }
         TasklessWork::Investigator { subject, .. } => deaths_name(subject.task_id, subject.job_id),
     }
 }
@@ -1282,9 +1297,9 @@ mod tests {
 
     const TASK: TaskId = TaskId(2);
 
-    /// The subject and the verdict of a judgment that is no review, as `core
-    /// judgment show` prints them.
-    fn shown(judged: Judged) -> (String, String, String) {
+    /// The subject, the verdict and what the run looked at of a judgment that is no
+    /// review, as `core judgment show` prints them.
+    fn shown(judged: Judged) -> (String, String, String, Vec<String>) {
         let reply = judgment_shown(&JudgmentRecorded {
             judgment_id: JudgmentId(3),
             job_id: JobId(9),
@@ -1294,7 +1309,37 @@ mod tests {
             (reply.judgment_id.as_str(), reply.reason.as_str()),
             ("V-3", "why")
         );
-        (reply.kind, reply.subject, reply.verdict)
+        (reply.kind, reply.subject, reply.verdict, reply.evidence)
+    }
+
+    /// F2-J97: what decides whose the decision is stands in the reply too.
+    #[test]
+    fn a_judgment_on_a_draft_is_shown_with_its_rating_and_the_irreversible_options() {
+        let shown = |rated, options: &[&str]| {
+            let reply = judgment_shown(&JudgmentRecorded {
+                judgment_id: JudgmentId(3),
+                job_id: JobId(9),
+                judged: Judged::DecisionDefault {
+                    subject: DraftSubject {
+                        decision_id: "D-1".into(),
+                        draft_no: 2,
+                    },
+                    verdict: Agreement::Disagree,
+                    rated,
+                    irreversible_options: options.iter().map(|id| (*id).into()).collect(),
+                    evidence: WordList::new(vec![]).expect("short"),
+                    reason: Words::new("why".into()).expect("short"),
+                },
+            });
+            (reply.rated, reply.irreversible_options)
+        };
+
+        let options = vec!["A".to_owned(), "B".to_owned()];
+        assert_eq!(
+            shown(Some(Rating::Irreversible), &["B", "A"]),
+            ("irreversible".to_owned(), options)
+        );
+        assert_eq!(shown(None, &[]), (String::new(), vec![]));
     }
 
     #[test]
@@ -1321,6 +1366,7 @@ mod tests {
             subject,
             verdict: Agreement::Disagree,
             rated: None,
+            irreversible_options: [].into(),
             evidence: evidence(),
             reason: reason(),
         });
@@ -1342,11 +1388,13 @@ mod tests {
         ));
 
         let line = |kind: &str, subject: &str, verdict: &str| {
-            (kind.to_owned(), subject.to_owned(), verdict.to_owned())
+            let looked_at = vec!["src/a.rs".to_owned()];
+            (kind.into(), subject.into(), verdict.into(), looked_at)
         };
+        let of_the_drafter = line("decision-draft", "D-1 draft 2", "irreversible");
         assert_eq!(
             drafted,
-            line("decision-draft", "D-1 draft 2", "irreversible")
+            (of_the_drafter.0, of_the_drafter.1, of_the_drafter.2, vec![])
         );
         assert_eq!(judged, line("decision-default", "D-1 draft 2", "disagree"));
         assert_eq!(

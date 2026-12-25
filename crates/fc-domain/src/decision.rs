@@ -412,12 +412,32 @@ impl Decision {
         if let Some(draft_no) = self.awaited_draft() {
             return Whose::Unrated(RatingJob::Drafter { draft_no });
         }
-        let mut drafts = self.drafts.iter();
-        let unjudged = drafts
-            .find(|(_, draft)| draft.verdict.is_none() && draft.entry.recommends(Grade::Moderate));
-        unjudged.map_or(Whose::Driver, |(&draft_no, _)| {
-            Whose::Unrated(RatingJob::Judge { draft_no })
-        })
+        self.unjudged_drafts()
+            .next()
+            .map_or(Whose::Driver, |draft_no| {
+                Whose::Unrated(RatingJob::Judge { draft_no })
+            })
+    }
+
+    /// The drafts that need the word of a judge and have none (§5). An older draft
+    /// is one of them: its rating counts for the decision (F2-J19).
+    pub(crate) fn unjudged_drafts(&self) -> impl Iterator<Item = u32> + '_ {
+        let unjudged = self.drafts.iter().filter(|(_, draft)| {
+            draft.verdict.is_none() && draft.entry.recommends(Grade::Moderate)
+        });
+        unjudged.map(|(&draft_no, _)| draft_no)
+    }
+
+    /// The decision as it is once each draft that needs a judge has a verdict.
+    pub(crate) fn with_each_draft_judged(&self) -> Self {
+        let mut judged = self.clone();
+        let unjudged: Vec<u32> = self.unjudged_drafts().collect();
+        for draft_no in unjudged {
+            if let Some(draft) = judged.drafts.get_mut(&draft_no) {
+                draft.verdict = Some(JudgmentId(0));
+            }
+        }
+        judged
     }
 
     /// The number of the newest draft that was ordered, until it is in. A closed
@@ -519,17 +539,22 @@ impl Decision {
             })
     }
 
-    /// The first draft before `draft_no` that found that the option cannot be
-    /// undone, and why.
-    pub(crate) fn class_before(
+    /// Each class that a draft before `draft_no` gave the option and `draft_no` does
+    /// not, with the first draft that gave it.
+    pub(crate) fn classes_before(
         &self,
         draft_no: u32,
         option_id: &OptionId,
-    ) -> Option<(u32, IrreversibleClass)> {
-        self.drafts.range(..draft_no).find_map(|(&no, draft)| {
-            let class = draft.entry.option(option_id)?.irreversible_class?;
-            Some((no, class))
-        })
+    ) -> Vec<(u32, IrreversibleClass)> {
+        let class_in = |draft: &Draft| draft.entry.option(option_id)?.irreversible_class;
+        let mut seen = vec![self.drafts.get(&draft_no).and_then(class_in)];
+        let before = self.drafts.range(..draft_no).filter_map(|(&no, draft)| {
+            let class = class_in(draft);
+            let is_new = !seen.contains(&class);
+            seen.push(class);
+            Some((no, class.filter(|_| is_new)?))
+        });
+        before.collect()
     }
 
     /// Sets the fields that the posted drafts ask for (§1.2). A draft can come
@@ -605,6 +630,14 @@ impl Decision {
     pub(crate) fn close(&mut self, no_option: Option<NoOption>, now: Timestamp) {
         self.state = DecisionState::Answered { no_option };
         self.dates.closed = Some(now);
+    }
+
+    /// Whether the option can apply with no word of a person: the decision is open,
+    /// and it is the driver's by the rating of every draft.
+    pub(crate) fn takes_default(&self, draft_no: u32, option_id: &OptionId) -> bool {
+        self.state == DecisionState::Open
+            && self.whose() == Whose::Driver
+            && self.offers(draft_no, option_id)
     }
 
     pub(crate) fn offers(&self, draft_no: u32, option_id: &OptionId) -> bool {

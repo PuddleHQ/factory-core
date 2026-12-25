@@ -1777,7 +1777,7 @@ fn looked_into() -> Sim {
         let at = start_investigator(&mut sim);
         sim.input(result(at, finding(&[], "I saw nothing"), None));
         let at = start_investigator(&mut sim);
-        let answer = verdict(&sim, 13, 3);
+        let answer = death_verdict(&sim, 13, 3);
         sim.input(result(at, answer, None));
         while sim.task_state(1) != TaskState::Running {
             sim.wait(Span::mins(1));
@@ -1796,7 +1796,7 @@ fn looked_into_in_vain() -> Sim {
     sim.start_task(1);
     reach_the_cap(&mut sim, 1);
     let at = start_investigator(&mut sim);
-    let answer = verdict(&sim, 13, 0);
+    let answer = death_verdict(&sim, 13, 0);
     sim.input(result(at, answer, None));
     sim.input(unstick(1, "smaller steps"));
     reach_the_cap(&mut sim, 1);

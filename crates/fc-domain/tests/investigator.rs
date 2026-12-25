@@ -54,7 +54,7 @@ fn looking() -> (Sim, AttemptRef) {
 fn judge(sim: &mut Sim, infrastructure: usize) -> Vec<EventBody> {
     let at = start_investigator(sim);
     let job = sim.current(1).job_id.0;
-    let answer = verdict(sim, job, infrastructure);
+    let answer = death_verdict(sim, job, infrastructure);
     sim.input(result(at, answer, None))
 }
 
@@ -357,6 +357,49 @@ fn an_investigator_without_a_model_is_an_alert_until_it_has_one() {
     sim.assert_replays();
 }
 
+/// A STOP holds the job before the search for a model does, and its end changes
+/// nothing about the config.
+#[test]
+fn a_hard_stop_does_not_hide_that_an_investigator_has_no_model() {
+    let mut sim = Sim::ready();
+    let mut last = sim.start_task(1);
+    for _ in 1..3 {
+        sim.input(death(last, Cause::InvalidResult));
+        last = sim.current(1);
+        sim.start(last);
+    }
+    let until = T0 + Span::hours(2);
+    sim.input(EventBody::StopSet(StopSet {
+        scope: StopScope::Hard,
+        until,
+        reason: "maintenance".into(),
+    }));
+
+    let decisions = sim.input(death(last, Cause::InvalidResult));
+
+    let created = investigators(&sim).pop().expect("one").0;
+    let scope = StopScope::Hard;
+    let binding = Binding::Stop { scope, until };
+    assert!(decisions.contains(&job_held(created, binding)));
+    let told = format!(
+        "J-13: 3 counted deaths, and its investigator waits: `tiers.complex` names no runtime. \
+         {WAYS_OUT}"
+    );
+    assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap), of_t1(told));
+}
+
+/// The new config counts for the next launch. A run that is there goes on.
+#[test]
+fn an_investigator_at_work_needs_no_model_in_the_config() {
+    let (mut sim, run) = looking();
+
+    sim.boot(config(None));
+
+    assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap), []);
+    sim.input(death(run, Cause::InvalidResult));
+    assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap).len(), 1);
+}
+
 #[test]
 fn a_red_pull_request_does_not_wait_for_an_investigator_without_a_model() {
     let mut sim = Sim::ready();
@@ -464,17 +507,25 @@ fn an_unstick_cancels_the_investigator_and_its_late_verdict_changes_nothing() {
     let new_run = sim.current(1);
     assert_ne!(new_run.job_id, JobId(13));
 
-    for answer in [verdict(&sim, 13, 3), json!({"schema": "nonsense"})] {
+    for answer in [death_verdict(&sim, 13, 3), json!({"schema": "nonsense"})] {
         let mut late = Sim {
             state: sim.state.clone(),
             log: sim.log.clone(),
             clock: sim.clock,
+            defaults_apply: sim.defaults_apply,
         };
         let ended = late.input(result(run, answer, None));
 
         assert_eq!(
-            ended[0],
-            classified(run, Cause::Cancelled, AttestedBy::Core, false)
+            ended[..2],
+            [
+                EventBody::ResultRefused(ResultRefused {
+                    at: run,
+                    refusal: ResultRefusal::Schema,
+                    reason: "nobody waits for this verdict any more".into(),
+                }),
+                classified(run, Cause::Cancelled, AttestedBy::Core, false)
+            ]
         );
         assert_eq!(job(&late, V).state, JobState::Cancelled);
         assert_eq!(late.state.judgments.len(), 0);
@@ -672,7 +723,7 @@ fn a_finding_has_words_for_a_person_and_not_too_many() {
 #[test]
 fn a_finding_about_something_else_than_deaths_is_refused() {
     let (mut sim, run) = looking();
-    let mut answer = verdict(&sim, 13, 1);
+    let mut answer = death_verdict(&sim, 13, 1);
     answer["payload"]["mode"] = json!("red-pr");
 
     let decisions = sim.input(result(run, answer, None));
@@ -817,12 +868,12 @@ fn a_late_verdict_beside_a_live_repair_changes_nothing() {
     let round = fix_round(&sim).expect("the repair runs");
     sim.start(round);
     let dead = sim.current(1);
-    let answer = verdict(&sim, dead.job_id.0, 3);
+    let answer = death_verdict(&sim, dead.job_id.0, 3);
 
     let decisions = sim.input(result(first, answer, None));
 
     assert_eq!(
-        decisions[0],
+        decisions[1],
         classified(first, Cause::Cancelled, AttestedBy::Core, false)
     );
     assert_eq!(sim.state.judgments.len(), 0);
@@ -857,11 +908,52 @@ fn a_task_at_its_cap_whose_pull_request_merged_is_done() {
         TransitionCause::PrsMerged
     )));
     assert!(names(&decisions).contains(&"attempt.kill_ordered"));
-    let answer = verdict(&sim, sim.current(1).job_id.0, 3);
+    let answer = death_verdict(&sim, sim.current(1).job_id.0, 3);
     sim.input(result(run, answer, None));
     assert_eq!(sim.task_state(1), done);
     assert_eq!(job(&sim, run.job_id.0).state, JobState::Cancelled);
     assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap), []);
+    sim.assert_replays();
+}
+
+/// The work of the task has not landed while one of its pull requests is open. T-1
+/// has two: the first merged while a run was at work, whose result opened another.
+#[test]
+fn a_task_at_its_cap_with_one_pull_request_merged_and_one_open_stays_blocked() {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(observed(observation(HEAD, STOPPED)));
+    sim.input(unstick(1, "red PR"));
+    let at = sim.current(1);
+    sim.start(at);
+    merged(&mut sim);
+    let branch = "task/T-1";
+    let payload = worker_payload(&json!({
+        "outcome": "finish",
+        "branch": {"name": branch, "head_sha": HEAD2},
+        "pr": {"title": "the rest", "body_md": "done"}
+    }));
+    sim.input(result(at, payload, Some(attestation(branch, HEAD2))));
+    sim.input(pr_opened(8, HEAD2));
+    let of_8 = |sim: &Sim, conclusion| {
+        let mut seen = observation(HEAD2, conclusion);
+        seen.pr = 8;
+        seen.observed_at = sim.clock;
+        seen
+    };
+    sim.input(observed(of_8(&sim, STOPPED)));
+    sim.input(unstick(1, "red PR"));
+
+    reach_the_cap(&mut sim, 1);
+
+    assert_eq!(sim.state.tasks[&TaskId(1)].prs, [pr(7), pr(8)]);
+    assert_eq!(sim.task_state(1), CAPPED);
+    assert_eq!(investigators(&sim).len(), 1);
+
+    let mut landed = of_8(&sim, Some(Conclusion::Success));
+    landed.state = PrState::Merged;
+    landed.merge_commit_sha = Some("m8".into());
+    sim.input(observed(landed));
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
     sim.assert_replays();
 }
 
@@ -946,7 +1038,7 @@ fn the_investigator_of_a_fix_row_goes_with_the_repairs() {
 
 fn judge_job(sim: &mut Sim, task: u64, infrastructure: usize) {
     let at = start_investigator(sim);
-    let answer = verdict(sim, sim.current(task).job_id.0, infrastructure);
+    let answer = death_verdict(sim, sim.current(task).job_id.0, infrastructure);
     sim.input(result(at, answer, None));
 }
 
@@ -1198,7 +1290,7 @@ impl Walk {
             1 => finding(&[entry(99, None)], "another one"),
             n => {
                 let blamed = if n == 2 { self.pick(3) } else { 3 };
-                verdict(&self.sim, deaths.job_id.0, blamed)
+                death_verdict(&self.sim, deaths.job_id.0, blamed)
             }
         };
         self.input(result(run, answer, None));

@@ -217,6 +217,13 @@ pub const READER_LIMITS: Limits = Limits {
 
 pub const REVIEW_SCHEMA: &str = "review/1";
 pub const DRAFTER_SCHEMA: &str = "decision-drafter/1";
+pub const JUDGE_SCHEMA: &str = "judge/1";
+
+/// Whether the core follows a recommendation that no person chose (flow 2 §5).
+/// With `false` every decision waits for an answer, and drafters and judges go on
+/// as before. Every pass and every page of a decision follows it (F2-J93). A change
+/// of it is a change of the rules, so it needs another `RULES_VERSION`.
+pub const DEFAULTS_APPLY: bool = true;
 pub const INVESTIGATOR_SCHEMA: &str = "investigator/1";
 
 /// `INVESTIGATORS_MAX`: how many investigators one job of a task gets, one each
@@ -272,6 +279,11 @@ pub const ROW_NAME_MAX: usize = 200;
 /// tasks that handed their work on, one decision for each step. With
 /// `MAX_FOLLOW_UPS` rows a pass has room for chains of 49 steps.
 pub const ROW_DEPS_MAX: usize = 10;
+/// The most files and the most tags of a row of a draft (F2-J98). A row that changes
+/// more can name a directory. An option of `MAX_FOLLOW_UPS` rows then always fits
+/// into the file that a judge reads.
+pub const ROW_FILES_MAX: usize = 100;
+pub const ROW_TAGS_MAX: usize = 20;
 
 /// What a job that writes no branch may do with its GitHub token (§3.9).
 pub const READ_PERMISSION: &str = "contents:read";

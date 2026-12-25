@@ -94,7 +94,7 @@ fn a_good_draft_is_posted_and_recorded_in_the_pass_of_its_result() {
 
     let entry: Entry = serde_json::from_value(good_entry()).expect("an entry");
     assert_eq!(
-        decisions,
+        decisions[..8],
         [
             EventBody::ResultApplied(ResultApplied {
                 at,
@@ -126,9 +126,10 @@ fn a_good_draft_is_posted_and_recorded_in_the_pass_of_its_result() {
                 paths: vec![],
             }),
             revoke_ordered(at),
+            defaulted("D-1", 1, "A"),
         ]
     );
-    assert_eq!(d(&sim, "D-1").state, DecisionState::Open);
+    assert_eq!(d(&sim, "D-1").state, DecisionState::Defaulted);
     assert_eq!(d(&sim, "D-1").whose(), Whose::Driver);
 }
 
@@ -493,6 +494,10 @@ fn an_entry_at_every_limit_is_posted() {
     let ten: Vec<String> = (1..=10).map(|n| format!("r{n}")).collect();
     longest["rows"][19]["deps"] = json!(ten);
     longest["rows"][1]["footprint"]["files"] = json!(["src/**", "a b/[c].rs"]);
+    let hundred: Vec<String> = (0..100).map(|n| format!("src/{n}.rs")).collect();
+    longest["rows"][2]["footprint"]["files"] = json!(hundred);
+    let twenty: Vec<String> = (10..30).map(|n| format!("tag-{n}")).collect();
+    longest["rows"][2]["required_tags"] = json!(twenty);
     let nothing = with(full_option("B", "easy", &[]), "/effort_days", json!(0));
     let mut entry = entry_of(&[longest, nothing]);
     entry["undo_plan"]["rows"] = json!(rows);
@@ -682,6 +687,7 @@ fn a_draft_is_accepted_only_when_its_row_can_start_one_day() {
             any_board(&mut Dice(seed), &mut sim);
             for dep in 1..=7 {
                 let board = || Sim {
+                    defaults_apply: true,
                     state: sim.state.clone(),
                     clock: sim.clock,
                     log: Vec::new(),
@@ -784,7 +790,6 @@ fn a_new_draft_that_leaves_out_an_option_to_keep_is_refused() {
     ];
     let mut sim = asked();
     draft(&mut sim, "D-1", 1, &of_entry(&entry_of(&first)));
-    sim.input(defaulted("D-1", 1, "A"));
     let mark = marked("D-1", "it sets the direction", Person::Driver);
     sim.input(EventBody::DecisionMarkedFundamental(mark));
     sim.input(redraft("D-1"));
@@ -808,33 +813,18 @@ fn a_new_draft_that_leaves_out_an_option_to_keep_is_refused() {
     assert_eq!((ruling.ruling_no, &ruling.option_id), (1, &"A".into()));
 }
 
-/// D-1 with a draft whose option A has the most rows with the most deps. Each
-/// dep is the first of a chain of `chain` tasks that handed their work on.
+/// D-1 with a draft whose option A has `rows_on_chains`. Its judge disagreed, so an
+/// answer decides.
 fn at_the_caps(chain: u64) -> Sim {
     let mut sim = asked();
-    let first = |n: u64| 1 + n * (chain + 1);
-    for n in 1..first(10) {
-        sim.state.apply(&Event {
-            seq: sim.state.last_seq + 1,
-            recorded_at: sim.state.now,
-            actor: Actor::Core,
-            idem_key: None,
-            body: EventBody::TaskCreated(without_area(n)),
-        });
-        let is_last = n % (chain + 1) == 0;
-        let finished_by = (!is_last).then_some(TaskId(n + 1));
-        let task = sim.state.tasks.entry(TaskId(n));
-        task.and_modify(|task| task.state = TaskState::Done { finished_by });
-    }
-    let deps: Vec<String> = (0..10).map(|n| format!("T-{}", first(n))).collect();
-    let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
-    let rows: Vec<Value> = (0..20).map(|n| row_of(&format!("r{n}"), &deps)).collect();
+    let rows = rows_on_chains(&mut sim, chain);
     let options = [
-        full_option("A", "easy", &rows),
+        full_option("A", "moderate", &rows),
         full_option("B", "easy", &[]),
     ];
     let decisions = draft(&mut sim, "D-1", 1, &of_entry(&entry_of(&options)));
     assert_eq!(refused(&decisions), None);
+    judge_draft(&mut sim, "D-1", 1, &verdict("disagree", "moderate"));
     sim
 }
 
@@ -842,37 +832,30 @@ fn at_the_caps(chain: u64) -> Sim {
 /// moves. That leaves room for the rest of the pass, and one more link does not.
 #[test]
 fn the_largest_option_settles_on_chains_of_49_tasks_that_handed_their_work_on() {
-    for ruling in [
-        answered("D-1", 1, "A", Person::User),
-        defaulted("D-1", 1, "A"),
-    ] {
-        let mut sim = at_the_caps(49);
+    let mut sim = at_the_caps(49);
 
-        let decisions = step(&mut sim.state, &ruling).unwrap();
+    let decisions =
+        step_with_defaults(&mut sim.state, &answered("D-1", 1, "A", Person::User)).unwrap();
 
-        let count = |name| names(&decisions).iter().filter(|n| **n == name).count();
-        assert_eq!(count("task.created"), 20);
-        assert_eq!(count("task.dep_changed"), 9_800);
-        let ends: Vec<TaskId> = (1..=10).map(|n| TaskId(n * 50)).collect();
-        for row in 501..=520 {
-            let deps = &sim.state.tasks[&TaskId(row)].deps;
-            assert!(deps.keys().eq(&ends), "T-{row}");
-        }
+    let count = |name| names(&decisions).iter().filter(|n| **n == name).count();
+    assert_eq!(count("task.created"), 20);
+    assert_eq!(count("task.dep_changed"), 9_800);
+    let ends: Vec<TaskId> = (1..=10).map(|n| TaskId(n * 50)).collect();
+    for row in 501..=520 {
+        let deps = &sim.state.tasks[&TaskId(row)].deps;
+        assert!(deps.keys().eq(&ends), "T-{row}");
     }
 }
 
-/// The same with longer chains: the ruling is refused each time, and nothing else.
-/// The user can choose an option with less in it, and the board goes on.
+/// The same with longer chains: the answer is refused, and nothing else. The user can
+/// choose an option with less in it, and the board goes on. `gate.rs` has the same
+/// of a default.
 #[test]
-fn longer_chains_refuse_the_ruling_and_leave_the_rest_of_the_board_as_it_is() {
+fn longer_chains_refuse_the_answer_and_leave_the_rest_of_the_board_as_it_is() {
     let mut sim = at_the_caps(50);
-    for ruling in [
-        answered("D-1", 1, "A", Person::User),
-        defaulted("D-1", 1, "A"),
-    ] {
-        let refused = step(&mut sim.state.clone(), &ruling);
-        assert_eq!(refused.unwrap_err().firing, "task.dep_changed");
-    }
+    let answer = answered("D-1", 1, "A", Person::User);
+    let refused = step_with_defaults(&mut sim.state.clone(), &answer);
+    assert_eq!(refused.unwrap_err().firing, "task.dep_changed");
 
     sim.wait(Span::hours(1));
     assert_eq!(d(&sim, "D-1").state, DecisionState::Open);
@@ -891,7 +874,6 @@ fn a_duplicate_closes_in_favour_of_the_other_in_the_pass_of_the_result() {
     let mut sim = asked();
     sim.input(raised("D-2"));
     draft(&mut sim, "D-2", 1, &good());
-    sim.input(defaulted("D-2", 1, "A"));
     sim.input(needing(1, "D-1"));
     sim.input(EventBody::DecisionMarkedFundamental(marked(
         "D-1",
@@ -1131,7 +1113,8 @@ fn a_replay_decides_the_same_about_each_draft() {
     sim.input(register("h1", 16, &[]));
 
     draft(&mut sim, "D-1", 1, &of_entry(&json!({})));
-    draft(&mut sim, "D-1", 1, &good());
+    let open = with(good_entry(), "/options/0/reversibility", json!("moderate"));
+    draft(&mut sim, "D-1", 1, &of_entry(&open));
     let late = start_drafter(&mut sim, "D-2", 1);
     sim.input(redraft("D-1"));
     draft(&mut sim, "D-1", 2, &duplicate_of("D-2"));

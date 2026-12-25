@@ -2682,11 +2682,9 @@ async fn next_assign(session: &mut Session) -> pb::Assign {
     }
 }
 
-/// Flow 2 §4, §6 and §8: a drafter writes the entry, the user answers it through
-/// the CLI, and a worker is told of the option. Nothing raises a decision yet, so
-/// the log gets that one event by hand.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
+/// A core whose log holds the question D-1, and the session of a host that runs
+/// Claude. Nothing raises a decision yet, so the log gets that one event by hand.
+async fn asked() -> (Harness, Session) {
     let (mut h, token) = enrolled_with(COMPLEX, &[]).await;
     h.stop().await;
     // The script of the fake runtime replaces the prompt.
@@ -2706,7 +2704,78 @@ async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
     h.start(None).await;
     let mut request = register_request();
     request.runtimes[0].runtime = "claude-cli".into();
-    let (_, mut session) = link(&mut client(&h).await, &token, request).await;
+    let (_, session) = link(&mut client(&h).await, &token, request).await;
+    (h, session)
+}
+
+/// Accepts and starts `assign`. `seq` is the next number of the session.
+async fn start_run(session: &mut Session, seq: &mut u64, assign: &pb::Assign) {
+    let accept = pb::Accept {
+        job_id: assign.job_id.clone(),
+        attempt: assign.attempt,
+    };
+    let started = pb::Started {
+        job_id: assign.job_id.clone(),
+        attempt: assign.attempt,
+        pgid: 4242,
+        pid: 4242,
+        worktree_path: "/work/draft/a1".into(),
+        base_sha: BASE.into(),
+        ..pb::Started::default()
+    };
+    for body in [Body::Accept(accept), Body::Started(started)] {
+        session.send(*seq, Some(body)).await;
+        *seq += 1;
+    }
+}
+
+/// Runs `assign` to its end, with `answer` as its result.
+async fn answer_run(
+    session: &mut Session,
+    seq: &mut u64,
+    assign: &pb::Assign,
+    answer: &serde_json::Value,
+) {
+    start_run(session, seq, assign).await;
+    let result = pb::Result {
+        job_id: assign.job_id.clone(),
+        attempt: assign.attempt,
+        payload_json: serde_json::to_vec(answer).unwrap(),
+        ..pb::Result::default()
+    };
+    session.send(*seq, Some(Body::Result(result))).await;
+    *seq += 1;
+}
+
+/// What a drafter answers that recommends an A of this grade, with two rows.
+fn draft_of(grade: &str) -> serde_json::Value {
+    let rows = [
+        decisions::row_of("r1", &[]),
+        decisions::row_of("r2", &["r1"]),
+    ];
+    let entry = decisions::entry_of(&[
+        decisions::full_option("A", grade, &rows),
+        decisions::full_option("B", "easy", &[]),
+    ]);
+    decisions::drafter_answer(&serde_json::json!({"entry": entry}))
+}
+
+/// The events about decisions and judgments, and the tasks that were made.
+async fn decided(h: &Harness) -> Vec<String> {
+    let events = h.events().await;
+    let mut made = types(&events);
+    made.retain(|name| {
+        let (of, _) = name.split_once('.').expect("a type has a dot");
+        ["decision", "judgment"].contains(&of) || *name == "task.created"
+    });
+    made.into_iter().map(str::to_owned).collect()
+}
+
+/// Flow 2 §4, §6 and §8: a drafter writes the entry, the user answers it through
+/// the CLI, and a worker is told of the option.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
+    let (h, mut session) = asked().await;
 
     let drafter = next_assign(&mut session).await;
     assert!(
@@ -2716,38 +2785,7 @@ async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
         "{}",
         drafter.rendered_prompt
     );
-    let rows = [
-        decisions::row_of("r1", &[]),
-        decisions::row_of("r2", &["r1"]),
-    ];
-    let entry = decisions::entry_of(&[
-        decisions::full_option("A", "fundamental", &rows),
-        decisions::full_option("B", "easy", &[]),
-    ]);
-    let answer = decisions::drafter_answer(&serde_json::json!({"entry": entry}));
-    let (job_id, attempt) = (drafter.job_id, drafter.attempt);
-    let accept = pb::Accept {
-        job_id: job_id.clone(),
-        attempt,
-    };
-    let started = pb::Started {
-        job_id: job_id.clone(),
-        attempt,
-        pgid: 4242,
-        pid: 4242,
-        worktree_path: "/work/draft/a1".into(),
-        base_sha: BASE.into(),
-        ..pb::Started::default()
-    };
-    let result = pb::Result {
-        job_id,
-        attempt,
-        payload_json: serde_json::to_vec(&answer).unwrap(),
-        ..pb::Result::default()
-    };
-    session.send(1, Some(Body::Accept(accept))).await;
-    session.send(2, Some(Body::Started(started))).await;
-    session.send(3, Some(Body::Result(result))).await;
+    answer_run(&mut session, &mut 1, &drafter, &draft_of("fundamental")).await;
     wait_for_event(&h, "decision.posted").await;
 
     let line = ["decision", "answer", "D-1", "--draft", "1", "--option", "A"];
@@ -2765,18 +2803,12 @@ async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
         prompt.contains("T-1") && prompt.contains("Move it."),
         "{prompt}"
     );
-    let decided = "### D-1\n\nThe question:\n\n| which store?\n\nThe option, chosen by the user:\n\n\
-                   | A: a title\n| \n| a summary\n";
-    assert!(prompt.contains(decided), "{prompt}");
+    let decided_by = "### D-1\n\nThe question:\n\n| which store?\n\nThe option, chosen by the \
+                      user:\n\n| A: a title\n| \n| a summary\n";
+    assert!(prompt.contains(decided_by), "{prompt}");
     assert!(prompt.contains("| keep it small\n"), "{prompt}");
-    let events = h.events().await;
-    let mut made = types(&events);
-    made.retain(|name| {
-        let (of, _) = name.split_once('.').expect("a type has a dot");
-        ["decision", "judgment"].contains(&of) || *name == "task.created"
-    });
     assert_eq!(
-        made,
+        decided(&h).await,
         [
             "decision.raised",
             "decision.posted",
@@ -2787,4 +2819,87 @@ async fn a_draft_is_posted_answered_and_carried_to_a_worker() {
             "decision.carried",
         ]
     );
+}
+
+/// Flow 2 §5: a judge reads the draft, and its word brings the option into force
+/// with no command of a person. While `DEFAULTS_APPLY` holds the gate, the driver
+/// gives the answer that it left open (F2-J93).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moderate_draft_is_judged_and_its_option_reaches_a_worker() {
+    let (h, mut session) = asked().await;
+    let mut seq = 1;
+    let drafter = next_assign(&mut session).await;
+    answer_run(&mut session, &mut seq, &drafter, &draft_of("moderate")).await;
+
+    let judge = next_assign(&mut session).await;
+    assert!(
+        judge
+            .rendered_prompt
+            .starts_with("# Judge draft 1 of decision D-1\n"),
+        "{}",
+        judge.rendered_prompt
+    );
+    let status = h.cli(&["status"]).await.unwrap();
+    assert!(status.contains(" judge D-1 draft 1 "), "{status}");
+    let agrees = decisions::judge_answer(&decisions::verdict("agree", "moderate"));
+    answer_run(&mut session, &mut seq, &judge, &agrees).await;
+    let (how, event) = if knobs::DEFAULTS_APPLY {
+        ("applied by default", "decision.defaulted")
+    } else {
+        wait_for_event(&h, "judgment.recorded").await;
+        let answer = ["decision", "answer", "D-1", "--draft", "1", "--option", "A"];
+        h.cli(&answer).await.unwrap();
+        ("chosen by the driver", "decision.answered")
+    };
+
+    let worker = next_assign(&mut session).await;
+    let prompt = &worker.rendered_prompt;
+    let decided_by = format!(
+        "### D-1\n\nThe question:\n\n| which store?\n\nThe option, {how}:\n\n| A: a title\n| \n| a \
+         summary\n"
+    );
+    assert!(prompt.contains(&decided_by), "{prompt}");
+    assert_eq!(
+        decided(&h).await,
+        [
+            "decision.raised",
+            "decision.posted",
+            "judgment.recorded",
+            "judgment.recorded",
+            event,
+            "task.created",
+            "task.created",
+            "decision.carried",
+        ]
+    );
+}
+
+/// F2-J92: nobody asks any more, so the run of the judge is ended by its host. The
+/// `Kill` is sent once: its ack settles nothing, and only the end of the run does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judge_at_work_is_killed_when_the_user_answers() {
+    let (h, mut session) = asked().await;
+    let mut seq = 1;
+    let drafter = next_assign(&mut session).await;
+    answer_run(&mut session, &mut seq, &drafter, &draft_of("moderate")).await;
+    let judge = next_assign(&mut session).await;
+    start_run(&mut session, &mut seq, &judge).await;
+    wait_for_event(&h, "attempt.started").await;
+
+    let answer = ["decision", "answer", "D-1", "--draft", "1", "--option", "B"];
+    h.cli_with("user.token", &answer).await.unwrap();
+
+    let cmd_seq = loop {
+        let msg = session.next().await.unwrap().expect("the session is open");
+        if let Some(sent @ Cmd::Kill(_)) = msg.body {
+            assert_eq!(sent, kill(&judge.job_id, "superseded"));
+            break msg.cmd_seq;
+        }
+    };
+    let applied = Body::CmdAck(pb::CmdAck { cmd_seq });
+    for body in [applied, heartbeat(), heartbeat(), heartbeat()] {
+        session.send(seq, Some(body)).await;
+        assert_eq!(session.take(1).await, [ack(seq)]);
+        seq += 1;
+    }
 }

@@ -24,7 +24,7 @@ use fc_domain::payload::{
     Agreement, DecisionPosted, DecisionRaised, Judged, TaskCreated, TaskStateChanged, TickClock,
     TickTrigger,
 };
-use fc_domain::{AttemptRef, EventBody, JobId, TaskId, Timestamp};
+use fc_domain::{AttemptRef, EventBody, JobId, TaskId, Timestamp, knobs};
 use serde_json::{Value, json};
 
 const FOR_THE_USER: &str = include_str!("fixtures/decision-for-the-user.txt");
@@ -513,4 +513,22 @@ async fn a_decision_with_many_long_drafts_can_be_read() {
         whole.lines().filter(|line| *line == "  | a").count(),
         20_000
     );
+}
+
+/// F2-J93: a page promises a default only while the core applies one.
+#[tokio::test]
+async fn the_pages_follow_the_constant_that_holds_the_gate() {
+    let options = [option("A", "moderate"), option("B", "easy")];
+    let draft = drafted("D-1", 1, &options);
+    let core = core_on(&[clock(0), asked("D-1", 1, "which store?", ""), draft]).await;
+    let told = if knobs::DEFAULTS_APPLY {
+        "the recommended option can apply by itself if the judge of draft 1 agrees"
+    } else {
+        "nothing is chosen, and D-1 stays open for as long as it takes"
+    };
+
+    for command in [&["decision", "next"][..], &["decision", "show", "D-1"]] {
+        let page = core.cli(command).await.unwrap().replace('\n', " ");
+        assert!(page.contains(told), "{page}");
+    }
 }

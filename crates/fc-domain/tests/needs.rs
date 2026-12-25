@@ -62,6 +62,13 @@ fn with_a_row(events: Vec<EventBody>) -> Sim {
     sim
 }
 
+/// D-1 with a draft that waits for the driver.
+fn open() -> Vec<EventBody> {
+    std::iter::once(raised("D-1"))
+        .chain(left_open(1, "D-1"))
+        .collect()
+}
+
 /// No event of today holds a decision, so the test sets the state.
 fn hold(sim: &mut Sim) {
     let decision = sim.state.decisions.get_mut(&"D-1".into()).unwrap();
@@ -70,20 +77,19 @@ fn hold(sim: &mut Sim) {
 
 #[test]
 fn a_row_launches_only_while_its_decision_is_in_force() {
-    let easy = || vec![raised("D-1"), draft("D-1", "easy")];
+    let default = || vec![raised("D-1"), draft("D-1", "easy")];
     let and = |mut events: Vec<EventBody>, more: EventBody| {
         events.push(more);
         events
     };
-    let default = || and(easy(), defaulted("D-1", 1, "A"));
     let cases = [
         ("no decision", vec![], false),
         ("raised", vec![raised("D-1")], false),
-        ("open", easy(), false),
+        ("open", open(), false),
         ("defaulted", default(), true),
         (
             "answered",
-            and(easy(), answered("D-1", 1, "B", Person::User)),
+            and(open(), answered("D-1", 1, "B", Person::User)),
             true,
         ),
         ("suspended", and(default(), fundamental("D-1")), false),
@@ -121,40 +127,45 @@ fn a_held_decision_lets_a_row_go_by_its_ruling_and_not_by_its_state() {
         sim.input(EventBody::TaskCreated(row(1, &["D-1"])));
         has_run(&sim, 1)
     };
-    let open = vec![raised("D-1"), draft("D-1", "easy")];
-    let steered = [open.clone(), vec![defaulted("D-1", 1, "A")]].concat();
-
-    assert!(!launches(open));
-    assert!(launches(steered));
+    assert!(!launches(open()));
+    assert!(launches(vec![raised("D-1"), draft("D-1", "easy")]));
 }
 
 #[test]
 fn a_row_launches_in_the_pass_that_brings_its_last_decision_into_force() {
     let mut sim = Sim::ready();
-    for id in ["D-1", "D-2"] {
-        sim.input(raised(id));
-        sim.input(draft(id, "easy"));
+    for body in [
+        vec![raised("D-1"), raised("D-2")],
+        left_open(1, "D-2").into(),
+    ]
+    .concat()
+    {
+        sim.input(body);
     }
     let created = sim.input(EventBody::TaskCreated(row(1, &["D-1", "D-2"])));
 
-    let first = sim.input(defaulted("D-1", 1, "A"));
+    let first = sim.input(draft("D-1", "easy"));
     let second = sim.input(answered("D-2", 1, "A", Person::Driver));
 
     assert_eq!(created, [row_held(1, waits_for(&["D-1", "D-2"]))]);
     let work_only = |id| carried(id, 1, "A", CarriedBy::WorkOnly);
-    assert_eq!(first, [work_only("D-1"), row_held(1, waits_for(&["D-2"]))]);
-    assert_eq!(second[0], work_only("D-2"));
-    assert_eq!(names(&second)[1], "job.created");
+    // The draft did not come from the drafter, which has nothing to do any more.
+    let drafter = job_finished(13, JobOutcome::Cancelled);
+    let default = defaulted("D-1", 1, "A");
+    let held = row_held(1, waits_for(&["D-2"]));
+    assert_eq!(first, [drafter, default, work_only("D-1"), held]);
+    // The judge of D-2 has nothing to do any more.
+    let after = second
+        .iter()
+        .position(|decision| *decision == work_only("D-2"));
+    let after = after.map(|carried| names(&second)[carried + 1]);
+    assert_eq!(after, Some("job.created"));
 }
 
 /// F2-J15: a mark holds what has not started, and a live attempt goes on.
 #[test]
 fn a_default_that_is_suspended_holds_its_queued_rows_again() {
-    let mut sim = with_a_row(vec![
-        raised("D-1"),
-        draft("D-1", "easy"),
-        defaulted("D-1", 1, "A"),
-    ]);
+    let mut sim = with_a_row(vec![raised("D-1"), draft("D-1", "easy")]);
     let at = sim.current(1);
     sim.start(at);
     let mut behind = row(2, &["D-1"]);
@@ -175,11 +186,7 @@ fn a_default_that_is_suspended_holds_its_queued_rows_again() {
 /// F4-J90: the next run would build further on an option that the user may refuse.
 #[test]
 fn a_handover_after_the_mark_waits_for_the_answer() {
-    let mut sim = with_a_row(vec![
-        raised("D-1"),
-        draft("D-1", "easy"),
-        defaulted("D-1", 1, "A"),
-    ]);
+    let mut sim = with_a_row(vec![raised("D-1"), draft("D-1", "easy")]);
     let first = sim.current(1);
     sim.start(first);
 
@@ -211,11 +218,7 @@ fn blocked(sim: &mut Sim, n: u64, id: &str) {
 #[test]
 fn an_unstick_passes_a_decision_that_is_not_in_force() {
     let mut sim = Sim::ready();
-    for body in [
-        raised("D-1"),
-        draft("D-1", "easy"),
-        defaulted("D-1", 1, "A"),
-    ] {
+    for body in [raised("D-1"), draft("D-1", "easy")] {
         sim.input(body);
     }
     blocked(&mut sim, 1, "D-1");
@@ -246,12 +249,12 @@ fn a_decision_that_closes_with_no_option_lets_its_rows_launch() {
 /// The second row comes after the close, so no event moved its need.
 #[test]
 fn a_need_on_a_duplicate_waits_for_the_decision_that_replaced_it() {
-    let mut sim = with_a_row(vec![raised("D-1"), raised("D-2"), draft("D-2", "easy")]);
+    let mut sim = with_a_row(vec![raised("D-1"), raised("D-2")]);
     sim.input(superseded("D-1", "D-2"));
     sim.input(EventBody::TaskCreated(row(2, &["D-1"])));
     let held = [binding(&sim, 1), binding(&sim, 2)];
 
-    sim.input(defaulted("D-2", 1, "A"));
+    sim.input(draft("D-2", "easy"));
 
     assert_eq!(held, [Some(waits_for(&["D-2"])), Some(waits_for(&["D-2"]))]);
     assert_eq!([has_run(&sim, 1), has_run(&sim, 2)], [true, true]);
@@ -263,7 +266,6 @@ fn a_need_on_a_duplicate_waits_for_the_decision_that_replaced_it() {
 fn a_row_with_a_dep_a_need_and_a_stop_names_each_when_the_one_before_it_ends() {
     let mut sim = Sim::ready();
     sim.input(raised("D-1"));
-    sim.input(draft("D-1", "easy"));
     let first = sim.start_task(1);
     let mut waits = row(2, &["D-1"]);
     waits.deps = vec![Edge::done(TaskId(1))];
@@ -279,7 +281,7 @@ fn a_row_with_a_dep_a_need_and_a_stop_names_each_when_the_one_before_it_ends() {
     let finish = worker_payload(&json!({"outcome": "finish"}));
     sim.input(result(first, finish, None));
     let undecided = binding(&sim, 2);
-    sim.input(defaulted("D-1", 1, "A"));
+    sim.input(draft("D-1", "easy"));
     let stopped = binding(&sim, 2);
 
     let deps = Binding::Deps {
@@ -300,11 +302,17 @@ fn alerts(sim: &Sim) -> Vec<(AlertKind, String)> {
     alerts.map(|a| (a.kind, a.detail.clone())).collect()
 }
 
-/// The decision `id` with the draft that its drafter wrote. No job of it is left.
-fn raised_and_drafted(sim: &mut Sim, id: &str) {
+/// The decision `id` with the draft that its drafter wrote.
+fn raised_and_drafted(sim: &mut Sim, id: &str, grade: &str) {
     sim.input(raised(id));
-    let options = ["A", "B"].map(|option| full_option(option, "easy", &[]));
+    let options = [full_option("A", grade, &[]), full_option("B", "easy", &[])];
     drafts::draft(sim, id, 1, &json!({"entry": entry_of(&options)}));
+}
+
+/// As `raised_and_drafted`, and its judge disagreed. No job of it is left.
+fn raised_and_left_open(sim: &mut Sim, id: &str) {
+    raised_and_drafted(sim, id, "moderate");
+    drafts::judge_draft(sim, id, 1, &verdict("disagree", "moderate"));
 }
 
 /// `idle` alone, since `T0`.
@@ -330,7 +338,9 @@ fn idle_names_each_decision_that_tasks_wait_for_and_whose_turn_it_is() {
 
     sim.wait(Span(1));
     let first = alerts(&sim);
-    sim.input(draft("D-2", "easy"));
+    for body in left_open(1, "D-2") {
+        sim.input(body);
+    }
 
     assert_eq!(early, []);
     assert_eq!(
@@ -355,8 +365,7 @@ fn idle_alerts(sim: &Sim) -> Vec<(AlertKind, String)> {
 fn idle_names_the_decision_of_a_blocked_row_and_not_that_of_a_running_one() {
     let mut sim = Sim::ready_with(config_with_complex(None));
     for id in ["D-4", "D-5"] {
-        raised_and_drafted(&mut sim, id);
-        sim.input(defaulted(id, 1, "A"));
+        raised_and_drafted(&mut sim, id, "easy");
     }
     sim.input(EventBody::TaskCreated(row(1, &["D-5"])));
     let at = sim.current(1);
@@ -384,7 +393,7 @@ fn idle_names_the_10_oldest_decisions_and_counts_the_others() {
         let mut sim = Sim::ready_with(config_with_complex(None));
         let ids: Vec<String> = (1..=decisions).map(|n| format!("D-{n}")).collect();
         for id in &ids {
-            raised_and_drafted(&mut sim, id);
+            raised_and_left_open(&mut sim, id);
         }
         let needs: Vec<&str> = ids.iter().map(String::as_str).collect();
         sim.input(EventBody::TaskCreated(row(1, &needs)));
@@ -410,9 +419,10 @@ fn a_decision_behind_a_wait_that_ends_by_itself_still_brings_idle() {
             until: sim.clock + Span::hours(9),
             reason: "maintenance".into(),
         }));
-        raised_and_drafted(&mut sim, "D-1");
         if ruled {
-            sim.input(defaulted("D-1", 1, "A"));
+            raised_and_drafted(&mut sim, "D-1", "easy");
+        } else {
+            raised_and_left_open(&mut sim, "D-1");
         }
         let mut stopped = row(1, &[]);
         stopped.footprint.area = "ui".into();
@@ -441,9 +451,11 @@ fn a_binding_says_whose_turn_the_decision_is() {
     }
     sim.input(fundamental("D-2"));
     sim.input(moderate("D-3"));
-    sim.input(draft("D-4", "easy"));
+    for body in left_open(1, "D-4") {
+        sim.input(body);
+    }
     sim.input(draft("D-5", "fundamental"));
-    sim.input(draft("D-6", "easy"));
+    sim.input(moderate("D-6"));
     sim.input(redraft("D-6"));
     sim.input(withdrawn("D-7"));
     let says = |sim: &Sim, id: &str| {
