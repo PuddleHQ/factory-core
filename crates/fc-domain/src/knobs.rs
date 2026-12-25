@@ -234,6 +234,11 @@ pub const REVIEW_TEXT_MAX: usize = 2_000;
 /// each red or conflicting pull request waits for a person.
 pub const FIX_ROUNDS_MAX: usize = 3;
 
+/// How often the core arms one head again that the merge queue took out, over all
+/// of GitHub's words for it (flow 6 §5, F6-J180). A word that comes a second time
+/// ends it before that.
+pub const QUEUE_REARMS_MAX: usize = 2;
+
 /// The most failed checks that the reason of a fix round names, and the most
 /// characters of each text of GitHub in it (J79). They are stored with the row.
 pub const FIX_CHECKS_MAX: usize = 50;

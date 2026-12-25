@@ -23,9 +23,9 @@ use crate::rules::{BRIEF_MAX_BYTES_SINCE, ahead};
 use crate::state::{
     Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats, Cleanup, Close,
     DeathReport, FailingEffect, Fill, GivenUp, Handover, Hold, Host, Job, KillOrder, LandingRecord,
-    Leftover, LimitHit, LimitSignal, Owner, Poll, PrIntent, ProbeHealth, ReceivedResult, Refusal,
-    Registered, Registration, Release, Removals, Repo, RepoSettings, Reservation, ReviewPost,
-    Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
+    Leftover, LimitHit, LimitSignal, NextRemoval, Owner, Poll, PrIntent, ProbeHealth,
+    ReceivedResult, Refusal, Registered, Registration, Release, Removals, Repo, RepoSettings,
+    Reservation, ReviewPost, Revoke, Run, Sample, State, Stop, Stray, Task, Token, Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -810,11 +810,14 @@ impl State {
                 }
             }
             EventBody::LanderArmRequested(e) => {
-                if let Some(record) = self.landing_at_head(&e.pr, &e.head_sha) {
-                    record.arm_requested = true;
-                }
+                self.each_landing(|state, record| {
+                    if record.pr == e.pr && record.head_sha == e.head_sha {
+                        landing::arm_requested(state, record);
+                    }
+                });
             }
             EventBody::LanderArmed(e) => {
+                let now = self.now;
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
                     // The arm is a fact about GitHub whatever the record's
                     // head and state are by now: a later disarm needs it. It
@@ -839,6 +842,9 @@ impl State {
                     // the head only this says whose arm it was (F6-J61).
                     if e.head_sha == record.head_sha && record.is_open() {
                         record.was_armed = true;
+                        if let NextRemoval::TheCores { armed_at } = &mut record.removals.next {
+                            *armed_at = Some(now);
+                        }
                     }
                     if record.is_armed() && record.state == LandingState::Green {
                         record.state = LandingState::Armed;
@@ -847,27 +853,18 @@ impl State {
             }
             EventBody::LanderDisarmRequested(e) => {
                 if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
-                    record.disarm_requested = Some(e.clone());
+                    landing::disarm_requested(record, e);
                     if e.reason == DisarmReason::NotQueued {
                         record.unqueued_arms += 1;
                     }
                 }
             }
             EventBody::LanderDisarmed(e) => {
-                let now = self.now;
-                if let Some(record) = self.landings.iter_mut().find(|l| l.pr == e.pr) {
-                    // The head is armed afresh, after its own pre-check. A
-                    // head the disarm took out of the queue did not fail there.
-                    record.auto_merge = AutoMerge::Off;
-                    record.disarm_requested = None;
-                    record.arm_ended = Some(now);
-                    record.arm_requested = false;
-                    record.was_queued = false;
-                    record.was_armed = false;
-                    if record.state == LandingState::Armed {
-                        record.state = LandingState::Green;
+                self.each_landing(|state, record| {
+                    if record.pr == e.disarm.pr {
+                        landing::disarmed(state, record, e.entry);
                     }
-                }
+                });
             }
             EventBody::PrCloseRequested(e) => {
                 let now = self.now;
@@ -1649,7 +1646,11 @@ impl State {
             was_queued: false,
             removals: Removals {
                 latest: LastRemoval::Unknown,
-                settled: false,
+                next: NextRemoval::FromBefore,
+                is_named: false,
+                came_with_entry: false,
+                is_in_doubt: false,
+                rearmed: Vec::new(),
             },
             was_armed: false,
             unqueued: None,

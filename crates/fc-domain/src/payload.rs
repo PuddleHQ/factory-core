@@ -1027,9 +1027,7 @@ impl PrObserved {
         if seen.merge_state == MergeState::Unknown {
             seen.merge_state = last.merge_state;
         }
-        if seen.last_removal == LastRemoval::Unknown {
-            seen.last_removal.clone_from(&last.last_removal);
-        }
+        seen.last_removal.fill_from(&last.last_removal);
         seen == *last
     }
 
@@ -1101,13 +1099,37 @@ pub struct LanderArm {
     pub head_sha: String,
 }
 
-/// `lander.disarm_requested` and its read-back `lander.disarmed`.
+/// `lander.disarm_requested`: the core turns auto-merge off and takes the head out
+/// of the merge queue.
 /// `head_sha` is the PR's head when the core asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanderDisarm {
     pub pr: PrRef,
     pub head_sha: String,
     pub reason: DisarmReason,
+}
+
+/// `lander.disarmed`: the read-back, with what became of an entry in the merge
+/// queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanderDisarmed {
+    #[serde(flatten)]
+    pub disarm: LanderDisarm,
+    pub entry: EntryAtDisarm,
+}
+
+/// Whether a removal that GitHub names after a disarm can be the core's own
+/// (F6-J185).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EntryAtDisarm {
+    /// The core took an entry out.
+    TakenOut,
+    /// There was none, and the core took none out.
+    NotThere,
+    /// There was none, but an earlier try can have taken one out before it failed
+    /// or the core stopped.
+    NotKnown,
 }
 
 /// `pr.close_requested`: the row of the PR ended without merging it (F6-J14).

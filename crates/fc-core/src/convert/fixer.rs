@@ -18,6 +18,7 @@ const TASK_BRIEF: &str = "task-brief.txt";
 const FINDINGS: &str = "findings.txt";
 const CHECKS: &str = "checks.txt";
 const QUEUE_REMOVAL: &str = "queue-removal.txt";
+const QUEUE_CHECKS: &str = "queue-checks.txt";
 const OWN_BRIEF: &str = "own-brief.txt";
 
 /// §5.2, F5-J120.
@@ -204,7 +205,7 @@ fn what_is_wrong(round: Round<'_>, base_branch: &str, dir: &str, files: &mut Fil
              both sides meant. Then build and run the tests: a merge without a conflict left can \
              still be wrong."
         )],
-        FixReason::QueueRemoval { reason } => {
+        FixReason::QueueRemoval { reason, checks } => {
             let why = if reason.as_str().is_empty() {
                 "GitHub gave no reason.".to_owned()
             } else {
@@ -217,45 +218,80 @@ fn what_is_wrong(round: Round<'_>, base_branch: &str, dir: &str, files: &mut Fil
                 files.add(QUEUE_REMOVAL, "GitHub's word for the reason", text);
                 format!("`{dir}/{QUEUE_REMOVAL}` holds GitHub's word for the reason.")
             };
-            vec![format!(
-                "The merge queue took that head out without a merge. {why} The queue tests a \
-                 head together with the newest {base_branch}, so one that is green by itself can \
-                 fail there. {bring_in} Do not rebase, because the push after a rebase needs \
-                 force. Then run the tests and the checks of the repo on the result, and repair \
-                 what fails."
-            )]
+            let mut wrong = vec![format!(
+                "The merge queue took that head out without a merge, and more than once. {why} By \
+                 itself the head had passed each required check. The queue builds a commit of its own \
+                 from the head, the newest {base_branch} and the pull requests before it in the \
+                 queue. {base_branch} can have moved since the head was made, so a head that \
+                 is green by itself can fail there."
+            )];
+            if checks.is_empty() {
+                wrong.push("GitHub does not name a check that failed in the queue.".to_owned());
+            } else {
+                let text = format!(
+                    "The checks that did not pass on the commit of the merge queue. {}\n{}",
+                    whose("a name from GitHub"),
+                    entries(checks)
+                );
+                files.add(
+                    QUEUE_CHECKS,
+                    "the names of the checks that failed in the queue",
+                    text,
+                );
+                wrong.push(format!(
+                    "Checks did not pass on the commit of the queue{}. `{dir}/{QUEUE_CHECKS}` \
+                     names them. {NO_LOGS}",
+                    in_runs(checks)
+                ));
+            }
+            wrong.push(format!(
+                "{bring_in} Do not rebase, because the push after a rebase needs force. Then run \
+                 the tests and the checks of the repo on the result, and repair what fails. When \
+                 nothing fails, push the merge: the new head goes to the queue again."
+            ));
+            wrong
         }
     }
 }
 
-/// The paragraph on the required checks that failed. Their names are in the
-/// file only.
-fn failed_checks(head: &str, checks: &[FailedCheck], dir: &str, files: &mut Files) -> String {
+/// What a run can do without the logs of a check.
+const NO_LOGS: &str = "Of GitHub you reach only the git remote, so you do not have their logs. The \
+    workflow files of the repo say which commands a check runs. Run those here, find the fault and \
+    repair it. When a command passes here, look for what is different there, such as a version, a \
+    time limit or the order of the tests.";
+
+/// The runs of `checks` on GitHub, in brackets.
+fn in_runs(checks: &[FailedCheck]) -> String {
     let run_ids: BTreeSet<u64> = checks.iter().filter_map(|check| check.run_id).collect();
+    if run_ids.is_empty() {
+        return String::new();
+    }
     let run_ids: Vec<String> = run_ids.iter().map(u64::to_string).collect();
-    let in_runs = if run_ids.is_empty() {
-        String::new()
-    } else {
-        format!(" (runs on GitHub: {})", run_ids.join(", "))
-    };
+    format!(" (runs on GitHub: {})", run_ids.join(", "))
+}
+
+/// Each of `checks` with its run, as a file quotes them.
+fn entries(checks: &[FailedCheck]) -> String {
     let entry = |check: &FailedCheck| {
         let run = check
             .run_id
             .map_or_else(|| "no run id".to_owned(), |id| format!("run {id}"));
         format!("\n{run}\n{}", quote(check.name.as_str()))
     };
+    checks.iter().map(entry).collect()
+}
+
+/// The paragraph on the required checks that failed. Their names are in the
+/// file only.
+fn failed_checks(head: &str, checks: &[FailedCheck], dir: &str, files: &mut Files) -> String {
     let text = format!(
         "The required checks that failed on the head {head}. {}\n{}",
         whose("a name from GitHub"),
-        checks.iter().map(entry).collect::<String>()
+        entries(checks)
     );
     files.add(CHECKS, "the names of the required checks that failed", text);
     format!(
-        "Required checks failed on that head{in_runs}. `{dir}/{CHECKS}` names them. Of \
-         GitHub you reach only the git remote, so you do not have \
-         their logs. The workflow files of the repo \
-         say which commands a check runs. Run those here, find the fault and repair it. When a \
-         command passes here, look for what is different there, such as a version, a time limit \
-         or the order of the tests."
+        "Required checks failed on that head{}. `{dir}/{CHECKS}` names them. {NO_LOGS}",
+        in_runs(checks)
     )
 }

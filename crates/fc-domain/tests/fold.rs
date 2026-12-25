@@ -434,7 +434,7 @@ fn an_arm_or_disarm_of_a_pr_with_no_landing_record_changes_nothing() {
         }),
     );
     assert_ignored(&sim.state, EventBody::LanderDisarmRequested(disarm()));
-    assert_ignored(&sim.state, EventBody::LanderDisarmed(disarm()));
+    assert_ignored(&sim.state, took_out(disarm()));
 }
 
 #[test]

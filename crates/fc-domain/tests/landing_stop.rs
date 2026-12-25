@@ -108,7 +108,7 @@ fn taken_out() -> Vec<EventBody> {
 }
 
 fn disarmed() -> EventBody {
-    EventBody::LanderDisarmed(disarm(DisarmReason::LandingStop))
+    took_out(disarm(DisarmReason::LandingStop))
 }
 
 fn owes_the_disarm(sim: &Sim) -> bool {
@@ -332,7 +332,7 @@ fn an_arm_that_was_on_its_way_when_the_stop_started_is_taken_out_once() {
     let on_stop = sim.input(stop());
     let on_read_back = sim.input(armed(HEAD));
     let shown = poll(&mut sim, waiting());
-    let off = sim.input(EventBody::LanderDisarmed(disarm(DisarmReason::NotArmed)));
+    let off = sim.input(took_out(disarm(DisarmReason::NotArmed)));
     let on_end = sim.input(stop_ends());
 
     assert_eq!(on_stop, []);
@@ -484,7 +484,7 @@ fn a_failure_of_the_queue_after_a_stop_is_still_one() {
         [alert(
             AlertKind::PrQueueFailed,
             Subject::Pr { pr: pr(7) },
-            &left(HEAD, 0, TAKEN_OUT)
+            &left(HEAD, 0, NOT_NAMED)
         )]
     );
 }

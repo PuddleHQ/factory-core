@@ -58,7 +58,7 @@ fn disarm_requested(sha: &str, reason: DisarmReason) -> EventBody {
 }
 
 fn disarmed(sha: &str, reason: DisarmReason) -> EventBody {
-    EventBody::LanderDisarmed(LanderDisarm {
+    took_out(LanderDisarm {
         pr: pr(7),
         head_sha: sha.into(),
         reason,
@@ -300,7 +300,7 @@ fn a_pr_removed_from_the_queue_is_an_alert() {
         decisions,
         vec![pr_alert(
             AlertKind::PrQueueFailed,
-            &left(HEAD, 0, TAKEN_OUT)
+            &left(HEAD, 0, NOT_NAMED)
         )]
     );
     assert_eq!(landing_state(&sim), LandingState::QueueFailed);

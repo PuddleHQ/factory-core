@@ -288,7 +288,7 @@ fn the_workers_second_head_is_not_armed_on_a_forged_review() {
     let forged = shows(&sim, HEAD2, &[("review", PASS)]);
     let on_push = sim.input(observed(auto_merge_on(forged.clone())));
     let after_push = state_of(&sim, 7);
-    let mut on_read_back = sim.input(EventBody::LanderDisarmed(LanderDisarm {
+    let mut on_read_back = sim.input(took_out(LanderDisarm {
         pr: pr(7),
         head_sha: HEAD.into(),
         reason: DisarmReason::LiveAttempt,
@@ -524,7 +524,7 @@ fn a_head_armed_before_the_ruleset_required_review_is_disarmed() {
 
     let on_ruleset = sim.input(requiring(&["ci", "review"]));
     let unreviewed = state_of(&sim, 7);
-    let on_read_back = sim.input(EventBody::LanderDisarmed(LanderDisarm {
+    let on_read_back = sim.input(took_out(LanderDisarm {
         pr: pr(7),
         head_sha: HEAD.into(),
         reason: DisarmReason::Unreviewed,

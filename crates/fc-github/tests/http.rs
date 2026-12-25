@@ -1452,14 +1452,44 @@ async fn the_merge_state_is_read_for_each_tracked_pr_and_not_for_the_list() {
     assert!(query.contains("m20: pullRequest(number: 20) { mergeStateStatus }"));
 }
 
+/// A removal as GitHub shows it, with these checks on the commit of the queue.
+fn removal_with(checks: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "createdAt": "2026-12-24T01:19:03Z",
+        "reason": "failed_checks",
+        "beforeCommit": {"statusCheckRollup": {"contexts": {"nodes": checks}}}
+    })
+}
+
 /// The answers are GitHub's own, but for the two that name no reason and no
-/// time (2026-12-24, PR 107 of this repository and one that no queue ever held).
+/// time and the last two (2026-12-24, PR 107, 34 and 50 of this repository and
+/// one that no queue ever held). `beforeCommit` is the commit of the queue, and
+/// null when the queue could build none.
 #[tokio::test]
 async fn the_last_removal_from_the_merge_queue_is_read_for_each_tracked_pr() {
     let removed = |at: &str, reason: &str| LastRemoval::Removed {
         at: at.into(),
         reason: reason.into(),
+        failed: Vec::new(),
     };
+    let run = |name: &str, conclusion: &str, id: u64| {
+        json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED",
+            "conclusion": conclusion, "databaseId": id})
+    };
+    let failed = |name: &str, conclusion, run_id| Check {
+        name: name.into(),
+        required: false,
+        conclusion: Some(conclusion),
+        run_id,
+    };
+    let of_the_queue = json!([
+        run("checks", "SUCCESS", 71),
+        run("mutants (4/5)", "FAILURE", 72),
+        run("mutants (0/1)", "CANCELLED", 73),
+        {"__typename": "CheckRun", "name": "still runs", "status": "IN_PROGRESS",
+            "conclusion": null, "databaseId": 74},
+        {"__typename": "StatusContext", "context": "review", "state": "ERROR"}
+    ]);
     let list = |events: serde_json::Value| json!({"timelineItems": {"nodes": events}});
     let at = "2026-12-24T01:19:03Z";
     let answers = [
@@ -1475,6 +1505,26 @@ async fn the_last_removal_from_the_merge_queue_is_read_for_each_tracked_pr() {
         (
             list(json!([{"reason": "failed_checks"}])),
             LastRemoval::Unknown,
+        ),
+        (
+            list(json!([{"createdAt": at, "reason": "merge_conflict", "beforeCommit": null}])),
+            removed(at, "merge_conflict"),
+        ),
+        (
+            list(json!([removal_with(&of_the_queue)])),
+            LastRemoval::Removed {
+                at: at.into(),
+                reason: "failed_checks".into(),
+                failed: vec![
+                    failed("mutants (4/5)", Conclusion::Failure, Some(72)),
+                    failed("mutants (0/1)", Conclusion::Cancelled, Some(73)),
+                    failed("review", Conclusion::Failure, None),
+                ],
+            },
+        ),
+        (
+            list(json!([removal_with(&json!([{"name": "of no kind"}]))])),
+            removed(at, "failed_checks"),
         ),
         (json!({"timelineItems": null}), LastRemoval::Unknown),
         (json!(null), LastRemoval::Unknown),
@@ -1495,7 +1545,7 @@ async fn the_last_removal_from_the_merge_queue_is_read_for_each_tracked_pr() {
     .await;
 
     let snapshot = client(&base)
-        .observe(&repo(), "master", &[1, 2, 3, 4, 5, 6])
+        .observe(&repo(), "master", &[1, 2, 3, 4, 5, 6, 7, 8, 9])
         .await
         .unwrap();
 
@@ -1505,7 +1555,9 @@ async fn the_last_removal_from_the_merge_queue_is_read_for_each_tracked_pr() {
         query.contains(
             "q6: pullRequest(number: 6) { timelineItems(last: 1, itemTypes: \
              [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent \
-             { createdAt reason } } } }"
+             { createdAt reason beforeCommit { statusCheckRollup { contexts(first: 100) { nodes { \
+             __typename ... on CheckRun { name status conclusion databaseId } \
+             ... on StatusContext { context state } } } } } } } } }"
         ),
         "{query}"
     );

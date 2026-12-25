@@ -78,7 +78,7 @@ fn disarm_requested(reason: DisarmReason) -> EventBody {
 }
 
 fn disarmed(reason: DisarmReason) -> EventBody {
-    EventBody::LanderDisarmed(disarm(reason))
+    took_out(disarm(reason))
 }
 
 fn left_out() -> Vec<EventBody> {

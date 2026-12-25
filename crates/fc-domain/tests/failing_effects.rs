@@ -435,7 +435,7 @@ fn a_failing_disarm_raises_its_own_alert_after_two_minutes_and_is_never_given_up
     let on_boot = sim.boot(config(None));
     let owed = is_owed(&sim, &disarm);
     let alerts = sim.state.alerts.clone();
-    let on_disarmed = sim.input(EventBody::LanderDisarmed(LanderDisarm {
+    let on_disarmed = sim.input(took_out(LanderDisarm {
         pr: pr(7),
         head_sha: HEAD2.into(),
         reason: DisarmReason::HeadMoved,

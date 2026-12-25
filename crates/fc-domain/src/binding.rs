@@ -164,8 +164,19 @@ pub enum RepairHold {
     Unread,
     /// Its checks run again, or it can merge.
     NotRed,
-    /// The merge queue took the head out.
+    /// A person took the head out of the merge queue, or emptied it.
     TakenOut,
+    /// A person or the core itself took it out: an earlier try of the core ended
+    /// without GitHub's answer.
+    TakenOutInDoubt,
+    /// The merge queue took the head out, and GitHub has not said why.
+    NotNamed,
+    /// The merge queue took the head out, and by itself the head does not pass
+    /// what it needs to go back.
+    NotGreen,
+    /// The merge queue took the head out twice for checks that were stopped or
+    /// never ran there.
+    StoppedInQueue,
     /// The checks that did not pass were stopped or never ran.
     Stopped,
     /// The integration branch is red itself.
@@ -178,7 +189,13 @@ impl RepairHold {
     /// Whether nothing but a person or a red integration branch ends it.
     pub(crate) fn is_for_a_person(&self) -> bool {
         match self {
-            Self::TakenOut | Self::Stopped | Self::RedBranch { .. } => true,
+            Self::TakenOut
+            | Self::TakenOutInDoubt
+            | Self::NotNamed
+            | Self::NotGreen
+            | Self::StoppedInQueue
+            | Self::Stopped
+            | Self::RedBranch { .. } => true,
             Self::Unread | Self::NotRed | Self::Behind { .. } => false,
         }
     }
@@ -189,7 +206,31 @@ impl RepairHold {
             Self::Unread => format!("waits for an answer of GitHub about {pr}"),
             Self::NotRed => format!("waits for the checks of {pr}, which is not red now"),
             Self::TakenOut => {
-                "the merge queue took the head out, and no repair starts for that".to_owned()
+                "a person took the head out of the merge queue, so the core does not put it back. \
+                 Add it to the queue on GitHub to land it"
+                    .to_owned()
+            }
+            Self::TakenOutInDoubt => {
+                "the head left the merge queue while the core was to take it out, and the core \
+                 does not know whether a person did it, so it does not put it back. Add it to the \
+                 queue on GitHub to land it"
+                    .to_owned()
+            }
+            Self::NotNamed => {
+                "the merge queue took the head out, and GitHub has not said why. The core goes on \
+                 once it does"
+                    .to_owned()
+            }
+            Self::NotGreen => {
+                "the merge queue took the head out, and since then a required check or the review \
+                 of the head is missing. The core goes on once they pass, but \
+                 it starts no review of a head that the queue took out"
+                    .to_owned()
+            }
+            Self::StoppedInQueue => {
+                "the checks that did not pass in the merge queue were stopped or never ran, and no \
+                 change of the code helps against that. Add the head to the queue on GitHub again"
+                    .to_owned()
             }
             Self::Stopped => {
                 "the checks that did not pass were stopped or never ran, and no change of the code \

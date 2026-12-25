@@ -126,7 +126,7 @@ the row otherwise:
   round can take several attempts, and the head that a later one starts from can be the
   push of an earlier one, so only the row can say which head the fix has to move
   (**judgment**, J79). The `reason` is `block` with the id of the judgment, `checks`,
-  `conflict`, or `queue-removal` with GitHub's word for it. The `checks` stand beside it and not in
+  `conflict`, or `queue-removal` with GitHub's word for it and the checks that failed in the queue. The `checks` stand beside it and not in
   it, because a head can be in conflict and red at once. A check has its name and its
   run id. The row keeps the reason because the PR can move on before a later attempt
   starts. It names at most FIX_CHECKS_MAX (50) checks, and each text of GitHub is cut to
@@ -273,12 +273,11 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    A new round closes the earlier fixer row `done` with `finished_by` the new one, and
    one row at a time writes the branch ([flow 6 §7](flow-06-landing.md#7-done-semantics),
    **judgment**, F6-J161).
-   **Built** [MWE]: the core starts a round by itself for a `block`, a failed required check and a
-   conflict, in the pass that records it. A head gets one round, and a pull request at most 3
+   **Built** [MWE]: the core starts a round by itself for a `block`, a failed required check, a
+   conflict, and a head that the merge queue took out again after an arm, in the pass that records it. A head gets one round, and a pull request at most 3
    (`FIX_ROUNDS_MAX`; with 0 the core starts none). When a round starts, and which reds get none, is
-   in [flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red) (**judgment**, F6-J170 to F6-J176).
-   Not built: a round for a head that the merge queue took out, the investigator and the redesign
-   escalation. Until they are, the alert `pr-red` asks for a person after the third round.
+   in [flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red) (**judgment**, F6-J170 to F6-J183).
+   Not built: the investigator and the redesign escalation. Until they are, the alert `pr-red` asks for a person after the third round.
 2. **Counting** (confirmed 2026-12-19 (defaults review), J11). The core counts the
    fixer rows it created for the PR (`fix_of`, J79) — per PR, across all of
    that PR's heads, not per head — from its own store; a dispatched
@@ -314,7 +313,8 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
 4. **Re-arm and re-land limits.** A queue-removed PR whose head is green is re-armed;
    a head is re-landed at most once (one try per head); re-arming stops after **2
    identical queue removals** of one head (T-2870 — fix-unattended once re-armed a
-   PR about ten times while the real failure sat in the merge-group run).
+   PR about ten times while the real failure sat in the merge-group run). What a removal is, and what a
+   person's removal does, is in [flow 6 §5](flow-06-landing.md#5-arming-and-the-merge-queue) (F6-J180, F6-J181).
 5. **What "done" means for a fix.** The fix counts only once the next run on develop
    is green (dispatch-only or scheduled workflows: start one yourself); the fixer
    ends only after the PR head is the commit it meant to push, attested by the
