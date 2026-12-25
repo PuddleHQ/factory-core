@@ -60,7 +60,8 @@ the first difference and exits 0.
   fixpoint (calling it again on the state with its own output applied returns
   nothing). No input makes it panic. A pass of more than 10,000 decisions ends
   as `Unsettled`: the store records nothing of it and records `input.refused`
-  in the input's place (J124). When the `tick.clock` in front of an input is
+  in the input's place (J124). A default that makes the pass too large is taken
+  back first, and its alert comes on top of the limit (F2-J94). When the `tick.clock` in front of an input is
   the pass that does not settle, the input is not at fault: it is not
   recorded, and the core stops (J131).
 - Ids are allocated from state (`J-<n>` from the next event seq, F5-J1), never

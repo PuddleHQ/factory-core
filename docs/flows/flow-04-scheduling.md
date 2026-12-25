@@ -787,7 +787,7 @@ same pass changes nothing, because the core records after the walk.
   for room (`reservation`), a small job that takes the last slot changes them all to
   `runtime`, and the end of that job changes them all back.
 - **The limit.** A pass may make 10,000 decisions, and every decision of the pass counts, not
-  only `queue.held`. So fewer than 10,000 waiting rows can reach it:
+  only `queue.held`. Only the alert on a default that the pass took back comes on top (F2-J94). So fewer than 10,000 waiting rows can reach it:
   - *An alert per row.* When a host registers with too little room for the rows, each row gets
     `queue.held` and the alert `unfittable`. About 5,000 rows reach the limit. An alert
     `reservation-wait` on each row does the same: when a shared fact then takes those rows to
