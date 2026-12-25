@@ -183,7 +183,9 @@ fn filled(text: &str) -> Vec<String> {
 /// ones are.
 fn wrapped(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
-    std::iter::from_fn(move || {
+    // Each part takes a character, so the length bounds the parts. A mistake in
+    // the width then fails a test, where a loop without an end takes all memory.
+    (0..=text.len()).map_while(move |_| {
         let text = rest?;
         let mut columns = 0;
         let too_far = text.char_indices().find(|(_, c)| {
