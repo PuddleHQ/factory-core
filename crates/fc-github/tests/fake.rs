@@ -90,6 +90,7 @@ async fn a_pr_goes_through_ci_the_queue_and_merges_when_armed() {
         queued.prs[0].queue_entry,
         Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: Some("2000-07-01T00:00:00Z".into()),
             commit_sha: Some(QUEUE_COMMIT.into()),
         })
     );
@@ -497,6 +498,7 @@ async fn disarming_or_dequeueing_keeps_a_pr_out_of_the_merge() {
         queued.prs[0].queue_entry,
         Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: Some("2000-07-01T00:00:00Z".into()),
             commit_sha: Some(QUEUE_COMMIT.into()),
         })
     );
@@ -1326,6 +1328,7 @@ async fn an_entry_without_a_commit_waits_until_the_queue_names_one() {
         seen.prs[0].queue_entry,
         Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: Some("2000-07-01T00:00:00Z".into()),
             commit_sha: None,
         })
     );

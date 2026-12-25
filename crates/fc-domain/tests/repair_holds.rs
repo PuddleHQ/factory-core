@@ -421,6 +421,7 @@ fn no_repair_goes_on_for_a_head_that_the_merge_queue_took_out() {
     sim.input(death(first, Cause::Network));
     let entry = QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     };
     show(&mut sim, 7, HEAD, |shown| {
@@ -432,6 +433,7 @@ fn no_repair_goes_on_for_a_head_that_the_merge_queue_took_out() {
 
     show_running(&mut sim, 7, HEAD);
     sim.wait(Span::hours(3));
+    show_running(&mut sim, 7, HEAD);
 
     assert_eq!(while_queued, (Some(NOT_RED.to_owned()), 0));
     assert_eq!((held(&sim, 2), runs(&sim, 2)), (Some(NOT_NAMED.into()), 1));

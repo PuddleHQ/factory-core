@@ -58,7 +58,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 34;
+pub const RULES_VERSION: u32 = 35;
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another

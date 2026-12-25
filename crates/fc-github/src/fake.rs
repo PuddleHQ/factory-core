@@ -315,6 +315,11 @@ impl FakePr {
         self.queue_commit = None;
     }
 
+    /// Half a year after the last removal.
+    fn enqueued_at(&self) -> String {
+        format!("{}-07-01T00:00:00Z", 2000 + self.removals.len())
+    }
+
     /// The fake has no clock, so each removal is a year after the one before.
     fn last_removal(&self) -> LastRemoval {
         self.removals
@@ -609,6 +614,7 @@ impl FakeRepo {
             auto_merge: pr.auto_merge,
             queue_entry: pr.queued.then(|| QueueEntry {
                 state: "QUEUED".into(),
+                enqueued_at: Some(pr.enqueued_at()),
                 commit_sha: pr.queue_commit.clone(),
             }),
             last_removal: pr.last_removal(),

@@ -3904,6 +3904,7 @@ async fn another_commit_of_the_queue_entry_alone_is_news() {
     let entry = |sha: &str| {
         Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: Some("2000-07-01T00:00:00Z".into()),
             commit_sha: Some(sha.to_owned()),
         })
     };
@@ -4178,6 +4179,7 @@ async fn an_entry_that_is_gone_before_the_core_takes_it_over_stays_out() {
     };
     shown.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: Some("2000-07-01T00:00:00Z".into()),
         commit_sha: None,
     });
     input(&writer, EventBody::GhPrObserved(shown)).await;

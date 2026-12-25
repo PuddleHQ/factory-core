@@ -41,6 +41,7 @@ fn queued() -> PrObserved {
     PrObserved {
         queue_entry: Some(QueueEntry {
             state: "AWAITING_CHECKS".into(),
+            enqueued_at: None,
             commit_sha: None,
         }),
         ..free()
@@ -475,6 +476,7 @@ fn a_failure_of_the_queue_after_a_stop_is_still_one() {
     sim.wait(Span::secs(60));
     poll(&mut sim, queued());
 
+    poll(&mut sim, free());
     let out = poll(&mut sim, free());
 
     assert_eq!(settles, [false, true]);

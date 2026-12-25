@@ -87,7 +87,7 @@ When several states fit, the first of this order holds: `merged` or `merged-else
 
 **GitHub observation** — `{repo, pr, head_sha, base, state, mergeable, checks[{name,
 required, conclusion, run_id}], merge_state, auto_merge (on or off; GitHub names no head for it),
-queue_entry{state, commit_sha? [MWE]}, last_removal, merge_commit_sha?, changed_files? [MWE],
+queue_entry{state, enqueued_at?, commit_sha? [MWE]}, last_removal, merge_commit_sha?, changed_files? [MWE],
 observed_at}`, where `observed_at` is the time at which the core asked (F6-J62), recorded as an event before any rule reads it (confirmed: merges
 reconciled from GitHub as recorded events, G9; J47).
 
@@ -166,6 +166,12 @@ merge queue (GraphQL `mergeQueueEntry.headCommit`), or null while GitHub names n
 core posts its verdict there too (§3.3). It is the commit of the queue's ref (verified,
 2026-12-23: for PR 34 of this repo in the state `AWAITING_CHECKS` it was the commit of
 `gh-readonly-queue/master/pr-34-<base sha>`, and `baseCommit` was the sha in that name).
+
+`queue_entry.enqueued_at` is when GitHub put the head in the queue (GraphQL `mergeQueueEntry.enqueuedAt`, which
+GitHub's schema never leaves null). The core compares it only with the time of a removal, which is on the same clock
+(§5, F6-J193). On 4 PRs of `NixOS/nixpkgs` and this repository it was the time of the `AddedToMergeQueueEvent` in the
+timeline 3 times, and one second before it once (read 2026-12-25). That second does no harm: a removal from before
+the entry would have to fall in it to count. An event stored before v7 has none.
 A new commit is news, also when nothing else about the PR changed.
 
 `changed_files` is the complete list of the paths that the PR touches, sorted, or **unknown**
@@ -1116,6 +1122,9 @@ point fails the start of the core and of the daemon.
    STOP, with a check that still runs, or when the pre-check refuses the head, the core leaves such an entry alone.
 5. A removal that the core sees only after a restart, two between two polls, one and a merge in one
    poll, an old answer that still shows the entry, one that GitHub names later: each counts once or not at all.
+   GitHub names an older removal beside the next entry, or only after its end, and a person took that entry out: no arm
+   and no round, also when a check turned red in the queue (F6-J193). One answer without the entry and without a
+   removal, and then the merge: no alert.
 6. Under a landing STOP the arm waits, and under one of the repairs the round. Under a hard one the arm goes on. The
    core's own disarm is no removal. A person took the head out before that disarm, during it, or right after it: no arm
    when the STOP ends. The core stopped or lost GitHub's answer in between: no arm, and an alert.
@@ -1426,9 +1435,12 @@ that has a landing record but no running task.
     22 s after it said merged (observed 2026-12-24). As a removal that counts, it would be a false alert.
   - **An earlier head's removal** does not count. The first answer about a head says what was there
     before its arm. If that answer does not say it, or is older than the record, the first later one
-    that GitHub names is only held.
+    that GitHub names is only held. It counts if a poll showed an entry of the head and the removal is later than
+    that (F6-J193).
   - **An old answer** counts for nothing, and the entry that it shows ended with the known removal. The record
     keeps the latest removal, also across heads.
+  - **A removal from before the entry** says nothing of how that entry ended (**judgment**, F6-J193). GitHub can
+    name it beside the entry, or only after the entry is gone. The core then waits for the removal of the entry itself.
   - **An answer that shows the entry and names its removal** counts once the entry is gone.
   - **While GitHub does not say it**, the core still arms such a head again at each poll with no alert,
     until an answer names a removal (open).
@@ -1494,7 +1506,7 @@ that has a landing record but no running task.
   | `merge_conflict`, `invalid_merge_commit` | the queue: the head does not merge with what is before it | the head is armed again | a round, which waits for no other one and for no branch |
   | `manual`, `queue_cleared` | a person | nothing. `pr-queue-failed` says so | nothing |
   | `merged` | the queue | no removal | — |
-  | not said yet | not known | nothing. `pr-queue-failed` says so, until GitHub says it | — |
+  | not said yet, or only one from before the entry | not known | nothing. `pr-queue-failed` says so from the second answer without the entry on, until GitHub says it | — |
 
   - **Green by itself.** Only a head that passes its required checks, its review and the pre-check is armed
     again. One that is red, blocked or in conflict gets its round at once, with that as the reason. While a
@@ -1510,7 +1522,9 @@ that has a landing record but no running task.
   - **An arm that is not counted.** What the core itself takes out is no removal (F6-J185), and the head is
     armed as after any disarm. Each needs a disarm before it, so this is no loop.
   - **Before GitHub names the removal** no round starts, also when the head is red, blocked or in conflict: a person can have
-    taken it out. If GitHub never names it, `pr-queue-failed` keeps saying that the core goes on once it does.
+    taken it out. The alert comes with the second answer that shows no entry, and says to add the head to the queue on
+    GitHub. After the first one the head can be merged, with GitHub about to show it. If GitHub never names the removal, the head stays out until somebody does that, a new head comes, or
+    somebody runs `core task unstick` (F6-J193).
   - **A person's word is the last one** (F6-J181). The head stays out until somebody puts it in the queue on
     GitHub, a new head comes, or somebody runs `core task unstick`. No round starts meanwhile, also when the head
     is red or in conflict: its new head would go to the queue.
@@ -2187,7 +2201,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `pr.head_attested` | decision | core | `repo`, `number`, `head_sha`, `job_id`, `attempt` — a fixer's (or `red`-mode investigator's) new head (J93). The landing record keeps the last one |
 | `pr.close_requested` / `pr.closed` | decision / read-back | core | `task_id`, `repo`, `number`, `head_sha`, `reason`: `finished-by` or `dropped` (F6-J14). `pr.closed` has the head that GitHub closed or merged, and `merge_commit_sha`, which is set when GitHub merged first (F6-J143) [MWE] |
 | `review.status_requested` / `review.status_posted` | decision / read-back | core | `repo`, `pr`, `sha` (where it is posted: the head or the queue commit), `head_sha` (the head that was judged), `state`: `success` or `failure`, `judgment_id` (§3.3; F6-J28) [MWE] |
-| `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit. v4 added `merge_state`, and an older one reads as `unknown` (F6-J90). v5 added `last_removal`, and an older one reads as `unknown` (F6-J120). v6 added its `failed[]`, and an older one reads with none (F6-J183) |
+| `gh.pr_observed` | input | GitHub via core | the observation of §1. v3 added `changed_files` and the queue entry's `commit_sha`. A stored v1 or v2 reads with unknown files and no commit. v4 added `merge_state`, and an older one reads as `unknown` (F6-J90). v5 added `last_removal`, and an older one reads as `unknown` (F6-J120). v6 added its `failed[]`, and an older one reads with none (F6-J183). v7 added the queue entry's `enqueued_at`, and an older one reads with none (F6-J193) |
 | `gh.pr_unreadable` | input | GitHub via core | `repo`, `pr`, `reason` (at the first poll that failed: GitHub's message, or the core's own words when the answer held no such PR or one of a shape the core does not read, F6-J19): a tracked PR that a poll could not read, recorded once until the PR reads again (F6-J17) |
 | `gh.branch_run_observed` | input | GitHub via core | `repo`, `branch` (the integration branch), `head_sha`, `workflow`, `conclusion`, `run_id` |
 | `gh.rules_observed` | input | GitHub via core | `repo`, `required_checks[]`: the checks that the rules in force on the integration branch require, as one poll read them whole. Recorded when they differ from the last read (F6-J64) [MWE] |
@@ -3174,6 +3188,47 @@ it.
   after a plan that failed, and the two before them had failed too. The alert keeps the kind of the state (`pr-red`, `pr-conflict` or
   `pr-queue-failed`), and its text says that the work needs a redesign. Rejected: `pr-red` for all, because an alert
   of that kind ends when the head is not `red`, and a conflict would have none.
+- **F6-J193** (2026-12-25, narrows F6-J120, F6-J184 and F6-J185): a removal from the merge queue counts for an entry only if GitHub's
+  time of it is later than GitHub's time of the entry. Before, a removal that GitHub first showed beside an entry was
+  taken for the end of that entry. So when GitHub named an old `failed_checks` late, and then a person took the next
+  entry out, the core armed that head again, or started a round when a check was red. Both times are GitHub's, so the
+  core's clock plays no part. An equal time does not count, because GitHub writes whole seconds. The first removal that
+  GitHub names about a head counts too, if a poll showed an entry of that head and the removal is later. The
+  core does not take over an entry that the known removal ended, which an old answer can still show.
+  **The core's own removal** is the first one that is later than the entry which the core took out. GitHub can name it
+  beside the next entry. It is settled then, and what ends that next entry is not the core's.
+  **While GitHub does not name the removal of the entry**, the core arms nothing and starts no round, from the first
+  answer without the entry on. The alert comes with the second one, and the poll records that one although it says nothing new. The first
+  one can be from the moment before a merge shows: PR 158 of this repository was open, with no entry and no removal, and
+  merged 3 s later (seen 2026-12-25). The next poll comes after 60 s, or after 5 min with a low budget.
+  Rejected: to arm the head after some minutes without a word, because it can have been a person.
+  Rejected: the last `AddedToMergeQueueEvent` of the timeline. It would also date an entry that no poll saw, but it is one
+  more list for each tracked PR.
+  **What is left.** The core arms a head once that a person took out, or starts a round for it, in the three cases of
+  F6-J185 and in six more:
+  - No poll saw the entry, and GitHub has named nothing yet. The core then sees a head whose arm is gone, and arms it again. This
+    was the most frequent case in random runs, and it is open (§5).
+  - No poll saw the entry, and GitHub names an older removal by the queue late. Nothing says that the removal is
+    older than that entry.
+  - Within 2 min after an arm ended, the head is in the queue again, and a person takes it out. The entry can be from somebody
+    or from the core's own next arm. In that time an entry is
+    not counted (F6-J111). GitHub has not named the removal when the core arms the head again. Or it names only that one, and never
+    showed the core's own before it, which it is then taken for.
+  - The first removal that GitHub ever names about the pull request is the core's own. With nothing known before it, it can be of
+    any time, so it does not settle. The next removal, by a person, is then taken for the core's.
+  - The pull request is linked to its task again. Its record starts afresh, without the entry and without the removals that the core
+    knew.
+  - GitHub has not named the removal yet, and an old answer shows the entry again. If the head is in conflict, a round
+    starts. If it is green, the core only asks for the arm: it finds no entry and changes nothing on GitHub (F6-J184).
+
+  The other way round, a head can stay out that no person took out, and the alert asks somebody to add it again. That is so when the queue
+  fails it in the second in which it was added, or GitHub never names the removal.
+  **While a disarm of the core is open**, a removal that GitHub names starts no round. The read-back says whether it was the
+  core's. If it was not, a person's holds the round (F6-J181), and one by the queue lets it start then.
+  In that time the core also raises no alert about the removal. When the disarm itself fails, `disarm-failing` says so after 2 min
+  (§6.1).
+  **Old logs.** Without the time, a removal that shows beside the entry does not count, and one that GitHub first names
+  after its end does. That one can be older than the entry. If GitHub had said nothing of removals before, neither counts.
 - **F6-J188** (2026-12-25, narrows F6-J7): after `lander.disarmed` the state is computed from the last observation, as after
   every other input. Before, an `armed` head became `green` without a look at its checks. When a required check ran again,
   the core armed the head at the end of a landing STOP, and `core status` called it `green`. GitHub waits for the check, so nothing merged too
@@ -3203,7 +3258,7 @@ it.
   `merge_conflict` after 16 s and `invalid_merge_commit` after 4 s. A word outside the list would
   leave the loop. The price: a person who takes a head out between two polls causes the alert
   `pr-queue-failed`. If GitHub did not say it in the first answer about a head, or that answer is from
-  a core before this rule, the first removal that it names is held and not counted. The head is
+  a core before this rule, the first removal that it names is held and not counted, unless it is later than an entry that a poll showed (F6-J193). The head is
   then armed once more. Not seen: the word for a removal by the core's own login, and for a push to
   a queued head. Neither counts if GitHub names it in time: within 2 min of the disarm, and before
   the new head is armed.

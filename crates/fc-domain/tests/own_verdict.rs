@@ -550,6 +550,7 @@ fn a_queued_head_that_the_core_armed_without_a_verdict_is_taken_out() {
     let mut queued = shows(&sim, HEAD, &[]);
     queued.queue_entry = Some(QueueEntry {
         state: "AWAITING_CHECKS".into(),
+        enqueued_at: None,
         commit_sha: Some(Q1.into()),
     });
     sim.input(observed(queued));
@@ -573,6 +574,7 @@ fn a_head_that_an_earlier_core_armed_without_a_verdict_is_taken_back_after_the_u
         after_the_arm.auto_merge = !queued;
         after_the_arm.queue_entry = queued.then(|| QueueEntry {
             state: "AWAITING_CHECKS".into(),
+            enqueued_at: None,
             commit_sha: Some(Q1.into()),
         });
         for body in [
@@ -618,6 +620,7 @@ fn a_head_that_failed_in_the_queue_is_disarmed_when_it_has_no_verdict() {
     queued.auto_merge = true;
     queued.queue_entry = Some(QueueEntry {
         state: "AWAITING_CHECKS".into(),
+        enqueued_at: None,
         commit_sha: Some(Q1.into()),
     });
     sim.input(observed(queued.clone()));
@@ -640,6 +643,7 @@ fn a_queue_entry_that_the_core_did_not_make_is_left_alone() {
     let mut queued = shows(&sim, HEAD, &[("review", PASS)]);
     queued.queue_entry = Some(QueueEntry {
         state: "AWAITING_CHECKS".into(),
+        enqueued_at: None,
         commit_sha: Some(Q1.into()),
     });
 
@@ -1028,6 +1032,7 @@ fn the_status_of_the_queue_commit_does_not_stand_for_that_of_the_head() {
     let mut queued = shows(&sim, HEAD, &[("review", FAIL)]);
     queued.queue_entry = Some(QueueEntry {
         state: "AWAITING_CHECKS".into(),
+        enqueued_at: None,
         commit_sha: Some(Q1.into()),
     });
     sim.input(observed(queued.clone()));

@@ -222,6 +222,7 @@ fn merged_by_githubs_word_closes_the_task_and_requests_cleanup() {
     queued_up.auto_merge = true;
     queued_up.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     });
     let mut merged = queued_up.clone();
@@ -290,12 +291,17 @@ fn a_pr_removed_from_the_queue_is_an_alert() {
     let mut in_queue = observation(HEAD, Some(Conclusion::Success));
     in_queue.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     });
     sim.input(observed(in_queue));
 
-    let decisions = sim.input(green(HEAD));
+    let first = sim.input(green(HEAD));
+    let mut again = observation(HEAD, Some(Conclusion::Success));
+    again.observed_at = again.observed_at + Span::mins(1);
+    let decisions = sim.input(observed(again));
 
+    assert_eq!(first, []);
     assert_eq!(
         decisions,
         vec![pr_alert(
@@ -723,6 +729,7 @@ fn a_pr_that_was_closed_in_the_queue_and_opened_again_did_not_fail_there() {
     let mut queued = observation(HEAD, Some(Conclusion::Success));
     queued.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     });
     sim.input(observed(queued));
@@ -921,6 +928,7 @@ fn a_change_of_the_base_ends_the_arm_until_the_base_is_back() {
     let queued = PrObserved {
         queue_entry: Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: None,
             commit_sha: None,
         }),
         ..observation(HEAD, Some(Conclusion::Success))
@@ -1214,6 +1222,7 @@ fn a_head_the_pending_disarm_took_out_of_the_queue_did_not_fail_there() {
     let mut in_queue = auto_merge_on(HEAD2, Some(Conclusion::Success));
     in_queue.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     });
 

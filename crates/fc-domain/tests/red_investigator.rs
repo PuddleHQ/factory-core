@@ -82,6 +82,7 @@ fn taken_out_twice() -> Sim {
         show(&mut sim, &sha(4), |shown| {
             shown.queue_entry = Some(QueueEntry {
                 state: "QUEUED".into(),
+                enqueued_at: None,
                 commit_sha: None,
             });
         });

@@ -190,6 +190,7 @@ fn a_closed_pull_request_is_neither_armed_nor_queued_any_more() {
         shown.auto_merge = true;
         shown.queue_entry = Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: None,
             commit_sha: None,
         });
     });

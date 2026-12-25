@@ -1543,6 +1543,9 @@ pub enum DisarmReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueEntry {
     pub state: String,
+    /// When GitHub put the head in the queue, as it wrote it. It is on the clock
+    /// of [`LastRemoval::Removed`]. `None` in an observation stored before v7.
+    pub enqueued_at: Option<String>,
     /// The head commit GitHub names for the entry, or `None` while it names
     /// none, and in an observation stored before v3.
     pub commit_sha: Option<String>,

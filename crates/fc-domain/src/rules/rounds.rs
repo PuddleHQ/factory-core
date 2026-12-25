@@ -18,7 +18,7 @@ use crate::model::{
 use crate::payload::{
     Handoff, Investigated, InvestigationVerdict, Judged, JudgmentRecorded, TaskCreated,
 };
-use crate::state::{LandingRecord, Repo, State, Task};
+use crate::state::{LandingRecord, NextRemoval, Repo, State, Task};
 
 /// Why the core starts no round for a pull request now.
 #[derive(Debug, PartialEq, Eq)]
@@ -212,8 +212,11 @@ pub(super) fn due(state: &State, record: &LandingRecord) -> Result<Round, NoRoun
     if is_in_hand(state, record, owner) {
         return Err(NoRound::InHand);
     }
-    // The lander arms it again, now or after the end of a landing STOP.
-    if goes_back(state, record) {
+    // The lander arms it again, now or after the end of a landing STOP. Or the next
+    // answer can show that the queue merged it. Or the read-back of a disarm says
+    // whether a person took it out.
+    let is_asked = matches!(record.removals.next, NextRemoval::Asked { came: true, .. });
+    if goes_back(state, record) || record.just_left() || is_asked {
         return Err(NoRound::InHand);
     }
     let ladder = Ladder::of(state, &record.pr);

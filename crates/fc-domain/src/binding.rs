@@ -230,8 +230,9 @@ impl RepairHold {
                     .to_owned()
             }
             Self::NotNamed => {
-                "the merge queue took the head out, and GitHub has not said why. The core goes on \
-                 once it does"
+                "the merge queue took the head out, and GitHub has not said why. A person can have \
+                 done it, so the core goes on only once GitHub says why. Add the head to the queue \
+                 on GitHub to land it now"
                     .to_owned()
             }
             Self::NotGreen => {

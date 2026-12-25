@@ -35,6 +35,7 @@ fn queued(last_removal: LastRemoval) -> PrObserved {
     PrObserved {
         queue_entry: Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: None,
             commit_sha: None,
         }),
         ..out(HEAD, last_removal)

@@ -28,6 +28,7 @@ fn in_queue(sha: &str, commit: Option<&str>) -> EventBody {
     let mut seen = seen(7, sha);
     seen.queue_entry = Some(QueueEntry {
         state: "AWAITING_CHECKS".into(),
+        enqueued_at: None,
         commit_sha: commit.map(str::to_owned),
     });
     observed(seen)
