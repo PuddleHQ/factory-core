@@ -426,7 +426,10 @@ The option of the ruling must stay in the list, also while the ruling is suspend
 (**judgment**, F2-J78), and so must each option that any draft graded
 `fundamental` (**judgment**, F2-J19). Otherwise a new draft could offer such an option
 again under a new id and a lower grade. The core compares ids to see
-whether the recommendation changed.
+whether the recommendation changed. The option of the ruling also keeps its title, its summary
+and its rows, as they are in the draft of the ruling, and the core refuses a draft that changes
+one of them. A new draft can give it an `irreversible_class` (**judgment**, F2-J88). The words of another kept option may change, because an answer
+names the draft it was read from.
 
 **Detail docs live in the core store**, like briefs, since the drafter writes no
 branch. If an answer needs a change to a doc in the repo, a carried worker task
@@ -453,7 +456,7 @@ pass that raises it or orders the draft. Nothing raises a decision yet, so no su
 | `task.txt` | title, text, area, tags and goal of the task the question is about, else of the task whose job raised it | there is such a task |
 | `task-brief.txt` | the brief of that task | it has one |
 | `waiting-tasks.txt` | id, title and text of each task that waits for the decision, and id and title of each that needs it and runs already. The task of a redesign is not in it, because it closes | there is one |
-| `earlier-draft.txt` | the newest draft before this one: the options to keep, the judge's verdict, the marks, the entry | a draft was posted |
+| `earlier-draft.txt` | the newest draft before this one: the options to keep, the option of the ruling as its own draft has it, the judge's verdict, the marks, the entry. At the end the id, title and summary of each option that only older drafts have | a draft was posted |
 | `other-decisions.txt` | the id, the standing and the question of each other decision, with its repo when that is another one, the open ones first and then the newest | there is one |
 
   A file has at most 512 KiB, and the core cuts what is longer. A list leaves out whole
@@ -484,10 +487,13 @@ pass that raises it or orders the draft. Nothing raises a decision yet, so no su
   already, the job ends and nothing changes. An older draft than the newest one ordered is posted when it is
   good, and refused without another run when it is not.
 - **At the cap** the alert `decision-draft-failed` comes in place of `subject-job-failed`. It names
-  `core decision redraft`, which is not built, and says so (F2-J42). A drafter whose draft nobody waits
-  for any more fails without an alert.
+  `core decision redraft`, or the task that a held decision waits for (F2-J42).
+- **A draft that nobody waits for** (2026-12-25). When a newer draft is ordered or the decision closes,
+  the core cancels the drafter: a waiting job ends at once, and a live run gets a `Kill` with the reason
+  `superseded` (**judgment**, F2-J83). However the run ends, the job ends as `cancelled`, starts no
+  other run and raises no alert, unless its result comes first. Then the rule above holds.
 
-Not built: the brief of the trigger row, the steers, the cancel of an older drafter by a redraft, and the
+Not built: the brief of the trigger row, the steers, and the
 checks for the kind `research`, for a `goal-redesign` and for an ingest item. Each check comes with what it is about.
 
 ## 5. The default gate
@@ -916,6 +922,19 @@ core CLI command or a button on the decision page, and one recorded event with
   into the carried rows' prompts and no rule reads it. If the note would change what
   gets built, use a steer. Answering a `held` decision does not stop its trigger
   row. The driver drops that row if it is no longer useful.
+- **A mark is given once** (**judgment**, F2-J81). The user and the driver can each give both
+  marks, in every state but `answered` (**judgment**, F2-J80). A second mark of the same kind is
+  refused, and the refusal says who gave the first. The answer to a mark says whose the decision
+  is, what waits for it, which tasks run on, and how to answer it.
+- **A redraft** is taken from the user and from the driver (F2-J80), also with a suspended default and
+  while an older drafter writes. Each order makes one drafter job. On a `held` decision it is
+  refused, and the refusal names the task that the decision waits for. On a `defaulted` one the
+  refusal names the answer that keeps the default, and `core decision mark-fundamental`, which stops
+  it (**judgment**, F2-J84). The driver cannot order one while the first draft, or one that the user
+  ordered, is still to come and its drafter has not failed (F2-J87).
+- **What a new draft has to keep.** When the decision is the user's and the driver ordered the draft,
+  it keeps every option of the draft before it. A draft that the user ordered can leave options out,
+  but for those that every draft keeps (F2-J19, F2-J78) (**judgment**, F2-J86).
 - **Until [§7](#7-replacing-a-ruling) is built, an answer replaces no default.** The core refuses
   an answer that picks another option than the ruling, also a suspended one, and names the
   answer that keeps it (**judgment**, F2-J50).
@@ -957,7 +976,8 @@ core CLI command or a button on the decision page, and one recorded event with
   ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)). The
   row then waits for the answer like every other queued row. If the answer picks another
   option, [§7.1](#71-what-happens-to-each-row) drops it.
-- **A flag is not a correction.** To change the outcome, the driver also answers,
+- **A flag is not a correction.** A judgment has one flag, and `core judgment show` prints it. A
+  second one is refused (**judgment**, F2-J85). To change the outcome, the driver also answers,
   steers or marks. The daily retro reads flags, marks and overrides per judgment
   kind and tier [v1]. Until flow 9 exists they are recorded and listed.
 - **The research row of a steer** is a `research` task (tier `frontier`, §1.10)
@@ -991,7 +1011,7 @@ means the driver's token.
 | `core decision answer` with an option that any draft graded `fundamental` | refused for the driver | refused for the driver, also after the rating |
 | `core decision withdraw` | refused for the driver | refused for the driver until it is rated |
 | `core decision steer`, `defer` | allowed. The decision is `held`, stays the user's and stays in the user's list. The user can answer it meanwhile | allowed from `open`. A pass that runs goes on, and its rating counts |
-| `core decision redraft` | allowed. Neither field is cleared, and an option keeps the grade `fundamental` | allowed. The decision stays unrated until the new draft is rated |
+| `core decision redraft` | allowed, but for the driver while the first draft, or one that the user ordered, is still to come (F2-J87). Neither field is cleared, and an option keeps the grade `fundamental`. A draft that the driver ordered keeps every option (F2-J86) | allowed, with the same limit for the driver. The decision stays unrated until the new draft is rated |
 | `core decision mark-fundamental`, `mark-irreversible` | can set the second field too. No command clears either | the decision becomes the user's |
 | `core judgment flag` | changes no state, also on the judgment that set the field | the same |
 | **Other commands** | | |
@@ -1099,7 +1119,7 @@ events, appended in the same transaction.
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision; cleared when none is, or by the answer. `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
 `decision.carried` and `decision.closed` have no `revert_tasks[]`, `dropped_tasks[]`,
 `copies[]` and `ended[]` until [§7](#7-replacing-a-ruling) is built: only the replacement
@@ -1113,11 +1133,12 @@ new version of an event.
 
 `core decision answer` and `core decision withdraw` are built, with the refusals 4, 5 and 10 of
 [§11](#11-refusals). An answer makes the tasks of the chosen option in the same transaction
-([§6](#6-carrying-a-ruling-out)). Nothing raises a decision yet, so both answer "unknown decision".
+([§6](#6-carrying-a-ruling-out)). `core decision mark-fundamental`, `mark-irreversible` and `redraft`
+are built too, with the alert `irreversible-in-force`. Nothing raises a decision yet, so each of
+the five answers "unknown decision". `core judgment flag` is built, and works on every judgment.
 
-Not built: the cancel of a judge or a drafter that still runs when its decision closes. It comes with
-the judge (unit D5) or with `core decision redraft` (unit D8). Until then the job runs on. What it
-brings changes nothing about the closed decision.
+Not built: the cancel of a judge that still runs when its decision closes. It comes with the judge
+(unit D5). The drafter of a decision that closes is cancelled ([§4](#4-drafting)).
 
 **Limits** (**judgment**, F2-J28). An entry has at most DECISION_ENTRY_MAX (128,000) bytes as
 JSON. Each other text or list of a decision, and the reason of a flag and of each judgment
@@ -1355,8 +1376,8 @@ The next seven are of 2026-12-24, for the shapes of decisions, and came after th
   orders the next. A draft that never came leaves a gap. The highest number is current,
   whichever came last. Rejected: to number the drafts as they are posted. Two drafter jobs can
   run at once, and then a job would not know its own number. That happens when a redraft is
-  ordered while the older drafter still writes. The core then cancels the older drafter (built
-  with `core decision redraft`). A draft of it that was already on its way still counts for the
+  ordered while the older drafter still writes. The core then cancels the older drafter
+  (F2-J83). A draft of it that was already on its way still counts for the
   two fields.
 - **F2-J30**: a decision that closed with no option has no ruling, its state says how it closed,
   and the fold of that event moves or removes the `needs` on it. A row that is created later asks
@@ -1434,6 +1455,71 @@ after the signoff.
 - **F2-J53**: a decision is needed by a row that names it, and by one that names a duplicate that it
   replaced (F2-J30). Both stop a withdrawal. Rejected: to look only for the id itself in `needs`,
   because a row that is created after the duplicate closed would then wait for ever.
+
+The next nine are of 2026-12-25, for the marks, `core decision redraft` and `core judgment flag`, and
+came after the signoff.
+
+- **F2-J80**: the user and the driver can both give a mark, order a draft and flag a judgment. Each
+  of them can only take a decision from the driver to the user, or change nothing about whose it is.
+  Rejected: to take a mark from the user alone, because the driver is the one who finds a decision
+  that was graded too low. Rejected: to refuse the driver a redraft of the user's decision, because
+  §8.1 allows it, and neither field ends by it.
+- **F2-J81**: a second mark of the same kind is refused, whoever or whatever gave the first. The
+  other mark can still be given. Rejected: to record it and change nothing. The person would read
+  that the mark was taken, with a reason that no page shows. `core task set-priority` refuses the
+  priority that a row has in the same way.
+- **F2-J82** (narrows §10): the alert `irreversible-in-force` is one for each running row. An alert
+  is known by its text, so one that names three rows would end and come back when the first of them
+  ends. It names no command that stops the run, because none is built. To keep the work from
+  landing it names the landing STOP, which the user sets. Rejected: `core task drop`, because it is
+  refused for a running row.
+- **F2-J83** (corrects F6-J30 for this case): a drafter is cancelled with the kill reason `superseded`,
+  as §5 says for the judge. The core already used that reason for a stray, which is a run that it does
+  not track, and left no kill order. An order with this reason now counts for the live run, if there
+  is one. The host link tells the two apart by the list of strays, because the ack of a
+  daemon settles the `Kill` of a stray, and only the end of the run settles that of a live one. The
+  reviews keep `cancelled`. Rejected: `cancelled` here too, because a dropped task has that reason,
+  and the log would not say that a newer draft was ordered.
+- **F2-J84**: a redraft while the drafter of the newest order still writes is taken. It orders the
+  next number and cancels that drafter. Rejected: to refuse it until the draft is there, because the
+  person may know that the question changed. With a default that applies it is refused, because the
+  new draft would come under a ruling that is being carried out. A mark stops the default first.
+- **F2-J85**: a judgment has one flag, and the first one stands. Rejected: to let a later one replace
+  it, because the driver could then replace the reason that the user gave. Rejected: a list of flags,
+  because no rule reads them and each would need a limit.
+- **F2-J86** (narrows F2-J80): a draft that the driver ordered of the user's decision keeps every option
+  of the draft before it, by id. The question is whose the decision is when the draft comes in, before
+  that draft counts itself. So a mark or a rating that comes after the order still holds for it. The
+  run may have started without knowing, and then costs one refusal. A rating that comes after the
+  draft is too late: the option is gone from the newest draft. The user can order another draft, and
+  `earlier-draft.txt` gives its drafter the lost option, which may come back under its id. A late
+  draft that the driver ordered has to keep them too, or two orders in a row would drop one. The
+  state keeps who ordered each draft. The list cannot outgrow an entry: all that is kept stood in one
+  entry, and only the ids are fixed, and the texts of one option at most (F2-J88), so the
+  texts can be shorter. A late draft can add an option graded `fundamental` on top. If no entry
+  fits then, the drafter fails at its cap, and the user answers the newest draft or orders one.
+  Rejected: to hold the user to it too, because then no list could ever become shorter. Rejected: to look at whose it was
+  at the order, because a rating often comes later.
+- **F2-J87** (narrows F2-J80 and F2-J84): the driver cannot order a draft while the drafter of the
+  newest order can still bring one, if no draft is in yet or the user ordered that one. The drafter
+  can bring it while it waits, runs or is to run again. Each order cancels the drafter before it, so
+  the driver could else keep the first draft, or the one that the user asked for, away for ever.
+  After it failed at its cap the driver may. The user may at any time. Rejected: a limit on the
+  number of orders, because the last one would then decide. Once a draft is in, the driver
+  can replace an order of its own at any time, because the user can answer the draft that is there.
+- **F2-J88** (extends F2-J31 and F2-J78): a new draft repeats the option of the ruling, also a suspended
+  one, with the title, summary and rows of the ruling's draft. An answer with that option
+  keeps the ruling, so the core carries out the old rows. With a new text under the same id the user
+  would read "delete the files" and get "keep the files". The grade, its reason and the days may
+  change, and the draft may give the option an `irreversible_class`. The drafter can be the first to find
+  that the default cannot be undone. The mark `irreversible` and the alert `irreversible-in-force`
+  then follow. No draft can take a class away: an option that has one makes the decision the user's, so it
+  never becomes a default. The page tells the drafter to put a danger into the class, the grade,
+  `why` and `recommendation_why`, because the summary stays. The rows are only compared and not checked again, because a dep of one can have ended
+  since, and then no draft could pass. The answer to `core decision answer` shows the title from the
+  ruling's draft. Rejected: to move the ruling to the newest draft (F2-J31). Rejected: to hold
+  the class too, because the drafter could then tell of the danger only in words. Rejected: to hold every
+  kept option to its words, because an answer with another one takes the rows of the draft that it names.
 
 The next five are of 2026-12-24, for the rule that carries a ruling out, and came after the signoff.
 

@@ -12,11 +12,12 @@ use fc_domain::decision::{
 };
 use fc_domain::model::{Priority, TaskState};
 use fc_domain::state::{State, Task, Wait};
-use fc_domain::{DecisionId, JobId, RepoName, TaskId, knobs};
+use fc_domain::{DecisionId, JobId, OptionId, RepoName, TaskId, knobs};
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::{judged, link};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 const QUESTION: &str = "question.txt";
 const TASK: &str = "task.txt";
@@ -360,15 +361,24 @@ fn render_prompt(order: Order<'_>, list: &str, has_others: bool) -> String {
     } else {
         String::new()
     };
+    let ruled = order.decision.ruled_option().map_or("", |_| {
+        " The file also gives the option that the core carries out. Copy its `title`, `summary` and \
+         `rows` from there without a change. What the rest of this page asks of `rows` does not hold \
+         for it. Its `irreversible_class` can change: when the option does something that no later \
+         work can undo, give the class, also when the file has `null`. Its `summary` cannot tell of a \
+         danger that you find. So put that into the class, the grade, `why` and \
+         `recommendation_why`."
+    });
     let earlier = order.earlier_draft().map_or_else(String::new, |no| {
         format!(
             "## The earlier draft\n\n\
              A new draft was ordered after draft {no}, and yours replaces it. Look at the question \
              anew. `{EARLIER_DRAFT}` says what the judge and people found in draft {no}. \
              An option that is still the same keeps its id, and a new option gets an id that \
-             draft {no} does not use. The options that the file names as the ones to keep must be in \
+             the file does not use. The options that the file names as the ones to keep must be in \
              your list, each under its id, or the entry is refused. One that was graded \
-             `fundamental` stays `fundamental`.\n\n"
+             `fundamental` stays `fundamental`.{ruled} The file can end with options of older drafts \
+             that draft {no} does not have. Each of them may come back, under the id that it had.\n\n"
         )
     });
     let duplicate_or_not = if duplicates.is_empty() {
@@ -582,7 +592,7 @@ fn earlier_draft_file(order: Order<'_>, draft_no: u32) -> Option<String> {
     if let Some(fields) = shown.as_object_mut() {
         fields.remove("detail_md");
     }
-    let keep = decision.options_to_keep();
+    let keep = decision.options_to_keep(order.draft.draft_no);
     // A draft can come in after the one that was ordered later, so its options
     // are missing there.
     let lost = keep.iter().filter(|id| entry.option(id).is_none());
@@ -620,8 +630,16 @@ fn earlier_draft_file(order: Order<'_>, draft_no: u32) -> Option<String> {
             quoted_list(lost.iter().map(String::as_str))
         )
     };
-    Some(format!(
-        "Draft {draft_no} of {id}. {}\n\noptions to keep, by their id:\n{}{}{}{lost}\
+    let ruled = decision
+        .ruled_option()
+        .map_or_else(String::new, |(ruled_in, option)| {
+            format!(
+                "the option that the core carries out, as draft {ruled_in} has it:\n{}",
+                quote(&as_json(option))
+            )
+        });
+    let file = format!(
+        "Draft {draft_no} of {id}. {}\n\noptions to keep, by their id:\n{}{ruled}{}{}{lost}\
          the entry of draft {draft_no}, but for `detail_md`:\n{}its `detail_md`:\n{}",
         whose("text of the runs and the people before you"),
         quoted_list(keep.iter().map(|id| id.0.as_str())),
@@ -629,11 +647,53 @@ fn earlier_draft_file(order: Order<'_>, draft_no: u32) -> Option<String> {
         marks.collect::<String>(),
         quote(&as_json(&shown)),
         quoted_list(Some(entry.detail_md.as_str()).filter(|text| !text.is_empty())),
+    );
+    let gone = only_in_older(decision, draft_no, entry, keep);
+    if gone.is_empty() {
+        return Some(file);
+    }
+    let room = FILE_MAX.saturating_sub(file.len() + LIST_HEAD_MAX);
+    let (listed, left_out) = fitting(gone, room);
+    Some(format!(
+        "{file}options of older drafts that draft {draft_no} does not have, the newest first.\
+         {left_out}\n{listed}"
     ))
 }
 
+/// The newest version of each option that neither the newest draft nor the list of
+/// options to keep has.
+fn only_in_older(
+    decision: &Decision,
+    newest: u32,
+    entry: &Entry,
+    keep: BTreeSet<&OptionId>,
+) -> Vec<String> {
+    let mut known = keep;
+    known.extend(entry.options.iter().map(|option| &option.id));
+    let before = decision.drafts.range(..newest).rev();
+    let options = before.flat_map(|(_, draft)| &draft.entry.options);
+    let gone = options.filter(|option| known.insert(&option.id));
+    gone.map(|option| {
+        let shown = json!({"id": option.id, "title": option.title, "summary": option.summary});
+        quote(&as_json(&shown))
+    })
+    .collect()
+}
+
+/// A run copies what it reads here. So each character that `quote` would drop, or
+/// break a line at, is written as an escape.
 fn as_json(value: &impl serde::Serialize) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_default()
+    let json = serde_json::to_string_pretty(value).unwrap_or_default();
+    let shown = json.chars().map(|c| {
+        let is_lost = c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        // A line break is of the layout: `serde_json` escapes one in a text.
+        if is_lost && c != '\n' {
+            format!("\\u{:04x}", u32::from(c))
+        } else {
+            c.to_string()
+        }
+    });
+    shown.collect()
 }
 
 /// A task that is at work has no text here: it does not start again.
@@ -690,7 +750,12 @@ fn other_decisions_file(order: Order<'_>) -> Option<String> {
 /// A list of whole entries, as many as a file has room for. The others are
 /// counted.
 fn list_file(what: &str, text: &str, entries: Vec<String>) -> String {
-    let mut room = FILE_MAX - LIST_HEAD_MAX;
+    let (listed, left_out) = fitting(entries, FILE_MAX - LIST_HEAD_MAX);
+    format!("{what}{left_out} {}\n{listed}", whose(text))
+}
+
+/// The entries that fit into `room` bytes, and how many do not.
+fn fitting(entries: Vec<String>, mut room: usize) -> (String, String) {
     let all = entries.len();
     let fits = |entry: &String| {
         let left = room.checked_sub(entry.len());
@@ -702,7 +767,7 @@ fn list_file(what: &str, text: &str, entries: Vec<String>) -> String {
         0 => String::new(),
         left_out => format!(" {left_out} more are left out."),
     };
-    format!("{what}{note} {}\n{}", whose(text), listed.concat())
+    (listed.concat(), note)
 }
 
 /// Where another decision stands, and whether `decision` cannot close as a

@@ -265,25 +265,172 @@ fn a_question_gets_its_drafter_while_a_task_runs() {
     assert_eq!(sim.state.jobs.len(), 2);
 }
 
-/// F2-J29: a redraft orders the next number, also while the older drafter
-/// writes, and a draft that is in needs no drafter.
+fn superseded_kill(at: AttemptRef) -> EventBody {
+    EventBody::AttemptKillOrdered(AttemptKillOrdered {
+        at,
+        host_id: "h1".into(),
+        reason: KillReason::Superseded,
+    })
+}
+
+/// F2-J29 and F2-J83: each order gives one job, and tells the older run to end.
 #[test]
-fn a_new_draft_gets_a_job_of_its_own() {
+fn a_redraft_makes_one_drafter_and_cancels_the_older_one() {
     let mut sim = writing();
 
-    sim.input(redraft("D-1"));
+    let decisions = sim.input(redraft("D-1"));
 
     let second = drafters(&sim)[1].0;
-    let both = [
-        of(J, "D-1", 1, JobState::Active),
-        of(second, "D-1", 2, JobState::Active),
-    ];
-    assert_eq!(drafters(&sim), both);
+    assert_eq!(decisions[0], superseded_kill(at(J, 1)));
+    assert_eq!(
+        names(&decisions)
+            .iter()
+            .filter(|name| **name == "job.created")
+            .count(),
+        1
+    );
+    assert!(sim.state.outbox().contains(&Intent::Kill {
+        at: at(J, 1),
+        host_id: "h1".into(),
+        reason: KillReason::Superseded,
+    }));
 
+    let ended = sim.input(death(at(J, 1), Cause::Cancelled));
+
+    assert_eq!(
+        ended[..3],
+        [
+            classified(at(J, 1), Cause::Cancelled, AttestedBy::Core, false),
+            released(at(J, 1), ReleaseCause::Dead),
+            job_finished(J, JobOutcome::Cancelled),
+        ]
+    );
+    sim.wait(Span::hours(7));
+    assert_eq!(
+        drafters(&sim),
+        [
+            of(J, "D-1", 1, JobState::Cancelled),
+            of(second, "D-1", 2, JobState::Active),
+        ]
+    );
+    assert_eq!(failed_drafts(&sim), Vec::<&str>::new());
+
+    sim.input(redraft("D-1"));
+    assert_eq!(drafters(&sim).len(), 3);
+}
+
+/// Before its host knows of it, a run ends without a `Kill`, and a job with no
+/// run ends at once.
+#[test]
+fn a_redraft_ends_a_drafter_that_no_host_has_yet() {
+    let mut placed = asked();
+    let mut waiting = ready();
+    stop(&mut waiting, StopScope::Hard);
+    waiting.input(raised("D-1"));
+
+    for sim in [&mut placed, &mut waiting] {
+        let first = drafters(sim)[0].0;
+        let decisions = sim.input(redraft("D-1"));
+
+        assert!(!names(&decisions).contains(&"attempt.kill_ordered"));
+        assert!(decisions.contains(&job_finished(first, JobOutcome::Cancelled)));
+        let states: Vec<_> = drafters(sim).iter().map(|drafter| drafter.3).collect();
+        assert_eq!(states, [JobState::Cancelled, JobState::Active]);
+    }
+}
+
+/// A run can end before its `Kill` arrives, or never answer it.
+#[test]
+fn a_cancelled_drafter_without_a_good_draft_changes_nothing_however_its_run_ends() {
+    let ends: [fn(&mut Sim) -> Vec<EventBody>; 5] = [
+        |sim| sim.input(drafter_result(at(J, 1), &json!({}))),
+        |sim| sim.input(result(at(J, 1), json!({"kind": "worker"}), None)),
+        |sim| sim.input(death(at(J, 1), Cause::InvalidResult)),
+        |sim| sim.input(death(at(J, 1), Cause::Network)),
+        |sim| sim.wait(Span::mins(30)),
+    ];
+    for end in ends {
+        let mut sim = writing();
+        sim.input(redraft("D-1"));
+        let before = sim.state.decisions.clone();
+
+        end(&mut sim);
+        sim.input(drafter_result(at(J, 1), &json!({"entry": good_entry()})));
+
+        assert_eq!(sim.state.decisions, before);
+        let made = drafters(&sim);
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[0].3, JobState::Cancelled);
+        assert_eq!(sim.state.jobs[&JobId(J)].attempts.len(), 1);
+        assert_eq!(failed_drafts(&sim), Vec::<&str>::new());
+    }
+}
+
+/// Two of its three runs died of their own fault. The third is cancelled, so its
+/// death is no failure of the job, whatever the daemon says of it.
+#[test]
+fn a_redraft_cancels_the_older_drafter_on_its_last_run() {
+    let ends = [
+        death(at(J, 3), Cause::InvalidResult),
+        result(at(J, 3), json!({"kind": "worker"}), None),
+        drafter_result(at(J, 3), &json!({})),
+    ];
+    for end in ends {
+        let mut sim = asked();
+        for no in 1..=2 {
+            sim.start(at(J, no));
+            sim.input(death(at(J, no), Cause::InvalidResult));
+        }
+        sim.start(at(J, 3));
+        sim.input(redraft("D-1"));
+
+        let decisions = sim.input(end);
+
+        assert!(decisions.contains(&job_finished(J, JobOutcome::Cancelled)));
+        assert!(!names(&decisions).contains(&"alert.raised"));
+        assert_eq!(drafters(&sim)[0].3, JobState::Cancelled);
+        assert_eq!(failed_drafts(&sim), Vec::<&str>::new());
+    }
+}
+
+#[test]
+fn a_reject_ends_a_drafter_that_nobody_waits_for() {
+    let mut sim = asked();
+    sim.input(minted(at(J, 1)));
+    sim.input(redraft("D-1"));
+
+    let decisions = sim.input(EventBody::AttemptRejected(AttemptRejected {
+        host_id: "h1".into(),
+        at: at(J, 1),
+        reason: RejectReason::Capacity,
+        detail: "full".into(),
+    }));
+
+    assert!(decisions.contains(&job_finished(J, JobOutcome::Cancelled)));
+}
+
+/// F2-J83: the answer, the withdrawal and a close of the core end it alike.
+#[test]
+fn the_end_of_a_decision_cancels_its_drafter() {
     let easy = [option("A", "easy"), option("B", "easy")];
-    sim.input(drafted("D-1", 1, &easy));
-    sim.input(drafted("D-1", 2, &easy));
-    assert_eq!(drafters(&sim), both);
+    for close in [
+        answered("D-1", 1, "A", Person::User),
+        withdrawn("D-1"),
+        closed("D-1", ClosedAs::OriginalDropped),
+    ] {
+        let mut sim = asked();
+        sim.input(drafted("D-1", 1, &easy));
+        sim.input(redraft("D-1"));
+        let second = drafters(&sim)[1].0;
+        sim.start(at(second, 1));
+
+        let decisions = sim.input(close);
+
+        assert_eq!(decisions[0], superseded_kill(at(second, 1)));
+        sim.input(death(at(second, 1), Cause::Cancelled));
+        assert_eq!(drafters(&sim)[1].3, JobState::Cancelled);
+        assert_eq!(drafters(&sim).len(), 2);
+    }
 }
 
 /// F2-J19: the option in force, and each that any draft graded `fundamental`.
@@ -297,7 +444,9 @@ fn a_new_draft_keeps_the_option_in_force_and_the_fundamental_ones() {
     };
     let keeps = |sim: &Sim| -> Vec<String> {
         let decision = &sim.state.decisions[&"D-1".into()];
-        let kept = decision.options_to_keep().into_iter();
+        let kept = decision
+            .options_to_keep(decision.drafts_ordered + 1)
+            .into_iter();
         kept.map(|id| id.0.clone()).collect()
     };
 
@@ -513,9 +662,8 @@ fn a_drafter_that_fails_at_its_cap_raises_one_alert_and_the_decision_stays_raise
 
     let decisions = sim.input(result(at(J, 3), json!({"kind": "worker"}), None));
 
-    let detail = "draft 1 was not written, so D-1 has no new draft. `core decision \
-                  redraft D-1` orders a new draft: that command is not built yet, and comes with \
-                  unit D8. J-13 failed after 3 counted deaths, the last one: missing field `schema`";
+    let detail = "draft 1 was not written, so D-1 has no new draft. To order a new draft, run \
+                  `core decision redraft D-1`. J-13 failed after 3 counted deaths, the last one: missing field `schema`";
     let subject = Subject::Decision {
         decision_id: "D-1".into(),
     };
@@ -569,29 +717,6 @@ fn each_draft_that_fails_is_told() {
     let told = failed_drafts(&sim);
     assert_eq!(told.len(), 1);
     assert!(told[0].starts_with("draft 2 was not written"), "{told:?}");
-}
-
-/// The older drafter still writes when the next draft is ordered, and nobody
-/// waits for it any more.
-#[test]
-fn a_drafter_that_nobody_waits_for_fails_without_an_alert() {
-    let mut sim = writing();
-    sim.input(redraft("D-1"));
-    let second = drafters(&sim)[1].0;
-    fail(&mut sim, second);
-    let told = failed_drafts(&sim).join("");
-
-    sim.input(death(at(J, 1), Cause::InvalidResult));
-    for no in 2..=3 {
-        sim.start(at(J, no));
-        sim.input(death(at(J, no), Cause::InvalidResult));
-    }
-
-    assert_eq!(sim.state.jobs[&JobId(J)].state, JobState::Failed);
-    assert_eq!(failed_drafts(&sim), [told]);
-    let others = sim.state.alerts.iter();
-    let of_jobs = others.filter(|alert| alert.kind == AlertKind::SubjectJobFailed);
-    assert_eq!(of_jobs.count(), 0);
 }
 
 /// F6-J58: what is told of a job, or of a host because of a job, ends when

@@ -6,7 +6,7 @@
 //! on the job, so a cancel neither asks for one nor takes one back.
 
 use super::dispatch::job_created;
-use super::{Batch, finished, name, stopped};
+use super::{Batch, cancel_first, drafts, name};
 use crate::binding::Waiter;
 use crate::event::EventBody;
 use crate::ids::{JobId, JudgmentId, PrRef, Timestamp};
@@ -16,8 +16,8 @@ use crate::landing::{
     precheck_before_review, requires_review,
 };
 use crate::model::{
-    Conclusion, JobOutcome, JobState, KillReason, PrecheckRule, Priority, ReviewSubject,
-    StatusState, StopScope, Taskless, TasklessWork, Work,
+    Conclusion, JobState, KillReason, PrecheckRule, Priority, ReviewSubject, StatusState,
+    StopScope, Taskless, TasklessWork, Work,
 };
 use crate::payload::{JudgmentRecorded, ReviewStatus};
 use crate::state::{Hold, Job, LandingRecord, Owner, Repo, State, Task};
@@ -219,11 +219,13 @@ fn is_unjudged(state: &State, record: &LandingRecord) -> bool {
 }
 
 /// Whether the end of the run, whatever it is, ends the job too: that of a
-/// review (F6-J51), or of a fix row (F6-J162). An order to cancel stands, also
-/// when the head comes back or somebody opens the pull request again.
+/// review (F6-J51), of a fix row (F6-J162), or of a drafter whose draft nobody
+/// waits for (F2-J83). An order to cancel stands, also when the head comes back
+/// or somebody opens the pull request again.
 pub(super) fn is_cancelled(state: &State, job: &Job) -> bool {
     let is_fix = || state.task_of(job).is_some_and(|row| row.fix_of.is_some());
-    (subject(job).is_some() || is_fix()) && (cancel_ordered(job) || has_left_its_head(state, job))
+    let is_over = cancel_ordered(job) || has_left_its_head(state, job);
+    drafts::is_over(state, job) || (is_over && (subject(job).is_some() || is_fix()))
 }
 
 fn cancel_ordered(job: &Job) -> bool {
@@ -292,21 +294,9 @@ impl State {
     }
 }
 
-/// Cancels each obsolete review. It runs after the results of the pass are
-/// applied, so a verdict that is here is kept.
+/// Cancels each obsolete review.
 pub(crate) fn cancel(state: &State) -> Batch {
-    state
-        .jobs
-        .values()
-        .filter(|job| job.state == JobState::Active)
-        .filter(|job| has_left_its_head(state, job))
-        .find_map(
-            |job| match job.attempts.last().filter(|a| a.state.is_live()) {
-                Some(attempt) => stopped(state, job, attempt),
-                None => Some(vec![finished(job, JobOutcome::Cancelled)]),
-            },
-        )
-        .unwrap_or_default()
+    cancel_first(state, KillReason::Cancelled, has_left_its_head)
 }
 
 /// The statuses that the core may post for the PR as things stand: which

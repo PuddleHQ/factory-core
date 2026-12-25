@@ -1,12 +1,17 @@
-//! The commands on a decision (flow 2 §8): what comes in, and what a person
-//! reads back. `fc_domain::decision` holds the refusals, which need the state.
+//! The commands on a decision and on a judgment (flow 2 §8): what comes in, and
+//! what a person reads back. `fc_domain::decision` holds the refusals, which need the state.
 
-use crate::operator::{OperatorService, invalid};
+use crate::operator::{OperatorService, invalid, judgment_id};
 use crate::stops::{echoed, echoed_to};
 use fc_domain::decision::{Bounded, Words};
-use fc_domain::payload::{DecisionAnswered, DecisionWithdrawn};
-use fc_domain::{DecisionId, EventBody, OptionId, State};
+use fc_domain::model::Work;
+use fc_domain::payload::{
+    DecisionAnswered, DecisionMarked, DecisionRedraft, DecisionWithdrawn, JobCreated,
+    JudgmentFlagged,
+};
+use fc_domain::{DecisionId, Event, EventBody, JobId, OptionId, State};
 use fc_proto::operator::v1 as pb;
+use fc_store::Appended;
 use tonic::{Request, Status};
 
 pub(crate) async fn answer(
@@ -32,7 +37,7 @@ pub(crate) async fn answer(
     Ok(pb::DecisionAnswerReply {
         event_seq: input.seq,
         duplicate,
-        option: title(&service.state(), &answered).unwrap_or_default(),
+        option: title(&service.state(), &answered.decision_id).unwrap_or_default(),
     })
 }
 
@@ -42,13 +47,9 @@ pub(crate) async fn withdraw(
 ) -> Result<pb::DecisionWithdrawReply, Status> {
     let holder = service.holder(&request)?;
     let r = request.into_inner();
-    let decision_id = id(&r.decision_id)?;
-    if r.reason.trim().is_empty() {
-        return Err(invalid("a withdrawal needs --reason"));
-    }
     let command = EventBody::DecisionWithdrawn(DecisionWithdrawn {
-        decision_id,
-        reason: words("the reason", r.reason)?,
+        decision_id: id(&r.decision_id)?,
+        reason: reason("a withdrawal", r.reason)?,
         by: holder.person(),
     });
     let (input, duplicate) = service
@@ -60,11 +61,97 @@ pub(crate) async fn withdraw(
     })
 }
 
-/// The title of the chosen option. A run wrote it, so it can have any length.
-fn title(state: &State, answered: &DecisionAnswered) -> Option<String> {
-    let decision = state.decisions.get(&answered.decision_id)?;
-    let draft = decision.drafts.get(&answered.draft_no)?;
-    let option = draft.entry.option(&answered.option_id)?;
+/// `mark` is one of the two events that a mark can be.
+pub(crate) async fn mark(
+    service: &OperatorService,
+    request: Request<pb::DecisionMarkRequest>,
+    mark: fn(DecisionMarked) -> EventBody,
+) -> Result<pb::DecisionMarkReply, Status> {
+    let holder = service.holder(&request)?;
+    let r = request.into_inner();
+    let decision_id = id(&r.decision_id)?;
+    let command = mark(DecisionMarked {
+        decision_id: decision_id.clone(),
+        reason: reason("a mark", r.reason)?,
+        by: holder.person(),
+    });
+    let (input, duplicate) = service
+        .record_as_is(&r.idempotency_key, holder.actor(), command)
+        .await?;
+    Ok(pb::DecisionMarkReply {
+        event_seq: input.seq,
+        duplicate,
+        standing: service.state().standing(&decision_id, holder.person()),
+    })
+}
+
+pub(crate) async fn redraft(
+    service: &OperatorService,
+    request: Request<pb::DecisionRedraftRequest>,
+) -> Result<pb::DecisionRedraftReply, Status> {
+    let holder = service.holder(&request)?;
+    let r = request.into_inner();
+    let decision_id = id(&r.decision_id)?;
+    let command = EventBody::DecisionRedraftRequested(DecisionRedraft {
+        decision_id: decision_id.clone(),
+        by: holder.person(),
+    });
+    let (input, appended) = service
+        .append_as_is(&r.idempotency_key, holder.actor(), command)
+        .await?;
+    let (job_id, draft_no) = ordered(appended.events(), &decision_id)
+        .ok_or_else(|| Status::internal("no drafter was ordered"))?;
+    Ok(pb::DecisionRedraftReply {
+        event_seq: input.seq,
+        duplicate: matches!(appended, Appended::Duplicate(_)),
+        draft_no,
+        job_id: job_id.to_string(),
+        standing: service.state().standing(&decision_id, holder.person()),
+    })
+}
+
+/// The drafter that the core made for a redraft, and its draft: the newest of the
+/// pass.
+fn ordered(events: &[Event], decision_id: &DecisionId) -> Option<(JobId, u32)> {
+    events.iter().rev().find_map(|event| {
+        let EventBody::JobCreated(JobCreated {
+            job_id,
+            work: Work::Taskless(taskless),
+            ..
+        }) = &event.body
+        else {
+            return None;
+        };
+        let draft = taskless.work.draft()?;
+        (draft.decision_id == *decision_id).then_some((*job_id, draft.draft_no))
+    })
+}
+
+pub(crate) async fn flag(
+    service: &OperatorService,
+    request: Request<pb::JudgmentFlagRequest>,
+) -> Result<pb::JudgmentFlagReply, Status> {
+    let holder = service.holder(&request)?;
+    let r = request.into_inner();
+    let command = EventBody::JudgmentFlagged(JudgmentFlagged {
+        judgment_id: judgment_id(&r.judgment_id)?,
+        reason: reason("a flag", r.reason)?,
+        by: holder.person(),
+    });
+    let (input, duplicate) = service
+        .record_as_is(&r.idempotency_key, holder.actor(), command)
+        .await?;
+    Ok(pb::JudgmentFlagReply {
+        event_seq: input.seq,
+        duplicate,
+    })
+}
+
+/// The title of the chosen option, from the draft that is carried out: an answer
+/// that keeps a default keeps its draft too. A run wrote it, so it can have any
+/// length.
+fn title(state: &State, decision_id: &DecisionId) -> Option<String> {
+    let (_, option) = state.decisions.get(decision_id)?.ruled_option()?;
     Some(echoed_to(200, &option.title))
 }
 
@@ -81,6 +168,13 @@ fn id(text: &str) -> Result<DecisionId, Status> {
             echoed(text)
         ))),
     }
+}
+
+fn reason(command: &str, text: String) -> Result<Words, Status> {
+    if text.trim().is_empty() {
+        return Err(invalid(format!("{command} needs --reason")));
+    }
+    words("the reason", text)
 }
 
 /// What a person wrote, refused over the limit and never cut (F2-J28).

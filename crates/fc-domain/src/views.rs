@@ -576,7 +576,11 @@ impl State {
             EventBody::StopCleared(e) => self.can_clear_stop(&e.scope),
             EventBody::EffectRetried(_) => self.can_retry_effects(),
             EventBody::DecisionAnswered(e) => self.can_answer(e),
+            EventBody::DecisionMarkedFundamental(e) => self.can_mark_fundamental(e),
+            EventBody::DecisionMarkedIrreversible(e) => self.can_mark_irreversible(e),
+            EventBody::DecisionRedraftRequested(e) => self.can_redraft(e),
             EventBody::DecisionWithdrawn(e) => self.can_withdraw(e),
+            EventBody::JudgmentFlagged(e) => self.can_flag(e),
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
@@ -629,14 +633,10 @@ impl State {
             | EventBody::ResultApplied(_)
             | EventBody::ResultRefused(_)
             | EventBody::JudgmentRecorded(_)
-            | EventBody::JudgmentFlagged(_)
             | EventBody::DecisionRaised(_)
-            | EventBody::DecisionRedraftRequested(_)
             | EventBody::DecisionPosted(_)
             | EventBody::DecisionDefaulted(_)
             | EventBody::DecisionCarried(_)
-            | EventBody::DecisionMarkedFundamental(_)
-            | EventBody::DecisionMarkedIrreversible(_)
             | EventBody::DecisionClosed(_)
             | EventBody::DeathReported(_)
             | EventBody::AttemptKillOrdered(_)

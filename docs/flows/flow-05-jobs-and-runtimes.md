@@ -878,7 +878,9 @@ that never saw it.
   the adapter reports it unsupported.
 - The core kills an attempt when: the task is dropped (user, flow 1); the core
   restarts or the daemon re-registers ([S]/[MWE] policy, §3.5); the attempt
-  passes the token ceiling (§8); the attempt is superseded (refusal 2); a `review` is
+  passes the token ceiling (§8); the attempt is superseded (refusal 2); nobody waits for the
+  draft of a `decision-drafter` any more ([flow 2 §4](flow-02-decisions.md#4-drafting), reason
+  `superseded`); a `review` is
   obsolete ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), reason
   `cancelled`); the run
   hangs (§7.5); the run waits on a usage limit (§4.1, J103). A STOP never kills: started work carries to the end (confirmed,
@@ -1919,7 +1921,7 @@ G12).
 | `runtime-dropped` | the daemon's probe or an OpenCode session error during the run [v1] | no | none: eligible once the runtime is available | confirmed (G18) |
 | `network` | the adapter's structured API-error event of a connection class, or the daemon's own failed reachability check of the runtime's endpoint at the time of death | no | 5, 15, 45, then 120 min, capped at 6 h | confirmed (cause and schedule, G12); the attestation rule **judgment** (F5-J23) |
 | `core-restart` | the core: kill-and-relaunch on re-register (§3.5) | no | none | **judgment** (J78, F5-J12) |
-| `cancelled` | the core: the task was dropped, the job superseded, or the `review` obsolete ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) | — (no relaunch) | — | judgment (F5-J23) |
+| `cancelled` | the core: the task was dropped, the job superseded (F2-J83), or the `review` obsolete ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) | — (no relaunch) | — | judgment (F5-J23) |
 | `surgery` [MWE] | the core: the driver ended the run with `core attempt kill` during an open surgery ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)) | no | none; relaunched fresh | **judgment** (F8-J10) |
 | `checkpoint` | the typed result's `outcome: checkpoint` | no (planned) | none | verified + confirmed ([§1.11](../05-glossary.md#111-turn_budget)) |
 | `invalid-result` | the daemon: the run ended without a valid result after §7.4 | **yes** | none; the relaunch carries `last_failure` | confirmed (G7); hint J58 |

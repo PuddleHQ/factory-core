@@ -774,7 +774,9 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
         Cause::CoreRestart if core_ordered(KillReason::CoreRestart) => {
             return Some(plain(Cause::CoreRestart, AttestedBy::Core));
         }
-        Cause::Cancelled if core_ordered(KillReason::Cancelled) => {
+        Cause::Cancelled
+            if core_ordered(KillReason::Cancelled) || core_ordered(KillReason::Superseded) =>
+        {
             return Some(plain(Cause::Cancelled, AttestedBy::Core));
         }
         Cause::BudgetExceeded if core_ordered(KillReason::BudgetExceeded) => {

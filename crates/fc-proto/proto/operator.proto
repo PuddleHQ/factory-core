@@ -28,9 +28,17 @@ service Operator {
   rpc StopSet(StopSetRequest) returns (StopSetReply);
   rpc StopClear(StopClearRequest) returns (StopClearReply);
   // Both tokens, on a decision that is the driver's. The user's alone on every
-  // other one (F2-J19). Both refuse a key first used for something else.
+  // other one (F2-J19). These two and the four after them refuse a key first used
+  // for something else.
   rpc DecisionAnswer(DecisionAnswerRequest) returns (DecisionAnswerReply);
+  // Both tokens, on every decision that is not closed: a mark only ever takes a
+  // decision from the driver to the user, and a redraft gives none back.
+  rpc DecisionMarkFundamental(DecisionMarkRequest) returns (DecisionMarkReply);
+  rpc DecisionMarkIrreversible(DecisionMarkRequest) returns (DecisionMarkReply);
+  rpc DecisionRedraft(DecisionRedraftRequest) returns (DecisionRedraftReply);
   rpc DecisionWithdraw(DecisionWithdrawRequest) returns (DecisionWithdrawReply);
+  // Both tokens. It changes nothing but what JudgmentShow says of the judgment.
+  rpc JudgmentFlag(JudgmentFlagRequest) returns (JudgmentFlagReply);
   // The three reads. They record nothing and carry no key.
   rpc Status(StatusRequest) returns (StatusReply);
   rpc Queue(QueueRequest) returns (QueueReply);
@@ -157,6 +165,24 @@ message DecisionAnswerReply {
   string option = 3;                   // the title of the option
 }
 
+message DecisionMarkRequest {
+  string idempotency_key = 1;
+  string decision_id = 2;
+  string reason = 3;
+}
+message DecisionMarkReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string standing = 3;                 // where the decision stands now, in words
+}
+
+message DecisionRedraftRequest { string idempotency_key = 1; string decision_id = 2; }
+message DecisionRedraftReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  uint32 draft_no = 3;                 // the draft that this command ordered
+  string job_id = 4;                   // the drafter that writes it
+  string standing = 5;                 // where the decision stands now, in words
+}
+
 message DecisionWithdrawRequest {
   string idempotency_key = 1;
   string decision_id = 2;
@@ -252,12 +278,21 @@ message QueueLine {
   string title = 7;                    // of a task, or the head that a review is for
 }
 
+message JudgmentFlagRequest {
+  string idempotency_key = 1;
+  string judgment_id = 2;              // V-3
+  string reason = 3;
+}
+message JudgmentFlagReply { uint64 event_seq = 1; bool duplicate = 2; }
+
 message JudgmentShowRequest { string judgment_id = 1; }
 message JudgmentShowReply {
   string judgment_id = 1; string kind = 2; string job_id = 3;
   string subject = 4; string verdict = 5; string reason = 6;
   repeated JudgmentFinding findings = 7;
   repeated JudgmentAnswer previous = 8;  // to the findings of the last verdict
+  string flagged_by = 9;               // user or driver; empty without a flag
+  string flag_reason = 10;
 }
 message JudgmentFinding {
   string id = 1;                       // V-3.1 (F2-J23)

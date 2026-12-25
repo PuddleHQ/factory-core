@@ -3,14 +3,14 @@
 
 use super::attempts::refuse;
 use super::dispatch::job_created;
-use super::{Batch, at, death, finished, release};
+use super::{Batch, at, cancel_first, death, finished, release};
 use crate::decision::{ClosedAs, Decision, DraftSubject};
 use crate::entry::{self, Draft};
 use crate::event::EventBody;
 use crate::ids::DecisionId;
 use crate::model::{
-    Alert, AlertKind, Applied, AttestedBy, Cause, JobOutcome, JobState, Priority, ReleaseCause,
-    ResultRefusal, Subject, Taskless, TasklessWork, Work,
+    Alert, AlertKind, Applied, AttestedBy, Cause, JobOutcome, JobState, KillReason, Priority,
+    ReleaseCause, ResultRefusal, Subject, Taskless, TasklessWork, Work,
 };
 use crate::payload::{
     DecisionClosed, DecisionPosted, Judged, JudgmentRecorded, ResultApplied, ResultRefused,
@@ -71,27 +71,32 @@ pub(crate) fn has_failed(state: &State, decision_id: &DecisionId) -> bool {
     draft.is_some_and(|draft| failed.any(|job| draft_of(job) == Some(&draft)))
 }
 
+/// Cancels each drafter that is over, after a redraft or the end of its
+/// decision (F2-J83).
+pub(crate) fn cancel(state: &State) -> Batch {
+    cancel_first(state, KillReason::Superseded, is_over)
+}
+
 /// What a drafter that failed raises in place of `subject-job-failed`: `None`
-/// for a job of another kind. Nobody waits for one that is over.
-pub(super) fn failure(state: &State, job: &Job, why: &str) -> Option<Vec<Alert>> {
+/// for a job of another kind. One that is over is cancelled and never fails.
+pub(super) fn failure(state: &State, job: &Job, why: &str) -> Option<Alert> {
     let DraftSubject {
         decision_id,
         draft_no,
     } = draft_of(job)?;
-    let alert = Alert {
+    let decision = state.decisions.get(decision_id)?;
+    Some(Alert {
         kind: AlertKind::DecisionDraftFailed,
         subject: Subject::Decision {
             decision_id: decision_id.clone(),
         },
         detail: format!(
-            "draft {draft_no} was not written, so {decision_id} has no new draft. \
-             `core decision redraft {decision_id}` orders a new draft: that command is not built \
-             yet, and comes with unit D8. {} failed after {why}",
+            "draft {draft_no} was not written, so {decision_id} has no new draft. {}. {} failed \
+             after {why}",
+            decision.to_get_a_draft(),
             job.job_id
         ),
-    };
-    let is_waited_for = !is_over(state, job);
-    Some(is_waited_for.then_some(alert).into_iter().collect())
+    })
 }
 
 /// Ends the job of a drafter whose draft passes every check of flow 2 §4, and

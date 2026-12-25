@@ -6,7 +6,9 @@ use super::{Batch, cancelled_jobs, repair_holds, reviews, stopped};
 use crate::binding::Waiter;
 use crate::event::EventBody;
 use crate::ids::PrRef;
-use crate::model::{DropReason, FixOf, JobState, LandingState, TaskState, TransitionCause};
+use crate::model::{
+    DropReason, FixOf, JobState, KillReason, LandingState, TaskState, TransitionCause,
+};
 use crate::payload::TaskStateChanged;
 use crate::state::{BranchRun, LandingRecord, State, Task};
 
@@ -79,7 +81,7 @@ fn end(state: &State, row: &Task, fix: &FixOf) -> Option<Batch> {
     };
     let live = state.current_attempt(row);
     if let Some((job, attempt)) = live.filter(|(_, attempt)| attempt.state.is_live()) {
-        return stopped(state, job, attempt);
+        return stopped(state, job, attempt, KillReason::Cancelled);
     }
     let ended = EventBody::TaskStateChanged(TaskStateChanged {
         task_id: row.task_id,

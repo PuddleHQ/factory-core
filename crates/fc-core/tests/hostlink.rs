@@ -1927,6 +1927,79 @@ async fn a_daemon_that_cannot_clean_a_job_is_asked_once_and_the_next_one_again()
     );
 }
 
+/// The ack of a stray's `Kill` settles it, and that of an attempt's does not:
+/// only the end of the run does. Both can have the reason `superseded`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redraft_sends_the_kill_of_the_older_drafter_once() {
+    let (mut h, token) = enrolled_with(COMPLEX, &[]).await;
+    h.stop().await;
+    h.db.append(&[decisions::raised("D-1")]).await;
+    h.start(None).await;
+    let mut client = client(&h).await;
+    let (_, mut session) = link(&mut client, &token, register_request()).await;
+    let Some(Cmd::Assign(assign)) = session.next().await.unwrap().unwrap().body else {
+        panic!("the session opens with the Assign of the drafter")
+    };
+    let job = assign.job_id;
+    let accept = pb::Accept {
+        job_id: job.clone(),
+        attempt: 1,
+    };
+    let started = pb::Started {
+        job_id: job.clone(),
+        attempt: 1,
+        pgid: 4242,
+        pid: 4242,
+        worktree_path: format!("/work/{job}/a1"),
+        base_sha: BASE.into(),
+        ..pb::Started::default()
+    };
+    session.send(1, Some(Body::Accept(accept.clone()))).await;
+    session.send(2, Some(Body::Started(started))).await;
+    assert_eq!(session.take(2).await, sorted(vec![ack(1), ack(2)]));
+
+    // The Kill of another run, a stray, is owed all the time.
+    session.send(3, Some(stray_accept())).await;
+    let other = cmd(2, kill("J-9", "superseded"));
+    assert_eq!(session.take(2).await, sorted(vec![ack(3), other]));
+
+    // No draft is in yet, so only the user can order another one.
+    let line = ["decision", "redraft", "D-1"];
+    assert!(h.cli(&line).await.unwrap_err().contains("has no draft yet"));
+    let ordered = h.cli_with("user.token", &line).await.unwrap();
+
+    assert!(
+        ordered.starts_with("ordered draft 2 of D-1 as event "),
+        "{ordered}"
+    );
+    let killed = cmd(3, kill(&job, "superseded"));
+    assert_eq!(session.take(1).await, [killed]);
+    let cmd_ack = |cmd_seq| Some(Body::CmdAck(pb::CmdAck { cmd_seq }));
+    session.send(4, cmd_ack(3)).await;
+    session.send(5, Some(heartbeat())).await;
+    session.send(6, Some(heartbeat())).await;
+    assert_eq!(session.take(3).await, [ack(4), ack(5), ack(6)]);
+
+    // The end of the run settles that Kill. A daemon that still reports the run
+    // is owed the Kill of a stray.
+    let death = pb::Death {
+        job_id: job.clone(),
+        attempt: 1,
+        cause: pb::Cause::Cancelled as i32,
+        ..pb::Death::default()
+    };
+    session.send(7, Some(Body::Death(death))).await;
+    let cleanup = pb::Cleanup {
+        task_id: job.clone(),
+        paths: vec![],
+    };
+    let after_death = sorted(vec![ack(7), cmd(4, Cmd::Cleanup(cleanup))]);
+    assert_eq!(session.take(2).await, after_death);
+    session.send(8, Some(Body::Accept(accept))).await;
+    let stray = cmd(5, kill(&job, "superseded"));
+    assert_eq!(session.take(2).await, sorted(vec![ack(8), stray]));
+}
+
 /// A run of `TASK_ADD` on `HOST`, killed for a usage limit. The daemon acks
 /// the `Kill`, reports no `Death` and goes on with its heartbeats. Returns
 /// the session too, which stays open.

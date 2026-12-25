@@ -1491,6 +1491,9 @@ pub enum AlertKind {
     SubjectJobFailed,
     /// The same of a drafter: its decision has no draft (flow 2 §4).
     DecisionDraftFailed,
+    /// A task runs on with a default that cannot be undone and that waits for
+    /// the user (flow 2 §1.2).
+    IrreversibleInForce,
     /// An effect on GitHub keeps failing (F6-J36).
     EffectFailing,
     /// Auto-merge cannot be turned off, so GitHub may merge a head nobody
@@ -1540,6 +1543,7 @@ impl AlertKind {
             | Self::GithubStale
             | Self::KillUnanswered
             | Self::HostReconnects
+            | Self::IrreversibleInForce
             | Self::EffectFailing
             | Self::DisarmFailing => true,
             Self::InfraRequeues
