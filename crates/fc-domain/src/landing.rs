@@ -227,11 +227,8 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
     }
     // Whoever opens the PR or queues the head again is not the core. An arm of
     // the core after this resets `was_queued` (`arm_requested`).
-    if matches!(
-        record.state,
-        LandingState::Merged | LandingState::Closed | LandingState::QueueFailed
-    ) || record.removals.is_named
-    {
+    let is_out = !record.is_open() || record.state == LandingState::QueueFailed;
+    if is_out || record.removals.is_named {
         record.was_armed = false;
     }
     // The entry that ended was that of the request, read back or not.
@@ -275,8 +272,9 @@ pub(crate) fn disarm_requested(record: &mut LandingRecord, asked: &LanderDisarm)
 }
 
 /// Folds the read-back of a disarm. The head is armed afresh, after its own
-/// pre-check. One that the core took out of the queue did not fail there. One that
-/// was out already left it for a reason that GitHub names (F6-J185).
+/// pre-check, once it is green: a required check can run again by now (F6-J188).
+/// One that the core took out of the queue did not fail there. One that was out
+/// already left it for a reason that GitHub names (F6-J185).
 pub(crate) fn disarmed(state: &State, record: &mut LandingRecord, entry: EntryAtDisarm) {
     let took_out = entry == EntryAtDisarm::TakenOut;
     let (came, owed) = match record.removals.next {
@@ -308,12 +306,7 @@ pub(crate) fn disarmed(state: &State, record: &mut LandingRecord, entry: EntryAt
         record.was_queued = false;
     }
     record.was_armed = false;
-    if record.state == LandingState::Armed {
-        record.state = LandingState::Green;
-    }
-    if record.was_queued {
-        settle(state, record);
-    }
+    settle(state, record);
 }
 
 /// What an answer says of the last removal from the merge queue.
@@ -388,8 +381,13 @@ fn note_removal(record: &mut LandingRecord, seen: &PrObserved) -> Removal {
 pub(crate) fn settle(state: &State, record: &mut LandingRecord) {
     let own = own_verdict(state, &record.pr, &record.head_sha);
     if let Some(seen) = &record.observation {
+        let repo = state.repos.get(&record.pr.repo);
+        let is_elsewhere = repo.is_some_and(|repo| repo.integration_branch != seen.base);
         let required = required_checks(state, &record.pr.repo);
         record.state = landing_state(record, seen, required, own);
+        if record.state == LandingState::Merged && is_elsewhere {
+            record.state = LandingState::MergedElsewhere;
+        }
     }
 }
 

@@ -474,7 +474,7 @@ fn apply_worker(
                     .landing(pr)
                     .is_some_and(|landing| landing.state == LandingState::Merged)
             };
-            let has_open_pr = task.pr_intent.is_some() || !task.prs.iter().all(merged);
+            let has_open_pr = state.is_to_open(task) || !task.prs.iter().all(merged);
             let spoken_for = attempt.unmoved_head();
             let read = received.attestation.as_ref().map(|a| &a.remote_head_sha);
             let moved_to = read.filter(|_| spoken_for.is_none());
@@ -517,6 +517,24 @@ fn apply_worker(
                             "result names no branch, and GitHub does not say what is on {}: {}",
                             task.branch(),
                             given_up.reason
+                        ),
+                    );
+                }
+                // The branch can be gone since the merge, and the run then
+                // started without that work.
+                Leftover::MergedElsewhere => {
+                    let merged = state.merged_elsewhere(task).filter_map(|record| {
+                        let base = &record.observation.as_ref()?.base;
+                        Some(format!("{} into {base}", record.pr))
+                    });
+                    let merged: Vec<String> = merged.collect();
+                    return refuse(
+                        ResultRefusal::UnattestedHead,
+                        format!(
+                            "result names no branch, and {} does not have what was merged into \
+                             another branch: {}",
+                            base.map_or("the integration branch", String::as_str),
+                            merged.join(", ")
                         ),
                     );
                 }

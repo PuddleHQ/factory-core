@@ -1295,6 +1295,20 @@ impl GitHub for HttpGitHub {
         }))
     }
 
+    /// The commits and the files of the comparison are not needed. The second
+    /// page has no files, and `ahead_by` is on each page (seen 2026-12-25).
+    async fn has_commit(&self, repo: &RepoName, base: &str, sha: &str) -> Result<bool> {
+        let path = Path::repo(repo)?
+            .then("/compare/")
+            .name(base)?
+            .then("...")
+            .commit(sha)?
+            .then("?per_page=1&page=2");
+        let compared = self.call(Method::GET, &path, None).await?;
+        let lacks = compared.get("ahead_by").and_then(Value::as_u64);
+        Ok(lacks.ok_or_else(|| missing("comparison"))? == 0)
+    }
+
     async fn create_pr(&self, pr: &NewPr) -> Result<PrHandle> {
         let body = json!({"title": pr.title, "head": pr.head, "base": pr.base, "body": pr.body});
         let path = Path::repo(&pr.repo)?.then("/pulls");

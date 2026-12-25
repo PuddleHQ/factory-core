@@ -71,6 +71,18 @@ const AT: AttemptRef = AttemptRef {
     attempt: 1,
 };
 
+/// F6-J186: a stored answer of before the field says that nothing is missing, and
+/// the core acted on it.
+#[test]
+fn a_v1_read_of_a_branch_lacks_no_merged_work() {
+    let answer = branch_read(AT, None);
+    let mut payload = answer.to_envelope().payload;
+    let removed = payload.as_object_mut().unwrap().remove("lacks_merged");
+    assert_eq!(removed, Some(json!(false)));
+
+    assert_eq!(v1("branch.read", payload).unwrap(), answer);
+}
+
 /// F5-J83: a stored result of before the field says nothing of the branch.
 #[test]
 fn a_v1_result_does_not_say_that_the_branch_is_absent() {

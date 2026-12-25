@@ -148,12 +148,13 @@ The first line that fits applies, and again if it fits the new task too:
   those PRs. The command is refused for a `running` or ended row, and without a reason. One
   `running` row is taken: a row with no live attempt whose PR had a failed review of its current
   head and no verdict on it ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). A
-  `running` fixer row with no live attempt is taken too (F6-J164). Who may use it is
+  `running` fixer row with no live attempt is taken too (F6-J164), and so is a `running` row whose PR
+  somebody merged into another branch than the integration branch (F6-J186). Who may use it is
   [open question 2](#open-questions). Built.
 - **What a drop meets on its way** (**judgment**, F4-J44).
   - A row whose PR the core still opens is refused until `core status` shows that PR. Then the
     answer can name what it closes (F6-J145). When the core gave up opening it, the refusal names
-    `core effect retry`.
+    `core effect retry`. Once a new job of the row started, that request holds the row no more (F6-J189).
   - Another `running` row that waits on its PR is refused, because the PR can still land.
     A close on GitHub does not help: the row then launches in the same pass when a host has
     room.
@@ -597,6 +598,10 @@ F4-J100).
   - A push to a PR that is open keeps the files that the PR showed last, until the next poll.
   - When the core gives up opening the PR, the row holds only the files that it names. The PR
     cannot appear before somebody retries, and one PR would stop its repo until then.
+- **A row whose PR somebody merged into another branch** holds no file and no place in its area while it
+  waits for a person ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J186). Nothing of it is on its way to the
+  integration branch, and nobody knows when he decides. The run of his `unstick` holds both again. An `unstick` waits
+  at neither gate (J98), so that run can work beside a row that took the file meanwhile.
 - **A PR whose files stay unknown** holds its repo until it merges or is closed. GitHub never
   lists the files of a PR that changes more than 3,000, and reads can keep failing. After 15 min
   the alert `pr-files-unknown` says so, while a row waits for it (§6, F4-J52).

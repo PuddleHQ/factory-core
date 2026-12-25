@@ -291,6 +291,7 @@ impl State {
                 | LandingState::Refused
                 | LandingState::Armed
                 | LandingState::Merged
+                | LandingState::MergedElsewhere
                 | LandingState::Red
                 | LandingState::QueueFailed
                 | LandingState::Conflict

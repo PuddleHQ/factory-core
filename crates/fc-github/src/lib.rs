@@ -376,6 +376,15 @@ pub trait GitHub: Send + Sync + 'static {
         base: &str,
     ) -> impl Future<Output = Result<Option<BranchHead>>> + Send;
 
+    /// Whether the branch `base` has the commit `sha` (F6-J186). A squash is
+    /// another commit than those that it takes in.
+    fn has_commit(
+        &self,
+        repo: &RepoName,
+        base: &str,
+        sha: &str,
+    ) -> impl Future<Output = Result<bool>> + Send;
+
     fn create_pr(&self, pr: &NewPr) -> impl Future<Output = Result<PrHandle>> + Send;
 
     fn update_pr(

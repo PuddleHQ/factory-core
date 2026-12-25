@@ -14,7 +14,7 @@ use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, PrClose, TaskPrLinked,
     TaskPrUnlinked, TaskStateChanged,
 };
-use crate::state::{Attempt, AttemptState, AutoMerge, LandingRecord, State, Task};
+use crate::state::{Attempt, AttemptState, AutoMerge, LandingRecord, Leftover, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
@@ -123,12 +123,13 @@ pub(crate) fn pr_links(state: &State) -> Batch {
 /// requeues fresh from its brief. Not counted, no backoff. A row that has ended
 /// keeps the PR that it had, whoever closed it (F6-J14). The run of a
 /// fix row ends first: the fresh job writes the same branch (F6-J162).
+///
+/// A PR that somebody merged into another branch stays with its row while no
+/// other PR brings the work: neither a run, nor a request to open one, nor a
+/// later PR of the row. The row could never be `done` with this one (F6-J186).
+/// An earlier PR that merged does not bring the work of this one.
 pub(crate) fn closed_prs(state: &State) -> Batch {
-    for record in state
-        .landings
-        .iter()
-        .filter(|l| l.state == LandingState::Closed)
-    {
+    for record in state.landings.iter().filter(|l| !l.is_open()) {
         let Some(task) = state
             .tasks
             .get(&record.task_id)
@@ -137,13 +138,27 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
         else {
             continue;
         };
+        let reason = if record.state == LandingState::Closed {
+            UnlinkReason::ClosedUnmerged
+        } else if record.state == LandingState::MergedElsewhere
+            && (state.has_live_attempt(task)
+                || state.is_to_open(task)
+                || task.prs.iter().any(|pr| pr.number > record.pr.number))
+        {
+            UnlinkReason::MergedElsewhere
+        } else {
+            continue;
+        };
         let mut out = vec![EventBody::TaskPrUnlinked(TaskPrUnlinked {
             task_id: task.task_id,
             repo: record.pr.repo.clone(),
             number: record.pr.number,
-            reason: UnlinkReason::ClosedUnmerged,
+            reason,
         })];
-        if task.state == TaskState::Running && !state.has_live_attempt(task) {
+        if record.state == LandingState::Closed
+            && task.state == TaskState::Running
+            && !state.has_live_attempt(task)
+        {
             out.push(transition(
                 task,
                 TaskState::QUEUED,
@@ -168,14 +183,20 @@ pub(crate) fn closed_prs(state: &State) -> Batch {
 /// outlives that is turned off like auto-merge that somebody else turned on,
 /// also once the queue holds the head (F6-J70).
 ///
+/// Somebody can change the base of an armed pull request. GitHub would then merge it
+/// into that branch by the arm of the core. So the arm ends, P2 refuses the head, and
+/// the lander checks it afresh once the base is the integration branch again
+/// (F6-J186).
+///
 /// A landing STOP takes out every head that the core armed, also once the queue
 /// holds it. The lander arms it afresh when the STOP ends (F6-J110).
 ///
 /// An arm that GitHub does not act on is made again: the lander arms the head
 /// afresh once this disarm is read back (F6-J90).
 ///
-/// A fix row that starts takes out the head that the core armed, also once the
-/// queue holds it (F6-J160).
+/// A run that starts, of the row or of a fix row, takes out the head that the core
+/// armed, also once the queue holds it. Its push would else come after the merge of
+/// the head that it replaces (F6-J160, F6-J187).
 pub(crate) fn disarm(state: &State) -> Batch {
     for record in state
         .landings
@@ -185,15 +206,19 @@ pub(crate) fn disarm(state: &State) -> Batch {
     {
         let task = state.tasks.get(&record.task_id);
         let live = task.is_some_and(|task| state.writer_of(task).is_some());
-        let being_fixed = task.is_some_and(|task| state.live_fix_of(task).is_some());
-        let owned = task.is_some_and(|task| owns(task, &record.pr));
+        let repo = state.repos.get(&record.pr.repo);
+        let seen = record.observation.as_ref();
+        let has_its_base = repo
+            .zip(seen)
+            .is_none_or(|(repo, seen)| seen.base == repo.integration_branch);
+        let owned = has_its_base && task.is_some_and(|task| owns(task, &record.pr));
         let by_the_core = record.is_armed() || record.was_armed;
         let armed_unreviewed =
             by_the_core && !own_verdict(state, &record.pr, &record.head_sha).lets_land();
         let reason = match &record.auto_merge {
             AutoMerge::Armed { head } if *head != record.head_sha => DisarmReason::HeadMoved,
-            AutoMerge::Unarmed | AutoMerge::Armed { .. } if live => DisarmReason::LiveAttempt,
-            _ if by_the_core && being_fixed => DisarmReason::LiveAttempt,
+            AutoMerge::Unarmed if live => DisarmReason::LiveAttempt,
+            _ if by_the_core && live => DisarmReason::LiveAttempt,
             _ if armed_unreviewed => DisarmReason::Unreviewed,
             // An arm with no read-back yet is the core's own.
             AutoMerge::Unarmed if !record.arm_requested => DisarmReason::NotArmed,
@@ -263,9 +288,13 @@ pub(crate) fn lander(state: &State) -> Batch {
     Vec::new()
 }
 
-/// The computed path to `done`: every PR in `prs` merged, by GitHub's word,
-/// and nothing of the task still in flight (flow 6 §7). A row at its relaunch
-/// cap ends too: a new run would start work that has landed (F5-J147).
+/// The computed path to `done`: every PR in `prs` merged into the integration
+/// branch, by GitHub's word, and nothing of the task still in flight (flow 6 §7). A
+/// row at its relaunch cap ends too: a new run would start work that has landed
+/// (F5-J147). It stays when it lost a pull request that was merged into another
+/// branch, because no run has brought that work (F6-J186). A row whose pull request
+/// the core gave up opening ends only by a run that found nothing left on the
+/// branch: the head of that request is on no pull request (F6-J189).
 pub(crate) fn done(state: &State) -> Batch {
     let merged = |pr: &PrRef| {
         state
@@ -274,14 +303,28 @@ pub(crate) fn done(state: &State) -> Batch {
     };
     let reason = BlockedReason::RelaunchCap;
     let capped = TaskState::Blocked { reason };
+    let may_end = |task: &Task| {
+        task.state == TaskState::Running
+            || (task.state == capped && state.merged_elsewhere(task).next().is_none())
+    };
+    let found_nothing_left = |task: &Task| {
+        let last = state.current_attempt(task).map(|(_, attempt)| attempt);
+        last.is_some_and(|last| {
+            let left = last.result.as_ref().map(|received| received.left);
+            last.state == AttemptState::Ended && left == Some(Leftover::Nothing)
+        })
+    };
+    let leaves_no_open = |task: &Task| {
+        task.pr_intent.is_none() || !state.is_to_open(task) && found_nothing_left(task)
+    };
     state
         .tasks
         .values()
         .find(|task| {
-            (task.state == TaskState::Running || task.state == capped)
+            may_end(task)
                 && !task.prs.is_empty()
                 && task.prs.iter().all(merged)
-                && task.pr_intent.is_none()
+                && leaves_no_open(task)
                 && task.unstick.is_none()
                 && state.writer_of(task).is_none()
         })

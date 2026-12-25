@@ -35,7 +35,7 @@ impl State {
 /// | the pull request | the fix row |
 /// |---|---|
 /// | is merged | `done` once the integration branch is green after it, or at once when the row would launch again |
-/// | is closed, or its owner ended | `dropped: pr-closed` |
+/// | is closed, or merged into another branch, or its owner ended | `dropped: pr-closed` |
 /// | is open, and another row writes its branch next | `done`, with `finished_by` that row |
 /// | is open, and needs no repair any more | `done`, when the row waits for its launch |
 pub(crate) fn ends(state: &State) -> Batch {

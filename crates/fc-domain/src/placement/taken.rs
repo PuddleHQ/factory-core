@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// two files. A row holds files while it is `running` or has an open pull
 /// request. One that is still being opened counts, and so does every file of
 /// the repo while nobody knows which ones a pull request changes. A fix row
-/// holds nothing: the owner of its pull request does (F6-J163).
+/// holds nothing: the owner of its pull request does (F6-J163). Nor does a row
+/// whose pull request somebody merged into another branch: nothing of it is on
+/// its way to the integration branch while it waits for a person (F6-J186).
 #[derive(Debug, Default)]
 pub(super) struct Taken<'a> {
     /// The lowest holder of each path.
@@ -53,7 +55,8 @@ impl<'a> Taken<'a> {
             if is_opening && !state.gave_up_opening(task.task_id) {
                 taken.pull_request(task, None);
             }
-            let is_running = task.state == TaskState::Running;
+            let is_running =
+                task.state == TaskState::Running && !state.waits_after_merge_elsewhere(task);
             if is_running && !task.footprint.area.is_empty() {
                 let area = (&task.repo, task.footprint.area.as_str());
                 taken.areas.entry(area).or_default().insert(task.task_id);

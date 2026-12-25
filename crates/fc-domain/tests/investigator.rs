@@ -957,6 +957,102 @@ fn a_task_at_its_cap_with_one_pull_request_merged_and_one_open_stays_blocked() {
     sim.assert_replays();
 }
 
+fn merged_elsewhere(sim: &mut Sim) -> Vec<EventBody> {
+    sim.advance(Span::mins(2));
+    let mut seen = observation(HEAD, Some(Conclusion::Success));
+    seen.state = PrState::Merged;
+    seen.base = "release".into();
+    seen.observed_at = sim.clock;
+    sim.input(observed(seen))
+}
+
+fn kinds(sim: &Sim) -> Vec<AlertKind> {
+    sim.state.alerts.iter().map(|alert| alert.kind).collect()
+}
+
+/// A person decides where the work goes (F6-J186). A verdict could start the task
+/// before that.
+#[test]
+fn a_merge_into_another_branch_cancels_the_investigator_and_leaves_one_alert() {
+    let mut sim = capped_with_a_red_pr();
+    let look = start_investigator(&mut sim);
+    let answer = death_verdict(&sim, sim.current(1).job_id.0, 3);
+
+    let on_merge = merged_elsewhere(&mut sim);
+    sim.input(result(look, answer, None));
+    sim.wait(Span::hours(1));
+
+    assert!(names(&on_merge).contains(&"attempt.kill_ordered"));
+    assert_eq!(job(&sim, look.job_id.0).state, JobState::Cancelled);
+    assert_eq!(investigators(&sim).len(), 1);
+    assert_eq!(sim.task_state(1), CAPPED);
+    assert_eq!(kinds(&sim), [AlertKind::PrMergedElsewhere]);
+    sim.assert_replays();
+}
+
+/// The alert on the pull request takes the place of what the end of the
+/// investigator told.
+#[test]
+fn a_merge_into_another_branch_after_the_investigator_leaves_one_alert() {
+    let mut judged = capped_with_a_red_pr();
+    judge(&mut judged, 0);
+    let mut failed = capped_with_a_red_pr();
+    fail(&mut failed);
+
+    for (mut sim, told) in [
+        (judged, AlertKind::RelaunchCap),
+        (failed, AlertKind::SubjectJobFailed),
+    ] {
+        assert!(kinds(&sim).contains(&told));
+
+        merged_elsewhere(&mut sim);
+
+        assert_eq!(kinds(&sim), [AlertKind::PrMergedElsewhere], "{told:?}");
+        assert_eq!(investigators(&sim).len(), 1);
+    }
+}
+
+/// A repair was at work when the merge showed, so the cap had no investigator. The
+/// end of the repair would bring one.
+#[test]
+fn a_cap_gets_no_investigator_once_its_pull_request_was_merged_into_another_branch() {
+    let mut sim = capped_with_a_red_pr();
+    let first = start_investigator(&mut sim);
+    add_repair(&mut sim, fix_row(2));
+    let round = fix_round(&sim).expect("the repair runs");
+    sim.start(round);
+    sim.input(death(first, Cause::Cancelled));
+
+    merged_elsewhere(&mut sim);
+    sim.input(death(round, Cause::Cancelled));
+
+    let at_work = investigators(&sim).into_iter().map(|(_, _, state)| state);
+    assert_eq!(at_work.collect::<Vec<_>>(), [JobState::Cancelled]);
+    assert_eq!(sim.task_state(1), CAPPED);
+    assert_eq!(kinds(&sim), [AlertKind::PrMergedElsewhere]);
+    sim.assert_replays();
+}
+
+/// The run was there before the merge, and the task lost the pull request to it. So
+/// the task is at its cap as any other, and its run may go on by itself.
+#[test]
+fn a_cap_after_a_merge_into_another_branch_gets_its_investigator() {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(observed(observation(HEAD, STOPPED)));
+    sim.input(unstick(1, "red PR"));
+    sim.start(sim.current(1));
+    merged_elsewhere(&mut sim);
+
+    reach_the_cap(&mut sim, 1);
+    let while_it_looks = kinds(&sim);
+    judge(&mut sim, 0);
+
+    assert_eq!(while_it_looks, []);
+    assert_eq!(investigators(&sim).len(), 1);
+    assert_eq!(kinds(&sim), [AlertKind::RelaunchCap]);
+    sim.assert_replays();
+}
+
 /// Another reason to be blocked has an exit of its own.
 #[test]
 fn a_task_that_is_blocked_for_another_reason_stays_so_when_its_pull_request_merges() {

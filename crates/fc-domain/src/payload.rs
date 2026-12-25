@@ -587,6 +587,10 @@ pub struct BranchRead {
     pub branch: String,
     /// `None`: the repo has no such branch.
     pub head: Option<BranchHead>,
+    /// The integration branch lacks what a pull request of the task brought to
+    /// another branch (F6-J186). The core does not ask, and it is `false`, while the
+    /// branch of the task has unmerged commits: they decide by themselves.
+    pub lacks_merged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

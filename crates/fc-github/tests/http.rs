@@ -3107,6 +3107,35 @@ async fn a_branch_holds_work_that_no_pull_request_merged() {
     );
 }
 
+/// F6-J186. `ahead_by` counts the commits that the branch lacks.
+#[tokio::test]
+async fn a_branch_has_a_commit_when_the_comparison_is_ahead_by_none() {
+    let answers = vec![
+        ok(&json!({"status": "behind", "ahead_by": 0, "behind_by": 4})),
+        ok(&json!({"status": "diverged", "ahead_by": 2, "behind_by": 4})),
+        ok(&json!({"status": "diverged"})),
+        (404, vec![], json!({"message": "Not Found"}).to_string()),
+    ];
+    let (base, seen) = serve(answers).await;
+    let gh = client(&base);
+    let has = async || gh.has_commit(&repo(), "rel/1", BRANCH_SHA).await;
+
+    assert_eq!(has().await, Ok(true));
+    assert_eq!(has().await, Ok(false));
+    assert!(!has().await.unwrap_err().is_refusal());
+    assert!(has().await.unwrap_err().is_refusal());
+
+    let first = seen.lock().unwrap()[0].clone();
+    assert_eq!(
+        first.lines().next().unwrap(),
+        format!(
+            "GET /repos/PuddleHQ/factory-core/compare/rel%2F1...{BRANCH_SHA}?per_page=1&page=2 \
+             HTTP/1.1"
+        )
+    );
+    assert!(gh.has_commit(&repo(), "rel/1", "main").await.is_err());
+}
+
 /// An answer that does not say what is on the branch is no "nothing there".
 #[tokio::test]
 async fn a_branch_that_github_did_not_read_is_an_error() {

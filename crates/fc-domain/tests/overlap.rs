@@ -721,6 +721,59 @@ fn a_third_row_of_an_area_waits_and_one_of_another_area_launches() {
     sim.assert_replays();
 }
 
+/// PR 7 of T-1 was merged into `release` (F6-J186).
+fn merge_elsewhere(sim: &mut Sim) {
+    let mut merged = observation(HEAD, STOPPED);
+    merged.state = PrState::Merged;
+    merged.base = "release".into();
+    merged.changed_files = Some(vec![A.into()]);
+    merged.observed_at = sim.clock;
+    sim.input(observed(merged));
+}
+
+/// Nobody knows when a person decides on T-1, so no row waits for that. The run
+/// that he then starts holds the file again.
+#[test]
+fn a_row_whose_pull_request_was_merged_into_another_branch_holds_no_file() {
+    let mut sim = Sim::ready();
+    add(&mut sim, 1, &[A]);
+    add(&mut sim, 2, &[A]);
+    with_pr(&mut sim, 1, 7);
+    show(&mut sim, 7, Some(&[A]));
+    let while_open = held(&sim, 2);
+
+    merge_elsewhere(&mut sim);
+    let after = held(&sim, 2);
+    unstick(&mut sim, 1);
+    add(&mut sim, 3, &[A]);
+
+    assert_eq!(while_open, Some(overlap(A, 1)));
+    assert_eq!(after, None);
+    assert_eq!(held(&sim, 3), Some(overlap(A, 1)));
+    sim.assert_replays();
+}
+
+#[test]
+fn a_row_whose_pull_request_was_merged_into_another_branch_has_no_place_in_its_area() {
+    let mut sim = Sim::ready();
+    for n in 1..=3 {
+        add_in(&mut sim, n, "ui");
+    }
+    with_pr(&mut sim, 1, 7);
+    show(&mut sim, 7, Some(&[A]));
+    let while_open = held(&sim, 3);
+
+    merge_elsewhere(&mut sim);
+    let after = held(&sim, 3);
+    unstick(&mut sim, 1);
+    add_in(&mut sim, 4, "ui");
+
+    assert_eq!(while_open, Some(area_cap("ui", &[1, 2])));
+    assert_eq!(after, None);
+    assert_eq!(held(&sim, 4), Some(area_cap("ui", &[1, 2, 3])));
+    sim.assert_replays();
+}
+
 #[test]
 fn a_row_that_waits_on_its_pull_request_counts_until_it_ends() {
     let mut sim = Sim::ready();

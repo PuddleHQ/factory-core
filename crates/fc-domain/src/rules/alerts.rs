@@ -111,7 +111,7 @@ impl<'s> Later<'s> {
 
     /// Whether nobody waits for the job: a review whose row ended, a drafter whose
     /// draft its decision does not wait for, a judge whose decision is closed, or an
-    /// investigator whose task left the cap. An `unstick` that still waits can be
+    /// investigator whose task waits for no verdict on that cap. An `unstick` that still waits can be
     /// cancelled, and leaves the task where it was.
     fn is_for_nobody(&self, job_id: JobId) -> bool {
         let job = self.state.jobs.get(&job_id);
@@ -119,7 +119,7 @@ impl<'s> Later<'s> {
             reviews::has_no_row(self.state, job)
                 || drafts::is_over(self.state, job)
                 || judges::is_over(self.state, job)
-                || investigator::has_left_the_cap(self.state, job)
+                || investigator::is_moot(self.state, job)
         })
     }
 
@@ -182,7 +182,7 @@ impl<'s> Later<'s> {
                 reviews::has_left_its_head(self.state, job)
                     || drafts::is_over(self.state, job)
                     || judges::is_over(self.state, job)
-                    || investigator::has_left_the_cap(self.state, job)
+                    || investigator::is_moot(self.state, job)
             }
         }
     }
@@ -306,6 +306,7 @@ fn stuck_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             | LandingState::Armed
             | LandingState::Queued
             | LandingState::Merged
+            | LandingState::MergedElsewhere
             | LandingState::Closed => return None,
         };
         let Err(NoRound::ForAPerson(detail) | NoRound::Stopped(detail)) =
@@ -379,6 +380,33 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 name(refusal.rule),
                 record.head_sha,
                 refusal.binding_fact
+            ),
+        })
+    })
+}
+
+/// A pull request that somebody merged into another branch, for as long as
+/// `unstick` takes its row (F6-J186). The core does not know whether the work is
+/// to be there alone, so a person says how it goes on.
+fn prs_merged_elsewhere(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let merged = |record: &&LandingRecord| record.state == LandingState::MergedElsewhere;
+    state.landings.iter().filter(merged).filter_map(|record| {
+        let task = state.tasks.get(&record.task_id)?;
+        let waits = task.prs.contains(&record.pr) && state.can_unstick(task.task_id).is_ok();
+        let base = &record.observation.as_ref().filter(|_| waits)?.base;
+        let branch = &state.repos.get(&record.pr.repo)?.integration_branch;
+        let task_id = task.task_id;
+        Some(Alert {
+            kind: AlertKind::PrMergedElsewhere,
+            subject: Subject::Pr {
+                pr: record.pr.clone(),
+            },
+            detail: format!(
+                "it was merged into `{base}` and not into `{branch}`, so {task_id} is not done. The \
+                 core leaves that merge as it is. `core task unstick {task_id} --reason <text>` \
+                 starts a run that brings the work to `{branch}` with a new pull request. `core \
+                 task drop {task_id} --reason <text>` ends {task_id}, if the work belongs on \
+                 `{base}` alone"
             ),
         })
     })
@@ -705,6 +733,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(reconnecting_hosts(state));
     out.extend(refused_prs(state));
     out.extend(unqueued_prs(state));
+    out.extend(prs_merged_elsewhere(state));
     out.extend(unreadable_prs(state));
     out.extend(unlisted_prs(state));
     out.extend(unjudged_prs(state));

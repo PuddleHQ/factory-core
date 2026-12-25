@@ -234,6 +234,12 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 1,
         apply: |old| with_field(old, "branch_absent", Value::Bool(false)),
     },
+    // F6-J186: v1 did not look for work that was merged into another branch.
+    Upcaster {
+        event_type: "branch.read",
+        from_version: 1,
+        apply: |old| with_field(old, "lacks_merged", Value::Bool(false)),
+    },
     // F6-J31: a v1 cleanup was always a task's; in v2 it is a task's or a
     // job's. Every v1 payload is a v2 payload.
     Upcaster {
@@ -426,7 +432,7 @@ catalogue! {
     Input    "attachment.stored"       v 1 => AttachmentStored(AttachmentStored),
     Input    "result.received"         v 2 => ResultReceived(ResultReceived),
     Decision "branch.read_ordered"     v 1 => BranchReadOrdered(BranchReadOrdered),
-    Input    "branch.read"             v 1 => BranchRead(BranchRead),
+    Input    "branch.read"             v 2 => BranchRead(BranchRead),
     Decision "result.applied"          v 2 => ResultApplied(ResultApplied),
     Decision "result.refused"          v 1 => ResultRefused(ResultRefused),
     Decision "judgment.recorded"       v 2 => JudgmentRecorded(JudgmentRecorded),

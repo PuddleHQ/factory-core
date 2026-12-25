@@ -311,7 +311,7 @@ fn an_unstick_takes_a_task_whose_pull_request_cannot_be_opened() {
     };
     let refused = Err(state::Refused(
         "T-1 is Running: unstick needs blocked relaunch-cap, or running or blocked with a red, \
-         conflicting, queue-failed, refused or unqueued PR"
+         conflicting, queue-failed, refused or unqueued PR, or one that was merged into another branch"
             .into(),
     ));
 
@@ -339,6 +339,231 @@ fn an_unstick_takes_a_task_whose_pull_request_cannot_be_opened() {
         reason: "the branch has no commit".into(),
     }));
     assert_eq!(on_unstick[0].type_name(), "job.created");
+}
+
+/// T-1 after the core gave up opening its pull request, and a run that names no
+/// branch. GitHub then says whether the branch has unmerged commits.
+fn looked_again(unmerged: bool) -> (Sim, AttemptRef, Vec<EventBody>) {
+    let (mut sim, at) = finished();
+    let open = Effect::OpenPr {
+        task_id: TaskId(1),
+        at,
+    };
+    sim.input(failed(&open, 12, 1_111));
+    sim.input(unstick(1, "look again"));
+    let second = sim.current(1);
+    sim.start_from(second, HEAD);
+    let payload = worker_payload(&serde_json::json!({"outcome": "finish"}));
+    sim.input(result(second, payload, Some(attestation("task/T-1", HEAD))));
+    let on_read = sim.input(EventBody::BranchRead(BranchRead {
+        at: second,
+        repo: REPO.into(),
+        branch: "task/T-1".into(),
+        head: Some(BranchHead {
+            sha: HEAD.into(),
+            unmerged,
+        }),
+        lacks_merged: false,
+    }));
+    sim.assert_replays();
+    (sim, second, on_read)
+}
+
+/// A person merged the branch by hand. The request of the run before would hold
+/// the row for good (F6-J189).
+#[test]
+fn a_run_after_an_open_that_was_given_up_ends_the_task_when_the_work_is_there() {
+    let (sim, ..) = looked_again(false);
+
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+}
+
+#[test]
+fn a_run_after_an_open_that_was_given_up_asks_for_a_new_one_when_the_work_is_not_there() {
+    let (sim, second, on_read) = looked_again(true);
+
+    let asked = EventBody::PrOpenRequested(PrOpenRequested {
+        task_id: TaskId(1),
+        at: second,
+        repo: REPO.into(),
+        branch: "task/T-1".into(),
+        head_sha: HEAD.into(),
+    });
+    assert!(on_read.contains(&asked), "{on_read:?}");
+    assert_eq!(sim.task_state(1), TaskState::Running);
+}
+
+/// A second run pushed `HEAD2` while pull request 7 merged at `HEAD`, into `base`.
+/// The core gave up opening the next pull request, and a third run is at work. A
+/// late poll shows the merge when `is_late`.
+fn pushed_past_the_merge(base: &str, is_late: bool) -> (Sim, AttemptRef) {
+    let mut sim = landing_on(&["ci"]);
+    sim.input(observed(observation(HEAD, STOPPED)));
+    sim.input(unstick(1, "ci is red"));
+    let second = sim.current(1);
+    sim.start(second);
+    sim.input(finish_with_branch(second, HEAD2));
+    if !is_late {
+        merge_7(&mut sim, base);
+    }
+    sim.input(failed(&open_of(second), 12, 1_111));
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    sim.input(unstick(1, "look again"));
+    let third = sim.current(1);
+    sim.start_from(third, HEAD2);
+    (sim, second)
+}
+
+fn open_of(at: AttemptRef) -> Effect {
+    Effect::OpenPr {
+        task_id: TaskId(1),
+        at,
+    }
+}
+
+fn merge_7(sim: &mut Sim, base: &str) {
+    let mut merged = observation(HEAD, Some(Conclusion::Success));
+    merged.state = PrState::Merged;
+    merged.base = base.into();
+    merged.merge_commit_sha = Some("d".repeat(40));
+    merged.observed_at = sim.clock;
+    sim.input(observed(merged));
+}
+
+/// The third run says that nothing is left, and names no branch.
+fn finds_nothing(sim: &mut Sim) -> AttemptRef {
+    let third = sim.current(1);
+    let payload = worker_payload(&serde_json::json!({"outcome": "finish"}));
+    let read = Some(attestation("task/T-1", HEAD2));
+    let on_result = sim.input(result(third, payload, read));
+    assert_eq!(names(&on_result), ["branch.read_ordered"]);
+    third
+}
+
+fn branch_read(at: AttemptRef, unmerged: bool) -> EventBody {
+    EventBody::BranchRead(BranchRead {
+        at,
+        repo: REPO.into(),
+        branch: "task/T-1".into(),
+        head: Some(BranchHead {
+            sha: HEAD2.into(),
+            unmerged,
+        }),
+        lacks_merged: false,
+    })
+}
+
+#[test]
+fn a_run_after_an_open_that_was_given_up_ends_the_task_whose_first_pull_request_merged() {
+    let (mut sim, _) = pushed_past_the_merge("main", false);
+    let third = finds_nothing(&mut sim);
+
+    sim.input(branch_read(third, false));
+
+    assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    sim.assert_replays();
+}
+
+/// Nobody has looked whether `HEAD2` is on `main`. A result that is refused says
+/// nothing of it either, also when its host saw no branch.
+#[test]
+fn a_task_at_its_cap_is_not_done_while_the_open_of_its_last_head_was_given_up() {
+    let died: fn(AttemptRef) -> EventBody = |at| death(at, Cause::InvalidResult);
+    let refused = |at| result(at, serde_json::json!({}), None);
+    for ends in [died, refused] {
+        let (mut sim, _) = pushed_past_the_merge("main", false);
+
+        for _ in 0..3 {
+            let run = sim.current(1);
+            sim.start(run);
+            sim.input(ends(run));
+        }
+
+        let reason = BlockedReason::RelaunchCap;
+        assert_eq!(sim.task_state(1), TaskState::Blocked { reason });
+        sim.assert_replays();
+    }
+}
+
+/// `core effect retry` comes while the result waits for the word of GitHub on the
+/// branch. The core then tries the open again, and the result asks nothing.
+#[test]
+fn a_task_is_not_done_when_an_open_is_given_up_again_after_a_result_that_nobody_checked() {
+    let (mut sim, second) = pushed_past_the_merge("main", false);
+    finds_nothing(&mut sim);
+
+    let on_retry = sim.input(retried());
+    sim.input(failed(&open_of(second), 12, 1_111));
+
+    assert!(names(&on_retry).contains(&"result.applied"), "{on_retry:?}");
+    assert_eq!(sim.task_state(1), TaskState::Running);
+    let told: Vec<_> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(told, [AlertKind::EffectFailing]);
+    assert_eq!(sim.state.can_unstick(TaskId(1)), Ok(()));
+    sim.assert_replays();
+}
+
+/// No later pull request is to come, so a person has to hear of the merge.
+#[test]
+fn a_task_keeps_the_merge_into_another_branch_while_no_open_holds_it() {
+    let (mut sim, _) = pushed_past_the_merge("release", true);
+    deaths::reach_the_cap(&mut sim, 1);
+
+    merge_7(&mut sim, "release");
+
+    assert_eq!(sim.state.tasks[&TaskId(1)].prs, [pr(7)]);
+    let told = sim.state.alerts.iter().map(|alert| alert.kind);
+    assert!(
+        told.into_iter()
+            .any(|kind| kind == AlertKind::PrMergedElsewhere)
+    );
+    sim.assert_replays();
+}
+
+/// No pull request is there, and none is to come.
+#[test]
+fn a_task_whose_open_was_given_up_can_be_dropped_after_a_run_that_died() {
+    let (mut sim, at) = finished();
+    let open = Effect::OpenPr {
+        task_id: TaskId(1),
+        at,
+    };
+    let drop_task = EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "not needed".into(),
+    });
+    sim.input(failed(&open, 12, 1_111));
+    assert!(sim.state.admit(&drop_task).is_err());
+
+    sim.input(unstick(1, "look again"));
+    deaths::reach_the_cap(&mut sim, 1);
+
+    assert_eq!(sim.state.admit(&drop_task), Ok(()));
+}
+
+/// The core still tries it, and its call can be under way.
+#[test]
+fn an_open_that_was_not_given_up_outlives_the_start_of_a_run() {
+    let (mut sim, at) = finished();
+    let open = Effect::OpenPr {
+        task_id: TaskId(1),
+        at,
+    };
+    sim.input(failed(&open, 0, 1_111));
+
+    sim.input(unstick(1, "look again"));
+    deaths::reach_the_cap(&mut sim, 1);
+
+    let drop_task = EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "not needed".into(),
+    });
+    let why = "the core still opens the pull request of T-1, which cannot be dropped before \
+               `core status` shows that pull request";
+    assert_eq!(
+        sim.state.admit(&drop_task),
+        Err(state::Refused(why.to_owned()))
+    );
 }
 
 #[test]

@@ -437,7 +437,7 @@ fn a_blocked_row_with_nothing_wrong_at_its_pull_request_takes_no_unstick() {
 
     let why = "T-1 is Blocked { reason: NotReproducible { check: HoldCheck { kind: CiJob, name: \
                \"ci\" } } }: unstick needs blocked relaunch-cap, or running or blocked with a \
-               red, conflicting, queue-failed, refused or unqueued PR";
+               red, conflicting, queue-failed, refused or unqueued PR, or one that was merged into another branch";
     assert_eq!(sim.state.can_unstick(TaskId(1)), Err(Refused(why.into())));
 }
 

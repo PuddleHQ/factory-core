@@ -1638,7 +1638,9 @@ F5-J83). It does not take the word of the run for it: the run may not know that 
 attempt pushed.
 
 1. **The daemon says that the branch is not there** (`absent`). The row closes at once.
-   This is the finish of a task that needed no change.
+   This is the finish of a task that needed no change. If somebody merged a PR of the row into another
+   branch, GitHub can have deleted the branch with that merge, so such a result waits as in point 3
+   (F6-J186).
 2. **The daemon read a head that the attempt did not start from.** The result is refused as
    on a row with an open PR (F5-J60). Work was pushed moments ago, and GitHub may not show it
    to the core yet. One case closes the row instead: the core has a PR of the row on record as
@@ -1656,6 +1658,7 @@ What the core then does:
 | nothing: no such branch, or no commit that the integration branch lacks, or a head that a PR of this repo into the integration branch merged (a squash leaves the commits off that branch) | applies the result. A row that had no PR closes `done`. One whose PRs all merged closes by the computed path ([flow 6 §7](flow-06-landing.md#7-done-semantics)) |
 | work, and the head is the one that the attempt started from | applies the result and asks for a pull request at that head (`pr.open_requested`). The attempt had that head in its worktree and speaks for it (§3.7). The work of the earlier attempt gets its CI and its review like any other |
 | work, at another head | refuses the result as `unattested-head`, with the reason `result names no branch, the attempt started from <sha>, GitHub has <branch> at <sha>`. The next attempt starts from that head |
+| no work, but somebody merged a PR of the row into another branch, no later PR of the row is linked, and the integration branch has neither the merge commit nor the merged head (`lacks_merged`, F6-J186) | refuses the result as `unattested-head`, with the reason `result names no branch, and <integration branch> does not have what was merged into another branch: <pr> into <base>`. The third counted death brings the row to `relaunch-cap`, and its investigator reads the reason |
 | nobody knows: GitHub refused the read until the core gave it up | refuses the result as `unattested-head`, with the reason `result names no branch, and GitHub does not say what is on <branch>: <GitHub's text>`. The next attempt can end in the same question. The third counted death brings the row to `relaunch-cap`. Its investigator reads the reason, and the alert of a task that stays there names it when nobody found out more. `core task unstick` and `core task drop` take the row |
 
 **While the result waits**, the run is over and the attempt still counts as live. It keeps
@@ -1728,6 +1731,7 @@ ask GitHub for this.
   | the investigator failed at a cap of its own | the task stays `blocked`, with the alert `subject-job-failed`, which names the task | the same |
   | the job had 2 investigators (`INVESTIGATORS_MAX`), and is at its cap again | no other one starts. The alert `relaunch-cap` says so at once, with the reason when the last result was refused | the same. The job of an `unstick` starts the count again |
   | every pull request of the task merged | the task is `done`, and its investigator is cancelled (F5-J147) | nothing is needed |
+  | somebody merged its pull request into another branch, and the task did not run again since | no investigator starts, and one at work is cancelled. The alert `pr-merged-elsewhere` stands alone ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J186) | `unstick` or `drop` |
   | a fix row repairs its pull request | no investigator starts, and one at work is cancelled: a verdict could start a second run on that branch. After that run the cap gets a new one | nothing is needed |
 
   While an investigator can still send the task back, its red pull request gets no fix round and no
@@ -1741,7 +1745,8 @@ ask GitHub for this.
 - **The check.** `classification` has exactly one entry for each death that counts. A result that leaves
   one out, names one twice, names another attempt, has no evidence or an unknown cause is refused as
   `invalid-result`. That counts for the investigator, whose next attempt reads why. A result that nobody
-  waits for any more is refused whatever it says, and its job ends `cancelled`, as that of a drafter does (F2-J75).
+  waits for any more is refused whatever it says, and its job ends `cancelled`. A drafter and a judge
+  differ: their late result is refused only when it is bad (F2-J75).
 - `red` mode (confirmed, G14): `needs-redesign` → a redesign decision at once
   (`blocked` with reason `redesign`); `plan` → the plan goes into the brief and
   the next fixer round, or the investigator fixes it itself: it runs as a
@@ -2586,7 +2591,7 @@ after which a recorded input gives other decisions raises the version.
 | `attachment.stored` | input | daemon | `id`, `job_id`, `attempt`, `kind`, `size`, `sha256` | raw tail (J58) |
 | `result.received` | input | daemon | `job_id`, `attempt`, `payload`, `exit`, `totals`, `branch_attestation`, `branch_absent`, `raw_tail_ref`. v2 added `branch_absent`, and a stored v1 reads as `false` (F5-J83) | — |
 | `branch.read_ordered` | decision | core | `task_id`, `job_id`, `attempt`, `repo`, `branch` | the result waits, and the core reads the branch at GitHub (§5.2) |
-| `branch.read` | input (read-back) | GitHub via core | `job_id`, `attempt`, `repo`, `branch`, `head?` (`sha`, `unmerged`); no `head` when there is no such branch | the result is decided |
+| `branch.read` | input (read-back) | GitHub via core | `job_id`, `attempt`, `repo`, `branch`, `head?` (`sha`, `unmerged`); no `head` when there is no such branch. v2 added `lacks_merged` (F6-J186), and a stored v1 reads as `false` | the result is decided |
 | `result.applied` | decision | core | `job_id`, `attempt`, `transitions[]` (flow 1 events it caused) | attempt `ended`; job `succeeded` |
 | `result.refused` | decision | core | `job_id`, `attempt`, `refusal`, `reason` | death `invalid-result` |
 | `death.reported` | input | daemon | `job_id`, `attempt`, `cause`, `exit`, `limit_reset_at?`, `schema_errors?`, `wip_push?`, `raw_tail_ref` | — |
@@ -3452,7 +3457,7 @@ The next eight are of 2026-12-23, for the `review` job.
   would use up.
 - **F5-J145** (2026-12-25, amends J98 and J109): `relaunch-cap` stands for a task that stays at its cap with
   nobody at work on it. It is not raised when the cap is reached, and it ends once the task
-  leaves the cap or an `unstick` waits. An investigator that fails raises `subject-job-failed` in its place,
+  leaves the cap, waits for a person after a merge into another branch (F6-J186), or an `unstick` waits. An investigator that fails raises `subject-job-failed` in its place,
   so that a task has one alert. A log of older rules that has the alert loses it at the first pass, and the task gets its
   investigator then. An investigator that waits for a runtime that the config does not name counts as
   nobody at work, because only a person ends that wait. The config says so, and not the hold, which a

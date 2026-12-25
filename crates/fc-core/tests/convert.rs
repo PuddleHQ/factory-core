@@ -30,9 +30,10 @@ use fc_domain::payload::{
     AttemptStarted, BriefUpdated, CleanupDone, CoreBooted, DeathReported, DecisionAnswered,
     DecisionDefaulted, DecisionMarked, DecisionPosted, DecisionRaised, DirectiveDelivered,
     Evidence, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered, JobCreated, Judged,
-    JudgmentRecorded, PrObserved, ResourceSampled, ResultReceived, ResultRefused, RuntimeApiError,
-    RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn,
-    TaskCreated, TaskPrLinked, TokenRequested, UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    JudgmentRecorded, PrObserved, RepoEnrolled, ResourceSampled, ResultReceived, ResultRefused,
+    RuntimeApiError, RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse,
+    RuntimeTurn, TaskCreated, TaskPrLinked, TokenRequested, UsageProbeDown, UsageProbeRestarted,
+    UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -1510,6 +1511,60 @@ fn a_prompt_is_the_task_its_brief_and_an_unstick_reason() {
         render_prompt(&state, &task, &brief),
         format!("{PROMPT_HEAD}{brief_json}\n\n## Unstick\n\nthe CI job is red on main\n")
     );
+}
+
+/// The run would else start from `main`, see no work, and know of none (F6-J186).
+#[test]
+fn a_prompt_tells_of_a_pull_request_that_was_merged_into_another_branch() {
+    let shown = |integration_branch: &str| {
+        let mut state = state();
+        let repo = RepoName("acme/widgets".into());
+        for body in [
+            EventBody::RepoEnrolled(RepoEnrolled {
+                repo: repo.clone(),
+                integration_branch: integration_branch.into(),
+                installation_id: None,
+                spec_paths: vec![],
+                own: true,
+            }),
+            EventBody::TaskPrLinked(TaskPrLinked {
+                task_id: TaskId(1),
+                repo: repo.clone(),
+                number: 7,
+            }),
+            EventBody::GhPrObserved(PrObserved {
+                repo,
+                pr: 7,
+                head_sha: "beef".into(),
+                base: "release".into(),
+                state: PrState::Merged,
+                draft: false,
+                mergeable: Mergeable::Unknown,
+                merge_state: MergeState::Unknown,
+                checks: vec![],
+                auto_merge: false,
+                queue_entry: None,
+                last_removal: LastRemoval::Never,
+                merge_commit_sha: Some("cafe".into()),
+                changed_files: None,
+                observed_at: Timestamp(1),
+            }),
+        ] {
+            apply(&mut state, body);
+        }
+        render_prompt(&state, &task(&state), &Brief::default())
+    };
+
+    assert_eq!(
+        section(&shown("main"), "Merged into another branch"),
+        "Somebody merged acme/widgets#7 of this task into `release` and not into `main`, at the \
+         head beef. The task is done when the work is on `main`, and this run brings it there. \
+         task/T-1 can be gone from GitHub since that merge. The branch that is checked out here \
+         can then start from `main`, without the work. `git fetch origin refs/pull/7/head` gets \
+         that head. If `main` has the work already, push nothing and return `finish` with no \
+         `branch`: the factory checks that at GitHub."
+    );
+    assert!(!shown("release").contains("another branch"));
 }
 
 /// D-`<n>` with a default that J-5 of T-1 was launched with. `summary` and
