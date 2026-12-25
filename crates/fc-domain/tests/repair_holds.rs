@@ -505,6 +505,66 @@ fn a_block_goes_before_a_conflict() {
     assert_eq!(fix.reason, FixReason::Block { judgment_id });
 }
 
+// ---------- the checks that a run is told of ----------
+
+/// GitHub shows pull request 7 at `sha`, where each of `names` failed and `ci`
+/// did not. Returns the row of its repair as that was made, when only `ci` had
+/// failed at `HEAD`.
+fn failing_since(sim: &mut Sim, sha: &str, names: &[&str]) -> FixOf {
+    show_red(sim, 7, HEAD);
+    let row = sim.state.tasks[&TaskId(2)].fix_of.clone().unwrap();
+    show(sim, 7, sha, |shown| {
+        shown.checks.extend(names.iter().map(|name| Check {
+            name: (*name).into(),
+            required: true,
+            conclusion: FAILED,
+            run_id: Some(9),
+        }));
+    });
+    row
+}
+
+fn checks_of(checks: &[FailedCheck]) -> Vec<&str> {
+    checks.iter().map(|check| check.name.as_str()).collect()
+}
+
+#[test]
+fn a_run_is_told_of_the_checks_that_fail_on_the_head_now() {
+    let mut sim = opened(1);
+    let row = failing_since(&mut sim, HEAD, &["docs", "lint"]);
+
+    let told = sim.state.checks_to_fix(&row);
+
+    assert_eq!(checks_of(&row.checks), ["ci"]);
+    assert_eq!(checks_of(&told), ["docs", "lint"]);
+    assert_eq!(told[0].run_id, Some(9));
+}
+
+#[test]
+fn a_run_is_told_of_the_checks_of_its_row_once_github_shows_another_head() {
+    let mut sim = opened(1);
+    let row = failing_since(&mut sim, HEAD2, &["docs", "lint"]);
+
+    assert_eq!(checks_of(&sim.state.checks_to_fix(&row)), ["ci"]);
+}
+
+/// A row for failed checks has nothing else to say. One for a `block` has.
+#[test]
+fn a_run_is_told_of_checks_that_pass_now_only_when_they_are_its_reason() {
+    let mut sim = opened(1);
+    let of_checks = failing_since(&mut sim, HEAD, &[]);
+    let judgment_id = JudgmentId(1);
+    let of_a_block = FixOf {
+        reason: FixReason::Block { judgment_id },
+        ..of_checks.clone()
+    };
+
+    assert_eq!(of_checks.reason, FixReason::Checks);
+    assert_eq!(checks_of(&sim.state.checks_to_fix(&of_checks)), ["ci"]);
+    assert_eq!(checks_of(&of_a_block.checks), ["ci"]);
+    assert_eq!(sim.state.checks_to_fix(&of_a_block), []);
+}
+
 // ---------- one repair of failed checks at a time (F6-J176) ----------
 
 /// `ci` fails on three pull requests, and T-4 runs for the first of them.
