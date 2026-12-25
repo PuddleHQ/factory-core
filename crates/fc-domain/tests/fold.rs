@@ -416,6 +416,27 @@ fn a_lander_event_applies_only_to_the_record_of_its_pr_at_its_head() {
 }
 
 #[test]
+fn a_refusal_of_another_head_or_of_another_pr_changes_nothing() {
+    let (mut sim, at) = Sim::running();
+    sim.input(finish_with_branch(at, HEAD));
+    sim.input(pr_opened(7, HEAD));
+    let refused = |number, head: &str| {
+        EventBody::LanderPrecheckRefused(LanderPrecheckRefused {
+            pr: pr(number),
+            head_sha: head.into(),
+            rule: PrecheckRule::P1,
+            binding_fact: "nobody attested it".into(),
+        })
+    };
+
+    assert_ignored(&sim.state, refused(7, HEAD2));
+    assert_ignored(&sim.state, refused(8, HEAD));
+    let of_the_head = fold(&sim.state, refused(7, HEAD));
+    let record = of_the_head.landing(&pr(7)).expect("record");
+    assert_eq!(record.state, LandingState::Refused);
+}
+
+#[test]
 fn an_arm_or_disarm_of_a_pr_with_no_landing_record_changes_nothing() {
     let (mut sim, at) = Sim::running();
     sim.input(finish_with_branch(at, HEAD));

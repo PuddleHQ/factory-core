@@ -22,6 +22,8 @@
 # MUTANTS_SHARD=k/n runs one shard of the mutants gate (CI runs n of them);
 # MUTANTS_FULL=1 tests every mutant, not only the changed lines (nightly).
 # MUTANTS_OUT names the folder for its results, target/mutants without it.
+# Its copies of the tree go to TMPDIR, or to ~/.cache/factory-core-tmp when
+# that is memory.
 # Each process that its tests start may hold `mutants_memory_mib` of data
 # memory; one that asks for more dies alone, and its test fails.
 set -euo pipefail
@@ -323,6 +325,14 @@ mutants_scope() {
     fi
 }
 
+# Moves TMPDIR to a disk when it is memory. cargo-mutants copies the tree there
+# and builds in the copies, which filled 15 GB (#33).
+tmpdir_on_disk() {
+    [ "$(stat -f -c %T "${TMPDIR:-/tmp}")" = tmpfs ] || return 0
+    export TMPDIR=${XDG_CACHE_HOME:-$HOME/.cache}/factory-core-tmp
+    mkdir -p "$TMPDIR"
+}
+
 # Has cargo, nextest and cargo-mutants start each test under the memory limit,
 # through cargo's target runner. The compiler and the linker are no tests and
 # need more (rustc took 1.5 GiB). RLIMIT_DATA counts the memory a process can
@@ -378,6 +388,7 @@ gate_mutants() {
         # Without a mutant in scope cargo-mutants writes nothing, and the verdict
         # below must not read the run before this one.
         rm -f "$out/mutants.out/outcomes.json"
+        tmpdir_on_disk
         limit_test_memory
         local rc=0
         # shellcheck disable=SC2086 # scope is two words on purpose
@@ -462,6 +473,12 @@ gate_fixture_leak() {
 # the gate's child, as cargo is, and it holds what the gate holds.
 gate_fixture_slow() {
     bash -c 'echo "fixture-slow: process $$ runs"; while sleep 0.1; do echo "fixture-slow: still runs"; done'
+    end_of_gate
+}
+# Ignores SIGTERM, as every process it starts then does.
+gate_fixture_stubborn() {
+    trap '' TERM
+    bash -c 'echo "fixture-stubborn: process $$ runs"; while sleep 0.1; do echo "fixture-stubborn: still runs"; done'
     end_of_gate
 }
 # Sends itself the signal of Ctrl-C. bash starts a `&` command with that
@@ -552,6 +569,38 @@ gate_fixture_committed() {
     end_of_gate
 }
 
+# The mutants gate changes TMPDIR only where the copies would go to memory, so
+# not on a CI runner, whose /tmp is a disk. No test can choose what the /tmp of
+# its machine is, so this one has a `stat` of its own.
+gate_fixture_tmpdir() {
+    local out cache
+    cache=$(mktemp -d)
+    stat() {
+        case "${*: -1}" in /memory | "$tmp_is_memory") echo tmpfs ;; *) echo ext2/ext3 ;; esac
+    }
+    expect() {
+        local got
+        got=$(
+            export XDG_CACHE_HOME=$cache
+            if [ "$2" = unset ]; then unset TMPDIR; else export TMPDIR=$2; fi
+            tmpdir_on_disk
+            echo "${TMPDIR-unset}"
+        )
+        [ "$got" = "$3" ] || echo "$1: TMPDIR is '$got', not '$3'"
+    }
+    out=$(
+        tmp_is_memory=
+        expect "a folder on disk" /disk /disk
+        expect "a folder in memory" /memory "$cache/factory-core-tmp"
+        expect "no TMPDIR, and /tmp on disk" unset unset
+        tmp_is_memory=/tmp
+        expect "no TMPDIR, and /tmp in memory" unset "$cache/factory-core-tmp"
+    )
+    rm -rf "$cache"
+    [ -z "$out" ] || die "$out"
+    end_of_gate
+}
+
 # A test that asks for more memory than the mutants gate allows dies and is
 # named, and one that asks for half of it passes. The memory is asked for and
 # never written, so a limit that does not hold costs the machine nothing.
@@ -625,6 +674,20 @@ expand() {
     done
 }
 
+# Ends the process group $1 of the gate $2. A process that ignores SIGTERM gets
+# SIGKILL after 3 s, and in the mutants gate after 120 s: cargo-mutants deletes
+# its copies of the tree when it ends, and a kill leaves gigabytes behind.
+end_group() {
+    local end=$((SECONDS + 3))
+    [ "$2" != mutants ] || end=$((SECONDS + 120))
+    kill -- "-$1" 2>/dev/null || return 0
+    while [ "$SECONDS" -lt "$end" ]; do
+        kill -0 -- "-$1" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    kill -KILL -- "-$1" 2>/dev/null || true
+}
+
 run_gates() {
     local gates=() gate status verdict start secs marker list pid
     local -a failed=()
@@ -635,9 +698,10 @@ run_gates() {
     # A run can end before its gate: its output is a pipe that closed
     # (`check.sh clippy | head`), or a signal ends it. The gate would run on and
     # hold the cargo lock, so the run takes the gate's process group with it.
-    # `tmp` and `running` are not local: the trap reads them after this function.
+    # `tmp`, `running` and `running_gate` are not local: the trap reads them after
+    # this function.
     running=
-    trap '[ -z "$running" ] || kill -- "-$running" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+    trap '[ -z "$running" ] || end_group "$running" "$running_gate"; rm -rf "$tmp"' EXIT
     for gate in "${gates[@]}"; do
         echo "==> $gate"
         marker=$tmp/$gate.done
@@ -654,6 +718,7 @@ run_gates() {
         : >"$tmp/$gate.log"
         setsid env --default-signal=INT,QUIT bash "$self" --one "$gate" "$marker" >>"$tmp/$gate.log" 2>&1 &
         pid=$!
+        running_gate=$gate
         running=$pid
         # It fails when the run's own reader has gone: the wait below would last
         # as long as the gate, which nobody reads any more.
@@ -728,20 +793,49 @@ self_test() {
     rc=0
     out=$(timeout 10 bash "$self" fixture-leak 2>&1) || rc=$?
     leaked=$(sed -n 's/^fixture-leak: left process \([0-9]*\) running$/\1/p' <<<"$out")
-    [ -z "$leaked" ] || kill "$leaked" 2>/dev/null || true
-    { [ "$rc" -eq 0 ] && [ -n "$leaked" ] && grep -q '^  fixture-leak  *pass' <<<"$out"; } ||
-        fail "fixture-leak: the run waited for a process that the gate left running (exit $rc): $out"
-    # A run whose output closes ends, and takes the gate and its child along.
-    out=$(timeout 10 bash "$self" fixture-slow 2>&1 | head -n 2
-        echo "exit ${PIPESTATUS[0]}") || true
-    grep -qx 'exit 141' <<<"$out" || fail "fixture-slow: the run did not end with its reader: $out"
-    leaked=$(sed -n '2s/^fixture-slow: process \([0-9]*\) runs$/\1/p' <<<"$out")
-    [ -n "$leaked" ] || fail "fixture-slow: the run did not print the gate's process: $out"
-    for _ in {1..50}; do
-        kill -0 "$leaked" 2>/dev/null || break
-        sleep 0.1
+    # The run ends the group of a gate that still runs, and this one has ended:
+    # another process group can have its number by then.
+    left=ended
+    [ -z "$leaked" ] || ! kill "$leaked" 2>/dev/null || left=running
+    { [ "$rc" -eq 0 ] && [ "$left" = running ] && grep -q '^  fixture-leak  *pass' <<<"$out"; } ||
+        fail "fixture-leak: the run waited for the process that the gate left, or ended it (exit $rc, the process: $left): $out"
+    # A run whose output closes ends, and takes the gate and its child along,
+    # also when they ignore SIGTERM.
+    for bad in slow stubborn; do
+        out=$(timeout 10 bash "$self" fixture-$bad 2>&1 | head -n 2
+            echo "exit ${PIPESTATUS[0]}") || true
+        grep -qx 'exit 141' <<<"$out" || fail "fixture-$bad: the run did not end with its reader: $out"
+        leaked=$(sed -n "2s/^fixture-$bad: process \([0-9]*\) runs\$/\1/p" <<<"$out")
+        [ -n "$leaked" ] || fail "fixture-$bad: the run did not print the gate's process: $out"
+        for _ in {1..50}; do
+            kill -0 "$leaked" 2>/dev/null || break
+            sleep 0.1
+        done
+        ! kill -KILL "$leaked" 2>/dev/null || fail "fixture-$bad: the run ended and left the gate's process $leaked running"
     done
-    ! kill "$leaked" 2>/dev/null || fail "fixture-slow: the run ended and left the gate's process $leaked running"
+    # cargo-mutants takes longer than another gate to end: it deletes its copies
+    # of the tree first. This one needs 5 s.
+    shim=$(mktemp -d)
+    cat >"$shim/cargo" <<SHIM
+#!/usr/bin/env bash
+case " \$* " in
+" mutants "*" --output "*)
+    trap 'sleep 5; touch "$shim/deleted"; exit 1' TERM
+    echo "the copies are made"
+    for _ in {1..600}; do echo "a mutant is tested"; sleep 0.1; done
+    exit 1
+    ;;
+esac
+exec $(command -v cargo) "\$@"
+SHIM
+    chmod +x "$shim/cargo"
+    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_OUT=$shim/out PATH=$shim:$PATH \
+        bash "$self" mutants 2>&1 | sed '/the copies are made/q') || true
+    left=there
+    [ ! -f "$shim/deleted" ] || left=deleted
+    rm -rf "$shim"
+    grep -q 'the copies are made' <<<"$out" || fail "the ended mutants gate did not start: $out"
+    [ "$left" = deleted ] || fail "the run ended cargo-mutants before it had deleted its copies"
     # A gate starts with the signals of a foreground command, not those of `&`.
     out=$(bash "$self" fixture-interrupt 2>&1) || true
     grep -q '^  fixture-interrupt  *FAIL (exit 130)' <<<"$out" ||
@@ -784,18 +878,22 @@ SHIM
         fail "the mutants gate passed a git diff that failed (exit $rc): $out"
     # The mutants gate hands its run to the verdict. This cargo tests no mutant,
     # though many are in scope, and only the verdict can tell. It refuses a run
-    # without the memory limit, which the verdict would not reach.
+    # without the memory limit, which the verdict would not reach. It prints
+    # where the copies of the tree go: to a disk, though TMPDIR is memory.
     shim=$(mktemp -d)
     cat >"$shim/cargo" <<SHIM
 #!/usr/bin/env bash
 case " \$* " in
-" mutants "*" --output "*) env | grep -q '^CARGO_TARGET_.*_RUNNER=prlimit --data=' || exit 9; exit 0 ;;
+" mutants "*" --output "*) env | grep -q '^CARGO_TARGET_.*_RUNNER=prlimit --data=' || exit 9; echo "copies go to \$TMPDIR"; exit 0 ;;
 esac
 exec $(command -v cargo) "\$@"
 SHIM
     chmod +x "$shim/cargo"
     rc=0
-    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_OUT=$shim/out PATH=$shim:$PATH bash "$self" mutants 2>&1) || rc=$?
+    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_OUT=$shim/out PATH=$shim:$PATH \
+        TMPDIR=/dev/shm XDG_CACHE_HOME=$shim/cache bash "$self" mutants 2>&1) || rc=$?
+    { [ -d "$shim/cache/factory-core-tmp" ] && grep -qxF "copies go to $shim/cache/factory-core-tmp" <<<"$out"; } ||
+        { rm -rf "$shim"; fail "the mutants gate copies the tree into memory: $out"; }
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -q 'mutants-verdict: cargo-mutants tested nothing' <<<"$out"; } ||
         fail "the mutants gate passed a run that its verdict refuses (exit $rc): $out"
@@ -816,6 +914,7 @@ SHIM
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -qx 'not/committed.rs' <<<"$out" && grep -q '^  coverage  *FAIL' <<<"$out"; } ||
         fail "the coverage gate passed a tree that is not committed (exit $rc): $out"
+    out=$(bash "$self" fixture-tmpdir 2>&1) || fail "fixture-tmpdir: $out"
     out=$(bash "$self" fixture-memory 2>&1) || fail "fixture-memory: $out"
     # A git hook in a linked worktree runs this script with GIT_DIR and
     # GIT_INDEX_FILE set. A fixture's git must not follow them, or its commits

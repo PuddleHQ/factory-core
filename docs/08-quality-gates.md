@@ -66,7 +66,10 @@ run copies that file to its own output until the gate ends. A process that a
 gate leaves running therefore does not keep the run waiting. A run that ends
 before its gate kills the gate and the processes it started, so
 `scripts/check.sh clippy | head` leaves no cargo behind that holds the build
-lock.
+lock. They get SIGTERM, and SIGKILL when one of them still runs after 3 s,
+unless a second signal ends the run first. The `mutants` gate gets 120 s,
+because cargo-mutants deletes its copies of the tree when it ends. A process
+that moved to a process group of its own is not ended.
 
 `DIFF_BASE` names the commit a change is measured from. CI sets it to the pull
 request's base, the merge queue's base or the previous `master` head. Without
@@ -228,6 +231,10 @@ mutants that it did not settle. A shard has 15 mutants so that those that hang
 fit in that time. A change with too many of them has to be split. A shard of 30
 took up to 26 minutes before the runs again, so this reason comes before the
 job's limit of 60 minutes, which gives none.
+
+**The copies go to a disk.** A local run builds the mutants in copies of the
+tree, in `TMPDIR`. When that is memory (a `tmpfs`), the gate uses
+`~/.cache/factory-core-tmp` instead. The copies once filled 15 GB of memory (#33).
 
 **A test process has a memory limit.** A mutant can make a loop that adds to a
 string without end. On 2026-12-25 such loops took all the memory of CI runners
@@ -417,7 +424,7 @@ other three, runs whatever they ended with, and fails unless each succeeded.
   lists, plain and quoted scalars and `|` blocks. Any other YAML fails the
   check with its line number: a flow mapping, an anchor, a folded scalar, a
   quoted key, a key that is there twice. A character that is not printable
-  ASCII, a tab or a line feed fails the same way, because Python and GitHub's
+  ASCII or a line feed fails the same way, a tab too, because Python and GitHub's
   YAML reader disagree about which other characters are blanks and which end a
   line: after a no-break space GitHub runs `# || true` as part of the command,
   and Python reads it as a comment;

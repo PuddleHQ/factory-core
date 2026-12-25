@@ -13,6 +13,7 @@ output, and exits 0 when its reader leaves.
 import os
 import select
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -51,6 +52,12 @@ def follow(alive, log, out, pause=0.1):
         time.sleep(pause)
 
 
+def is_full(pipe):
+    poll = select.poll()
+    poll.register(pipe, select.POLLOUT)
+    return not poll.poll(0)
+
+
 def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "log")
@@ -76,6 +83,22 @@ def self_test():
             writer.write(b"more\n")
             assert follow(lambda: True, log.fileno(), write_end) == READER_GONE
             os.close(write_end)
+
+        # The reader's pipe does not block, and is full before the reader reads.
+        text = b"x" * 300_000
+        with open(path, "wb") as log:
+            log.write(text)
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        read_end, write_end = os.pipe()
+        os.set_blocking(write_end, False)
+        copy = subprocess.Popen([sys.executable, "-I", __file__, str(gone.pid), path], stdout=write_end)
+        with os.fdopen(read_end, "rb") as slow:
+            while copy.poll() is None and not is_full(write_end):
+                time.sleep(0.01)
+            os.close(write_end)
+            assert slow.read() == text, "a slow reader lost the end of the output"
+        assert copy.wait() == 0, "a slow reader failed the copy"
     print("follow self-test: ok")
 
 
@@ -88,6 +111,9 @@ def main(args):
     # Ctrl-C ends it by the signal, without a traceback, so bash ends too.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     pid = int(args[0])
+    # The caller's pipe can be one that does not block. A slow reader fills it,
+    # and the write would then fail.
+    os.set_blocking(sys.stdout.fileno(), True)
     with open(args[1], "rb", buffering=0) as log:
         return follow(lambda: running(pid), log.fileno(), sys.stdout.fileno())
 

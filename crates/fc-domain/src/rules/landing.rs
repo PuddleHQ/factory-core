@@ -316,12 +316,11 @@ pub(crate) fn done(state: &State) -> Batch {
         (task.state == TaskState::Running && has_pr(task))
             || (task.state == capped && last_merged(task))
     };
+    // A result is dropped with the death that refuses it.
     let found_nothing_left = |task: &Task| {
-        let last = state.current_attempt(task).map(|(_, attempt)| attempt);
-        last.is_some_and(|last| {
-            let left = last.result.as_ref().map(|received| received.left);
-            last.state == AttemptState::Ended && left == Some(Leftover::Nothing)
-        })
+        let last = state.current_attempt(task);
+        let result = last.and_then(|(_, attempt)| attempt.result.as_ref());
+        result.is_some_and(|received| received.left == Leftover::Nothing)
     };
     let leaves_no_open = |task: &Task| {
         task.pr_intent.is_none() || !state.is_to_open(task) && found_nothing_left(task)
