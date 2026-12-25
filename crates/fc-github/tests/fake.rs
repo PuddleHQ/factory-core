@@ -1109,6 +1109,21 @@ async fn a_required_name_that_fails_on_the_queue_commit_ends_the_entry() {
     set_queue(&fake, FakeQueue::Runs);
     assert_eq!(three_steps(&fake).await, [(false, PrState::Open); 3]);
     assert_eq!(queue_commit(&fake), None);
+    let last = removals(&fake, 1).await.remove(0).0;
+    let LastRemoval::Removed {
+        reason,
+        failed: checks,
+        ..
+    } = last
+    else {
+        panic!("{last:?}");
+    };
+    let checks: Vec<_> = checks
+        .iter()
+        .map(|c| (c.name.as_str(), c.required))
+        .collect();
+    assert_eq!(reason, "failed_checks");
+    assert_eq!(checks, [("lint", false), ("review", true)]);
 
     // Armed again, the same head gets an entry with a commit of its own.
     fake.enable_auto_merge(&pr_ref(1), HEAD).await.unwrap();
@@ -1132,9 +1147,20 @@ async fn removals(fake: &FileFake, steps: usize) -> Vec<(LastRemoval, bool)> {
 /// each named it so (2026-12-24).
 #[tokio::test]
 async fn github_names_the_last_removal_from_the_queue_and_its_reason() {
+    let ci = Check {
+        name: "ci".into(),
+        required: true,
+        conclusion: Some(Conclusion::Failure),
+        run_id: None,
+    };
     let removed = |year: &str, reason: &str| LastRemoval::Removed {
         at: format!("{year}-01-01T00:00:00Z"),
         reason: reason.into(),
+        failed: if reason == "failed_checks" {
+            vec![ci.clone()]
+        } else {
+            vec![]
+        },
     };
     let dir = tempfile::tempdir().unwrap();
     let fake = armed_at_head(&dir).await;

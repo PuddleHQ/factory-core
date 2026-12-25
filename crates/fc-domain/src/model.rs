@@ -350,8 +350,37 @@ pub enum FixReason {
     /// The head conflicts with the base branch.
     Conflict,
     /// The merge queue took the head out without a merge. `reason` is GitHub's
-    /// word for it, and empty when GitHub names none.
-    QueueRemoval { reason: GithubText },
+    /// word for it, and empty when GitHub names none. `checks` names what did not
+    /// pass on the commit of the queue, as far as GitHub says it.
+    QueueRemoval {
+        reason: GithubText,
+        checks: Vec<FailedCheck>,
+    },
+}
+
+impl FixReason {
+    /// Whether a run that was told of `self` was told of `other` too. The checks
+    /// on a commit of the queue can end one after the other.
+    pub(crate) fn is_same_fault(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::QueueRemoval { reason: one, .. }, Self::QueueRemoval { reason: two, .. }) => {
+                one == two
+            }
+            _ => self == other,
+        }
+    }
+
+    /// Whether something outside of the pull request can be the cause, so that
+    /// every pull request of the repo has the same fault at once (F6-J176).
+    pub(crate) fn can_be_of_the_repo(&self) -> bool {
+        match self {
+            Self::Checks => true,
+            Self::QueueRemoval { reason, .. } => {
+                TakenOutBy::of(reason.as_str()) != TakenOutBy::AConflict
+            }
+            Self::Block { .. } | Self::Conflict => false,
+        }
+    }
 }
 
 /// A required check that failed on the head of a fix round.
@@ -1390,7 +1419,33 @@ pub enum LastRemoval {
         /// Such as `merged`, `failed_checks` or `manual`, and empty when GitHub
         /// names none. Its documentation lists no words.
         reason: String,
+        /// The checks that did not pass on the commit that the queue built for
+        /// the head. Empty when it built none, when GitHub does not say, and in
+        /// an observation stored before v6.
+        failed: Vec<Check>,
     },
+}
+
+/// Who or what took a head out of the merge queue, by GitHub's word for it (flow
+/// 6 §5, F6-J181).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TakenOutBy {
+    /// Somebody took it out, or emptied the queue.
+    APerson,
+    /// GitHub could not merge it with what was before it in the queue.
+    AConflict,
+    /// Its checks, or a cause that the core has no word for.
+    TheQueue,
+}
+
+impl TakenOutBy {
+    pub(crate) fn of(reason: &str) -> Self {
+        match reason {
+            "manual" | "queue_cleared" => Self::APerson,
+            "merge_conflict" | "invalid_merge_commit" => Self::AConflict,
+            _ => Self::TheQueue,
+        }
+    }
 }
 
 impl LastRemoval {
@@ -1402,6 +1457,28 @@ impl LastRemoval {
             Self::Never => Some(""),
             Self::Removed { at, .. } => Some(at),
         }
+    }
+
+    /// Takes over from `last` what this answer leaves out (F6-J121).
+    pub(crate) fn fill_from(&mut self, last: &Self) {
+        match (&mut *self, last) {
+            (Self::Unknown, _) => self.clone_from(last),
+            (
+                Self::Removed { at, failed, .. },
+                Self::Removed {
+                    at: last_at,
+                    failed: last_failed,
+                    ..
+                },
+            ) if at == last_at && failed.is_empty() => failed.clone_from(last_failed),
+            _ => {}
+        }
+    }
+
+    /// Whether a person took the head out, or emptied the queue.
+    pub(crate) fn is_by_a_person(&self) -> bool {
+        matches!(self, Self::Removed { reason, .. }
+            if TakenOutBy::of(reason) == TakenOutBy::APerson)
     }
 
     /// Whether the PR left the queue because the queue merged it.

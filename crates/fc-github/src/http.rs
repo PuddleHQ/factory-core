@@ -1002,12 +1002,19 @@ pub(crate) fn conclusion(name: &str) -> Option<Conclusion> {
 }
 
 /// The last time the merge queue let go of a PR, as [`last_removal`] reads it.
+/// `beforeCommit` is the commit that the queue built for the head, and null when it
+/// built none (F6-J183).
 const LAST_REMOVAL: &str = "timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { \
-    nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }";
+    nodes { ... on RemovedFromMergeQueueEvent { createdAt reason \
+      beforeCommit { statusCheckRollup { contexts(first: 100) { nodes { \
+        __typename \
+        ... on CheckRun { name status conclusion databaseId } \
+        ... on StatusContext { context state } } } } } } } }";
 
 /// The last removal that the PR `node` shows. A node without the list, or with
-/// an event that has no time, says nothing, and the PR stays readable.
-fn last_removal(node: &Value) -> LastRemoval {
+/// an event that has no time, says nothing, and the PR stays readable. Checks that
+/// cannot be read are left out.
+fn last_removal(node: &Value, required: &[String]) -> LastRemoval {
     let events = node
         .pointer("/timelineItems/nodes")
         .and_then(Value::as_array);
@@ -1018,6 +1025,14 @@ fn last_removal(node: &Value) -> LastRemoval {
             str_at(event, "/createdAt").map_or(LastRemoval::Unknown, |at| LastRemoval::Removed {
                 at: at.to_owned(),
                 reason: str_at(event, "/reason").unwrap_or_default().to_owned(),
+                failed: event
+                    .pointer("/beforeCommit/statusCheckRollup/contexts/nodes")
+                    .and_then(Value::as_array)
+                    .and_then(|contexts| checks_of(contexts, required))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|check| check.conclusion.is_some_and(|done| !done.passes()))
+                    .collect(),
             })
         }
     }
@@ -1106,25 +1121,11 @@ fn rollup_contexts(node: &Value) -> Option<&[Value]> {
         .map(Vec::as_slice)
 }
 
-/// A GraphQL pull request node as the domain's observation, with its changed
-/// files still unknown, and the number of files the PR changes. `required`
-/// comes from the branch rules: `isRequired` needs the PR number as an
-/// argument, which one query over every open PR cannot give it.
-///
-/// `None` for a node that lacks a field the core acts on, or holds a state
-/// it does not know, or a check with no kind or of a known kind with no
-/// name: that PR was not read. A default in its place would be
-/// a fact GitHub never stated, such as "auto-merge is off" (F6-J19).
-fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObserved, u64)> {
-    let head_sha = str_at(node, "/headRefOid")?.to_owned();
-    let changed_files = node.get("changedFiles")?.as_u64()?;
-    // GitHub answers each of these with an object or with null. A node that
-    // does not hold the field says nothing of it, so it is not read as null.
-    let auto_merge = node.get("autoMergeRequest")?;
-    let queue_entry = node.get("mergeQueueEntry")?;
-    let merge_commit = node.get("mergeCommit")?;
+/// The checks of a commit from the `contexts` of its status rollup. `None` when one
+/// has no kind, or is of a known kind and has no name.
+fn checks_of(contexts: &[Value], required: &[String]) -> Option<Vec<Check>> {
     let mut checks = Vec::new();
-    for c in rollup_contexts(node)? {
+    for c in contexts {
         // GitHub's schema allows a null in this list.
         if c.is_null() {
             continue;
@@ -1159,6 +1160,27 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
             run_id,
         });
     }
+    Some(checks)
+}
+
+/// A GraphQL pull request node as the domain's observation, with its changed
+/// files still unknown, and the number of files the PR changes. `required`
+/// comes from the branch rules: `isRequired` needs the PR number as an
+/// argument, which one query over every open PR cannot give it.
+///
+/// `None` for a node that lacks a field the core acts on, or holds a state
+/// it does not know, or a check with no kind or of a known kind with no
+/// name: that PR was not read. A default in its place would be
+/// a fact GitHub never stated, such as "auto-merge is off" (F6-J19).
+fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObserved, u64)> {
+    let head_sha = str_at(node, "/headRefOid")?.to_owned();
+    let changed_files = node.get("changedFiles")?.as_u64()?;
+    // GitHub answers each of these with an object or with null. A node that
+    // does not hold the field says nothing of it, so it is not read as null.
+    let auto_merge = node.get("autoMergeRequest")?;
+    let queue_entry = node.get("mergeQueueEntry")?;
+    let merge_commit = node.get("mergeCommit")?;
+    let checks = checks_of(rollup_contexts(node)?, required)?;
     let seen = PrObserved {
         repo: repo.clone(),
         pr: node.get("number")?.as_u64()?,
@@ -1332,7 +1354,8 @@ impl GitHub for HttpGitHub {
         for (seen, _) in &mut read {
             let extra = |alias: &str| repository.get(format!("{alias}{}", seen.pr));
             seen.merge_state = extra("m").map_or(MergeState::Unknown, merge_state);
-            seen.last_removal = extra("q").map_or(LastRemoval::Unknown, last_removal);
+            seen.last_removal =
+                extra("q").map_or(LastRemoval::Unknown, |node| last_removal(node, &required));
         }
         let (prs, unlisted) = self.with_changed_files(read).await;
         let head = str_at(&repository, "/ref/target/oid").map(str::to_owned);

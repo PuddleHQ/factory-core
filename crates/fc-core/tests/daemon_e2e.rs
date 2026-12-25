@@ -23,7 +23,7 @@ use fc_domain::model::{
 use fc_domain::payload::{Answer, AttemptStarted, CleanupDone, Evidence, Judged, Repeats};
 use fc_domain::state::Owner;
 use fc_domain::{EventBody, JobId, JudgmentId, RepoName, Size, TaskId};
-use fc_github::FakeStatus;
+use fc_github::{FakeQueue, FakeStatus};
 use serde_json::{Value, json};
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -648,6 +648,81 @@ async fn a_blocked_pull_request_repairs_itself_and_lands_after_a_second_review()
             ),
         ]
     );
+}
+
+/// Flow 6 §5, end to end and with no word of a person after the task: the merge
+/// queue takes the head out, the core puts it back once, and the second time a
+/// fix round makes a new head, which merges.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_that_the_merge_queue_takes_out_twice_is_repaired_and_merges() {
+    let mut rig = Rig::reviewing([None, None]).await;
+    let set_queue = |rig: &Rig, queue| {
+        let repo = RepoName::from(REPO);
+        rig.h
+            .fake
+            .with_world(|world| world.repos.get_mut(&repo).unwrap().queue = queue)
+            .unwrap();
+    };
+    set_queue(&rig, FakeQueue::FailsAtOnce);
+    let [worker, first, second] =
+        ["worker", "first", "second"].map(|name| mkfifo(rig.work.path(), name));
+    let say = |fifo: &Path, line: &dyn std::fmt::Display| {
+        std::fs::write(fifo, format!("{line}\n")).unwrap();
+    };
+    std::fs::write(
+        rig.work.path().join("script.json"),
+        play(&worker).to_string(),
+    )
+    .unwrap();
+    let pass = review_result_of(&json!({"verdict": "pass", "findings": [], "summary": "good"}));
+
+    rig.add_task("add a page", "src/**", "script.json").await;
+    rig.started(false, 1).await;
+    let removed = rig.push_script(&play(&first));
+    say(&worker, &result_line(&removed));
+    rig.started(true, 1).await;
+    say(&first, &pass);
+
+    let dir = rig.started(false, 2).await;
+    let told = |name: &str| {
+        let files = dir.parent().unwrap().join("a1-files");
+        std::fs::read_to_string(files.join(name)).unwrap()
+    };
+    assert!(told("queue-removal.txt").ends_with("\n\n| failed_checks\n"));
+    assert!(told("queue-checks.txt").ends_with("\n\nno run id\n| ci\n"));
+    set_queue(&rig, FakeQueue::Runs);
+    let fixed = rig.push_script(&play(&second));
+    let finish = json!({"outcome": "finish",
+        "branch": {"name": "task/T-1", "head_sha": fixed}});
+    say(&first, &result_line_of("fixer", &finish));
+    rig.started(true, 2).await;
+    say(&second, &pass);
+    let of_the_round = CleanupOf::Task(TaskId(2));
+    rig.until_event(
+        "the cleanup of the fix row",
+        |body| matches!(body, EventBody::CleanupDone(done) if done.of == of_the_round),
+    )
+    .await;
+
+    assert_eq!(rig.landed(Duration::from_secs(60)).await, fixed);
+    let world = rig.h.fake.world().unwrap();
+    let pr = &world.repos[&RepoName::from(REPO)].prs[0];
+    assert_eq!(pr.removals, ["failed_checks", "failed_checks", "merged"]);
+    let bodies: Vec<EventBody> = rig.h.events().await.into_iter().map(|e| e.body).collect();
+    let asked = bodies.iter().filter_map(|body| {
+        let EventBody::LanderArmRequested(arm) = body else {
+            return None;
+        };
+        Some(arm.head_sha.as_str())
+    });
+    let asked: Vec<&str> = asked.collect();
+    assert_eq!(asked, [&removed, &removed, &fixed]);
+    let helped = |body: &EventBody| matches!(body, EventBody::TaskUnstuck(_));
+    assert!(!bodies.iter().any(helped), "nobody helped");
+    let state = rig.h.db.store().await.rebuild().await.unwrap();
+    let rows: Vec<_> = state.tasks.values().map(|row| &row.state).collect();
+    let done = TaskState::Done { finished_by: None };
+    assert_eq!(rows, [&done, &done]);
 }
 
 /// A run whose first result is too large for one message of the link, so it

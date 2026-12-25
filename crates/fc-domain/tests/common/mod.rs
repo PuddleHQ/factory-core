@@ -902,6 +902,18 @@ pub fn seen(number: u64, sha: &str) -> PrObserved {
     seen
 }
 
+/// The core took the entry out of the merge queue.
+pub fn took_out(disarm: LanderDisarm) -> EventBody {
+    let entry = EntryAtDisarm::TakenOut;
+    EventBody::LanderDisarmed(LanderDisarmed { disarm, entry })
+}
+
+/// The merge queue held no entry when the core was to take it out.
+pub fn found_none(disarm: LanderDisarm) -> EventBody {
+    let entry = EntryAtDisarm::NotThere;
+    EventBody::LanderDisarmed(LanderDisarmed { disarm, entry })
+}
+
 pub fn armed(sha: &str) -> EventBody {
     EventBody::LanderArmed(LanderArm {
         pr: pr(7),
@@ -975,8 +987,12 @@ pub fn fixer_pushed(at: AttemptRef, branch: &str, sha: &str) -> EventBody {
 /// Why [`STOPPED`] checks start no round.
 pub const NO_FAULT: &str = "the checks that did not pass were stopped or never ran, and no change \
      of the code helps against that. Start them again on GitHub";
-/// Why the end of a queue entry starts none.
-pub const TAKEN_OUT: &str = "the merge queue took the head out, and no repair starts for that";
+/// Why the core leaves a head alone that a person took out of the merge queue.
+pub const TAKEN_OUT: &str = "a person took the head out of the merge queue, so the core does not \
+     put it back. Add it to the queue on GitHub to land it";
+/// Why it waits after an entry that ended without a word of GitHub.
+pub const NOT_NAMED: &str =
+    "the merge queue took the head out, and GitHub has not said why. The core goes on once it does";
 
 /// The detail of the alert on a pull request of T-1 that waits for a person,
 /// `tried` rounds after the core began to repair it.

@@ -98,7 +98,8 @@ pub enum FakeQueue {
     /// It names no commit for a new entry, as GitHub does before it has built
     /// one. Such an entry waits.
     NamesNoCommit,
-    /// It fails each entry in the step that makes it, so no read shows one.
+    /// It fails each entry in the step that makes it, so no read shows one. The
+    /// first required check fails on the commit of the queue.
     FailsAtOnce,
 }
 
@@ -168,6 +169,10 @@ pub struct FakePr {
     /// Why the merge queue let go of the PR, each time, in GitHub's words.
     #[serde(default)]
     pub removals: Vec<String>,
+    /// The checks that did not pass on the commit of the queue at the last of
+    /// `removals`.
+    #[serde(default)]
+    pub failed_in_queue: Vec<Check>,
     /// When somebody last opened the PR again, as GitHub writes a time.
     #[serde(default)]
     pub reopened_at: Option<String>,
@@ -304,6 +309,7 @@ impl FakePr {
     fn leave_queue(&mut self, reason: &str) {
         if self.queued {
             self.removals.push(reason.to_owned());
+            self.failed_in_queue.clear();
         }
         self.queued = false;
         self.queue_commit = None;
@@ -316,6 +322,7 @@ impl FakePr {
             .map_or(LastRemoval::Never, |reason| LastRemoval::Removed {
                 at: format!("{}-01-01T00:00:00Z", 2000 + self.removals.len()),
                 reason: reason.clone(),
+                failed: self.failed_in_queue.clone(),
             })
     }
 }
@@ -502,8 +509,10 @@ impl FakeRepo {
                 // GitHub's documentation does not say that auto-merge goes
                 // off with the entry. If it stayed on here, the PR would be
                 // queued again at once.
+                let fails = |c: &Check| c.conclusion.is_some_and(|c| !c.passes());
                 let pr = self.prs.get_mut(index)?;
                 pr.leave_queue("failed_checks");
+                pr.failed_in_queue = checks.into_iter().filter(fails).collect();
                 pr.auto_merge = false;
             }
             return Some(());
@@ -511,6 +520,7 @@ impl FakeRepo {
         let pr = self.prs.get(index)?;
         let looks = pr.auto_merge && merge_queue && self.required_pass(&self.checks(pr));
         let is_scanned = self.is_scanned(pr);
+        let first = self.required().into_iter().next();
         let pr = self.prs.get_mut(index)?;
         pr.polls_on_head += 1;
         if looks && !is_scanned && pr.kept_out == KeptOut::No {
@@ -520,6 +530,13 @@ impl FakeRepo {
             pr.queued = true;
             if self.queue == FakeQueue::FailsAtOnce {
                 pr.leave_queue("failed_checks");
+                let failed = first.map(|name| Check {
+                    name,
+                    required: true,
+                    conclusion: Some(Conclusion::Failure),
+                    run_id: None,
+                });
+                pr.failed_in_queue.extend(failed);
                 pr.auto_merge = false;
                 return Some(());
             }
@@ -686,6 +703,7 @@ impl GitHub for FileFake {
                 queue_commit: None,
                 kept_out: KeptOut::No,
                 removals: Vec::new(),
+                failed_in_queue: Vec::new(),
                 reopened_at: None,
             });
             Ok(PrHandle { number, head_sha })

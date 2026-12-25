@@ -8,10 +8,12 @@ use crate::model::{
     Check, Conclusion, DisarmReason, FailedCheck, FixOf, FixReason, LandingState, LastRemoval,
     Mergeable, PrState, PrecheckRule, ReviewSubject, ReviewVerdict, StopScope, TaskState,
 };
-use crate::payload::{JudgmentRecorded, PrClosed, PrHeadAttested, PrObserved};
+use crate::payload::{
+    EntryAtDisarm, JudgmentRecorded, LanderDisarm, PrClosed, PrHeadAttested, PrObserved,
+};
 use crate::state::{
-    Attempt, AttemptState, AutoMerge, Close, LandingRecord, Refusal, Repo, RepoSettings, State,
-    Stop, Task, Unqueued,
+    Attempt, AttemptState, AutoMerge, Close, LandingRecord, NextRemoval, Refusal, Repo,
+    RepoSettings, State, Stop, Task, Unqueued,
 };
 
 /// The required check that no workflow reports: it is the core's verdict.
@@ -171,10 +173,10 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
         record.was_queued = false;
         record.was_armed = false;
         record.unqueued_arms = 0;
-        record.removals.settled = false;
+        record.removals.start_again();
         record.refusal = None;
     }
-    let was_taken_out = note_removal(record, &seen.last_removal);
+    let removal = note_removal(record, seen);
     match (seen.auto_merge, &record.auto_merge) {
         (false, AutoMerge::Off) | (true, AutoMerge::Unarmed | AutoMerge::Armed { .. }) => {}
         (true, AutoMerge::Off) => record.auto_merge = AutoMerge::Unarmed,
@@ -186,15 +188,30 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
             record.auto_merge = AutoMerge::Off;
         }
     }
+    // The entry in an answer from before the known removal ended with it.
+    let is_queued = seen.queue_entry.is_some() && removal != Removal::Older;
     // GitHub can still show the entry of the arm that ended, also in an answer
     // from after that end. The queue did not fail that one (F6-J111).
     let is_settled = |at| at + knobs::QUEUE_WAIT <= seen.observed_at;
-    if record.arm_ended.is_none_or(is_settled) {
-        if seen.queue_entry.is_some() || was_taken_out {
+    if removal == Removal::OfTheHead {
+        // What the last arm made is out. A later entry is another one.
+        record.was_queued = true;
+        record.arm_ended = None;
+    } else if record.arm_ended.is_none_or(is_settled) {
+        if is_queued {
             record.was_queued = true;
         } else {
             record.arm_ended = None;
         }
+    }
+    let is_news = matches!(removal, Removal::OfTheHead | Removal::Later);
+    let removals = &mut record.removals;
+    if is_queued {
+        removals.is_named = false;
+        removals.is_in_doubt = false;
+        removals.came_with_entry |= is_news;
+    } else if record.was_queued && record.disarm_requested.is_none() {
+        removals.is_named |= is_news || removals.came_with_entry;
     }
     record.observation = Some(seen.clone());
     record.unreadable = None;
@@ -208,43 +225,162 @@ pub(crate) fn observe(state: &State, record: &mut LandingRecord, seq: u64, seen:
     if record.state == LandingState::Merged && !known_merged {
         note_merge(state, record, seen.merge_commit_sha.as_deref());
     }
-    // Whoever opens the PR or queues the head again is not the core. Nothing
-    // resets `was_queued` at a new arm, since no rule arms a head that is
-    // `QueueFailed`. A rule that does so must reset `was_queued` as well, or
-    // the first observation outside the queue forgets that arm here.
+    // Whoever opens the PR or queues the head again is not the core. An arm of
+    // the core after this resets `was_queued` (`arm_requested`).
     if matches!(
         record.state,
         LandingState::Merged | LandingState::Closed | LandingState::QueueFailed
-    ) {
+    ) || record.removals.is_named
+    {
         record.was_armed = false;
+    }
+    // The entry that ended was that of the request, read back or not.
+    if record.removals.is_named {
+        record.arm_requested = false;
     }
     // The close took the head out of the queue: the queue did not fail it.
     if record.state == LandingState::Closed {
         record.was_queued = false;
+        record.removals.start_again();
     }
 }
 
-/// Notes the last removal that GitHub names. Whether the queue took out an entry
-/// of the head's standing arm since the answer before: that entry can have come
-/// and gone between two polls (F6-J120).
+/// Folds the core's request to arm the record's head. After a removal from the
+/// queue it is counted, and the head starts afresh: the next answer without an
+/// entry would otherwise read as that removal again (F6-J180).
+pub(crate) fn arm_requested(state: &State, record: &mut LandingRecord) {
+    record.arm_requested = true;
+    record.removals.came_with_entry = false;
+    record.removals.is_in_doubt = false;
+    if record.state != LandingState::QueueFailed {
+        return;
+    }
+    if let Some((reason, _)) = record.removals.named() {
+        let reason = reason.to_owned();
+        record.removals.rearmed.push(reason);
+    }
+    record.removals.is_named = false;
+    record.was_queued = false;
+    settle(state, record);
+}
+
+/// Folds the core's request to take the head out: until its read-back nobody can
+/// tell whose a removal is (F6-J185).
+pub(crate) fn disarm_requested(record: &mut LandingRecord, asked: &LanderDisarm) {
+    record.disarm_requested = Some(asked.clone());
+    record.removals.next = NextRemoval::Asked {
+        came: false,
+        owed: matches!(record.removals.next, NextRemoval::TheCores { .. }),
+    };
+}
+
+/// Folds the read-back of a disarm. The head is armed afresh, after its own
+/// pre-check. One that the core took out of the queue did not fail there. One that
+/// was out already left it for a reason that GitHub names (F6-J185).
+pub(crate) fn disarmed(state: &State, record: &mut LandingRecord, entry: EntryAtDisarm) {
+    let took_out = entry == EntryAtDisarm::TakenOut;
+    let (came, owed) = match record.removals.next {
+        NextRemoval::Asked { came, owed } => (came, owed),
+        NextRemoval::FromBefore | NextRemoval::OfTheHead | NextRemoval::TheCores { .. } => {
+            (false, false)
+        }
+    };
+    let by_the_core = u8::from(took_out) + u8::from(owed);
+    record.removals.next = if by_the_core > u8::from(came) {
+        NextRemoval::TheCores { armed_at: None }
+    } else {
+        NextRemoval::OfTheHead
+    };
+    let had_entry = record.was_queued || record.was_armed;
+    let is_of_the_head = had_entry || record.removals.latest.is_by_a_person();
+    let is_named = came && by_the_core == 0 && is_of_the_head;
+    if is_named {
+        record.was_queued = true;
+        record.removals.is_named = true;
+    }
+    record.removals.is_in_doubt = entry == EntryAtDisarm::NotKnown;
+    record.auto_merge = AutoMerge::Off;
+    record.disarm_requested = None;
+    record.arm_ended = (!is_named).then_some(state.now);
+    record.arm_requested = false;
+    // A removal that GitHub had named before is none of the core's.
+    if took_out && !record.removals.is_named {
+        record.was_queued = false;
+    }
+    record.was_armed = false;
+    if record.state == LandingState::Armed {
+        record.state = LandingState::Green;
+    }
+    if record.was_queued {
+        settle(state, record);
+    }
+}
+
+/// What an answer says of the last removal from the merge queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    /// The one that is known, a merge, one that is not the head's, or nothing.
+    NoNews,
+    /// The answer is from before the known one.
+    Older,
+    /// A later one, by the queue, while no arm of the core stands. It counts only if
+    /// a poll showed the entry.
+    Later,
+    /// A later one, of an entry of the head: by the core's standing arm (F6-J120),
+    /// or one that a person took out, whoever made it.
+    OfTheHead,
+}
+
+/// Notes the last removal that GitHub names. The entry of the head's standing arm
+/// can have come and gone between two polls (F6-J120).
 ///
 /// Only a later removal than the known one is new, because an answer can be
-/// older than the one before. The first new one after a head came, or after an
-/// arm ended, can be about the time before: of the old head, or by the core's own
-/// disarm. So it counts only if an answer from after that named the known one.
-fn note_removal(record: &mut LandingRecord, seen: &LastRemoval) -> bool {
-    // An arm's end is over with an answer from 2 min after it (F6-J111).
-    if record.disarm_requested.is_some() || record.arm_ended.is_some() {
-        record.removals.settled = false;
+/// older than the one before. `NextRemoval` says whose it is.
+fn note_removal(record: &mut LandingRecord, seen: &PrObserved) -> Removal {
+    let removals = &mut record.removals;
+    let last = &seen.last_removal;
+    if *last == LastRemoval::Unknown {
+        return Removal::NoNews;
     }
-    let known = record.removals.latest.at();
-    if *seen == LastRemoval::Unknown || seen.at() < known {
-        return false;
+    let known = removals.latest.at().map(str::to_owned);
+    if last.at() < known.as_deref() {
+        return Removal::Older;
     }
-    let is_new = seen.at() > known && record.removals.settled;
-    record.removals.latest.clone_from(seen);
-    record.removals.settled = true;
-    is_new && (record.was_armed || record.arm_requested) && !seen.is_merge()
+    // With nothing known, the one that GitHub names can be of any time.
+    let is_later = known.is_some() && last.at() > known.as_deref() && !last.is_merge();
+    let mut latest = last.clone();
+    latest.fill_from(&removals.latest);
+    removals.latest = latest;
+    let next = removals.next;
+    removals.next = match next {
+        NextRemoval::Asked { came, owed } => NextRemoval::Asked {
+            came: came || is_later,
+            owed,
+        },
+        NextRemoval::TheCores { .. } if !is_later => next,
+        NextRemoval::FromBefore | NextRemoval::TheCores { .. } | NextRemoval::OfTheHead => {
+            NextRemoval::OfTheHead
+        }
+    };
+    let is_of_the_head = match next {
+        NextRemoval::FromBefore | NextRemoval::Asked { .. } => false,
+        // An entry that came after the core's removal can be gone as well. GitHub
+        // names only the last one, which is then of that entry.
+        NextRemoval::TheCores { armed_at } => {
+            let is_armed_again = armed_at.is_some_and(|at| at < seen.observed_at);
+            let had_entry = record.was_queued || is_armed_again && !seen.auto_merge;
+            seen.queue_entry.is_none() && had_entry
+        }
+        NextRemoval::OfTheHead => true,
+    };
+    if !is_later || !is_of_the_head {
+        return Removal::NoNews;
+    }
+    if record.was_armed || record.arm_requested || removals.latest.is_by_a_person() {
+        Removal::OfTheHead
+    } else {
+        Removal::Later
+    }
 }
 
 /// Computes the record's state again after one of its inputs changed: the
@@ -452,6 +588,40 @@ fn checked(state: &State, record: &LandingRecord) -> Option<Result<(), (Precheck
     Some(precheck(state, record, task, repo))
 }
 
+/// Whether the lander arms the head again that the merge queue took out (F6-J180):
+/// it passes its checks and the pre-check by itself, and the removal does not say
+/// that another entry would end the same. A landing STOP only delays the arm. A
+/// row that is to run again pushes another head.
+pub(crate) fn goes_back(state: &State, record: &LandingRecord) -> bool {
+    let owner = state.tasks.get(&record.task_id);
+    record.state == LandingState::QueueFailed
+        && owner.is_some_and(|owner| owner.unstick.is_none())
+        && record.removals.allows_an_arm()
+        && is_green_by_itself(state, record)
+        && checked(state, record) == Some(Ok(()))
+}
+
+/// Whether somebody else put a head in the merge queue that the core would arm
+/// itself (F6-J184). An entry that the arm which ended can have made is none.
+pub(crate) fn is_queued_by_another(state: &State, record: &LandingRecord) -> bool {
+    let seen = record.observation.as_ref();
+    record.state == LandingState::Queued
+        && !record.was_armed
+        && record.arm_ended.is_none()
+        && seen.is_some_and(|seen| seen.queue_entry.is_some())
+        && is_green_by_itself(state, record)
+        && checked(state, record) == Some(Ok(()))
+}
+
+/// Whether the head would be green if the merge queue did not hold it, and had not
+/// taken it out.
+pub(crate) fn is_green_by_itself(state: &State, record: &LandingRecord) -> bool {
+    let own = own_verdict(state, &record.pr, &record.head_sha);
+    let required = required_checks(state, &record.pr.repo);
+    let seen = record.observation.as_ref();
+    seen.is_some_and(|seen| is_green(seen, required, own))
+}
+
 /// The attempt that speaks for the head of a pull request.
 pub(crate) struct LastPush<'a> {
     job_id: JobId,
@@ -531,7 +701,7 @@ impl State {
     }
 
     /// The landing STOP, if it is what keeps the head from its merge: the core
-    /// takes the head out for it, or would arm the green head without it. A
+    /// takes the head out for it, or would arm the head without it. A
     /// merged or closed PR waits for nothing.
     #[must_use]
     pub fn landing_stop_of(&self, record: &LandingRecord) -> Option<&Stop> {
@@ -542,8 +712,10 @@ impl State {
             .disarm_requested
             .as_ref()
             .is_some_and(|disarm| disarm.reason == DisarmReason::LandingStop);
-        let is_held =
-            || record.state == LandingState::Green && checked(self, record) == Some(Ok(()));
+        let is_held = || {
+            record.state == LandingState::Green && checked(self, record) == Some(Ok(()))
+                || goes_back(self, record)
+        };
         (is_taken_out || is_held()).then_some(stop)
     }
 }

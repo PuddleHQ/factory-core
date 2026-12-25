@@ -57,6 +57,10 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
             RepairHold::Behind { task_id } => End::WithEach(vec![*task_id]),
             RepairHold::Unread
             | RepairHold::TakenOut
+            | RepairHold::TakenOutInDoubt
+            | RepairHold::NotNamed
+            | RepairHold::NotGreen
+            | RepairHold::StoppedInQueue
             | RepairHold::Stopped
             | RepairHold::RedBranch { .. } => End::Unknown,
         },

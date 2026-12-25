@@ -9,7 +9,7 @@ use super::{Batch, repair_holds, reviews};
 use crate::event::EventBody;
 use crate::ids::PrRef;
 use crate::knobs;
-use crate::landing::{failed_checks, first_look_until, precheck_before_review};
+use crate::landing::{failed_checks, first_look_until, goes_back, precheck_before_review};
 use crate::model::{
     DropReason, FailedCheck, FixOf, Priority, StopScope, TaskKind, TaskSource, TaskState,
 };
@@ -21,7 +21,7 @@ use crate::state::{LandingRecord, Repo, State, Task};
 pub(super) enum NoRound {
     /// It can still land by itself, or its row has ended.
     NotStuck,
-    /// See [`is_in_hand`].
+    /// See [`is_in_hand`] and [`goes_back`].
     InHand,
     /// It waits for a person, who has to know this.
     ForAPerson(String),
@@ -74,6 +74,10 @@ pub(super) fn due(state: &State, record: &LandingRecord) -> Result<Round, NoRoun
         .ok_or(NoRound::NotStuck)?;
     let repo = state.repos.get(&record.pr.repo).ok_or(NoRound::NotStuck)?;
     if is_in_hand(state, record, owner) {
+        return Err(NoRound::InHand);
+    }
+    // The lander arms it again, now or after the end of a landing STOP.
+    if goes_back(state, record) {
         return Err(NoRound::InHand);
     }
     let rounds = rounds_of(state, &record.pr);

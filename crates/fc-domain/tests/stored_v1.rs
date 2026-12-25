@@ -557,8 +557,9 @@ fn a_fix_row_is_stored_with_why_its_round_started() {
     assert_eq!(
         stored(FixReason::QueueRemoval {
             reason: GithubText::new("failed_checks"),
+            checks: checks.clone(),
         }),
-        json!({"kind": "queue-removal", "reason": "failed_checks"})
+        json!({"kind": "queue-removal", "reason": "failed_checks", "checks": named})
     );
 }
 

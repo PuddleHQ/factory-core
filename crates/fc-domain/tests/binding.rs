@@ -448,9 +448,18 @@ fn a_repair_that_is_held_says_why_in_words() {
             repair(7, RepairHold::NotRed),
             "waits for the checks of acme/widgets#7, which is not red now",
         ),
+        (repair(7, RepairHold::TakenOut), TAKEN_OUT),
+        (repair(7, RepairHold::NotNamed), NOT_NAMED),
         (
-            repair(7, RepairHold::TakenOut),
-            "the merge queue took the head out, and no repair starts for that",
+            repair(7, RepairHold::NotGreen),
+            "the merge queue took the head out, and since then a required check or the review of \
+             the head is missing. The core goes on once they pass, but \
+                 it starts no review of a head that the queue took out",
+        ),
+        (
+            repair(7, RepairHold::StoppedInQueue),
+            "the checks that did not pass in the merge queue were stopped or never ran, and no \
+             change of the code helps against that. Add the head to the queue on GitHub again",
         ),
         (
             repair(7, RepairHold::Stopped),

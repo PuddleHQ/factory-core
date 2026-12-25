@@ -932,7 +932,7 @@ fn a_pull_request_that_waits_for_a_landing_stop_alone_has_an_end() {
     waits.deps = vec![Edge::done(TaskId(1))];
     with_a_dep.input(EventBody::TaskCreated(waits));
     let mut is_out = taken_out_by_a_landing_stop();
-    is_out.input(EventBody::LanderDisarmed(LanderDisarm {
+    is_out.input(took_out(LanderDisarm {
         pr: pr(7),
         head_sha: format!("{:040}", 1),
         reason: DisarmReason::LandingStop,

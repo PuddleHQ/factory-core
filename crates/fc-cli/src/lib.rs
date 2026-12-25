@@ -132,13 +132,15 @@ pub enum JudgmentCommand {
 pub enum StopCommand {
     /// Stop launching or landing until a time, for all work or for a part of
     /// it. The repairs of pull requests go on, with the reviews of what they
-    /// push, until a STOP with the scope `hard` or `repairs`. It replaces the
-    /// STOP of its scope that is on. Only the user may.
+    /// push. A STOP with the scope `hard` holds both, and one with the scope
+    /// `repairs` holds the repairs alone. It replaces the STOP of its scope that
+    /// is on. Only the user may.
     Set {
         /// `hard`: nothing is launched, also no repair of a pull request and no
         /// `unstick`. Live runs go on until they end, and merging goes on.
         /// `landing`: the core arms nothing, also no repaired pull request, and
-        /// takes out what it armed. `repairs`: the core starts no repair of a
+        /// takes out what it armed, and what is ready to land and somebody else
+        /// queued before the STOP. `repairs`: the core starts no repair of a
         /// pull request, and launches none that waits.
         /// `host-tag=<tag>`: no host with the tag gets a new job, but for a
         /// repair that no other host takes. `area=<area>` and

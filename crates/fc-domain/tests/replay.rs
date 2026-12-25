@@ -17,7 +17,7 @@ use fc_domain::pace::{PaceMode, PaceWindow};
 use fc_domain::payload::*;
 use fc_domain::replay::{Outcome, ReplayError, fold, replay};
 use fc_domain::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 fn on_h1(at: AttemptRef) -> Vec<EventBody> {
@@ -256,7 +256,7 @@ fn detours() -> Vec<Sim> {
         head_sha: HEAD.into(),
     }));
     overtaken.input(observed(pushed));
-    overtaken.input(EventBody::LanderDisarmed(LanderDisarm {
+    overtaken.input(took_out(LanderDisarm {
         pr: pr(7),
         head_sha: HEAD2.into(),
         reason: DisarmReason::HeadMoved,
@@ -987,7 +987,7 @@ fn posted_verdicts() -> Sim {
         until: sim.clock + Span::mins(8),
         reason: "freeze".into(),
     }));
-    sim.input(EventBody::LanderDisarmed(LanderDisarm {
+    sim.input(took_out(LanderDisarm {
         pr: pr(7),
         head_sha: HEAD.into(),
         reason: DisarmReason::LandingStop,
@@ -1023,7 +1023,7 @@ fn overruled_verdicts() -> Sim {
     sim.input(green(HEAD));
     sim.input(armed(HEAD));
     sim.input(requiring(&["ci", "review"]));
-    sim.input(EventBody::LanderDisarmed(LanderDisarm {
+    sim.input(took_out(LanderDisarm {
         pr: pr(7),
         head_sha: HEAD.into(),
         reason: DisarmReason::Unreviewed,
@@ -1444,7 +1444,7 @@ fn stale_arm() -> Sim {
         reason: DisarmReason::NotArmed,
     };
     assert_eq!(sim.state.landings[0].disarm_requested, Some(disarm.clone()));
-    sim.input(EventBody::LanderDisarmed(disarm));
+    sim.input(took_out(disarm));
     assert_eq!(sim.state.landings[0].state, LandingState::Refused);
     sim
 }
@@ -1465,7 +1465,7 @@ fn left_out_heads() -> Sim {
         sim.input(observed(seen));
     };
     let disarmed = || {
-        EventBody::LanderDisarmed(LanderDisarm {
+        took_out(LanderDisarm {
             pr: pr(7),
             head_sha: HEAD.into(),
             reason: DisarmReason::NotQueued,
@@ -1846,7 +1846,7 @@ fn named_waits() -> Sim {
         });
         let disarm = sim.state.landings[0].disarm_requested.clone().unwrap();
         assert_eq!(disarm.reason, DisarmReason::NotArmed);
-        sim.input(EventBody::LanderDisarmed(disarm));
+        sim.input(took_out(disarm));
     }
     sim.wait(Span::mins(2));
     show(&mut sim, HEAD, |_| {});
@@ -1882,7 +1882,7 @@ fn stopped_landings() -> Sim {
     let take_out = |sim: &mut Sim, reason: DisarmReason| {
         let disarm = sim.state.landings[0].disarm_requested.clone().unwrap();
         assert_eq!(disarm.reason, reason);
-        sim.input(EventBody::LanderDisarmed(disarm));
+        sim.input(took_out(disarm));
     };
     let queued = |seen: &mut PrObserved| {
         seen.queue_entry = Some(QueueEntry {
@@ -1928,10 +1928,14 @@ fn stopped_landings() -> Sim {
     sim
 }
 
+const HEAD3: &str = "3333333333333333333333333333333333333333";
+
 /// No poll shows an entry here: GitHub names only its removal. A landing STOP
 /// of some seconds took the first one out, which is no failure. An answer that
-/// is older than the one before does not name it. The queue failed the second one, and `unstick` starts a worker for a new head. The
-/// queue merges that one, and GitHub names the merge before it shows it.
+/// is older than the one before does not name it. The queue failed the second one,
+/// and the third one of the same head, so a round makes a new head. A person takes
+/// that one out, and `unstick` starts a worker for the next. The queue merges it,
+/// and GitHub names the merge before it shows it.
 fn removals_between_polls() -> Sim {
     let mut sim = Sim::ready();
     open_pr(&mut sim, 1, 7, HEAD);
@@ -1943,6 +1947,7 @@ fn removals_between_polls() -> Sim {
             removal.map_or(LastRemoval::Never, |(at, reason)| LastRemoval::Removed {
                 at: at.into(),
                 reason: reason.into(),
+                failed: Vec::new(),
             });
         seen.observed_at = sim.clock;
         sim.input(observed(seen));
@@ -1957,7 +1962,7 @@ fn removals_between_polls() -> Sim {
         reason: "release freeze".into(),
     }));
     let disarm = sim.state.landings[0].disarm_requested.clone().unwrap();
-    sim.input(EventBody::LanderDisarmed(disarm));
+    sim.input(took_out(disarm));
     sim.input(EventBody::StopCleared(StopCleared {
         scope: StopScope::Landing,
     }));
@@ -1968,19 +1973,32 @@ fn removals_between_polls() -> Sim {
     show(&mut sim, HEAD, own);
     assert_eq!(sim.state.landings[0].state, LandingState::Armed);
     show(&mut sim, HEAD, failed);
+    assert_eq!(sim.state.landings[0].removals.rearmed, ["failed_checks"]);
+    sim.input(armed(HEAD));
+    let failed = Some(("10:10:00Z", "failed_checks"));
+    show(&mut sim, HEAD, failed);
     assert_eq!(sim.state.landings[0].state, LandingState::QueueFailed);
+    assert!(common::fix_round(&sim).is_some());
+    let disarm = sim.state.landings[0].disarm_requested.clone().unwrap();
+    sim.input(found_none(disarm));
+    repair(&mut sim, HEAD2);
+    let person = Some(("10:20:00Z", "manual"));
+    show(&mut sim, HEAD2, failed);
+    sim.input(armed(HEAD2));
+    show(&mut sim, HEAD2, failed);
+    show(&mut sim, HEAD2, person);
     assert_eq!(sim.state.alerts[0].kind, AlertKind::PrQueueFailed);
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
-        reason: "a check failed in the queue".into(),
+        reason: "it lacks a test".into(),
     }));
     let worker = sim.current(1);
-    sim.start_from(worker, HEAD);
-    sim.input(finish_with_branch(worker, HEAD2));
-    show(&mut sim, HEAD2, failed);
+    sim.start_from(worker, HEAD2);
+    sim.input(finish_with_branch(worker, HEAD3));
+    show(&mut sim, HEAD3, person);
     assert_eq!(sim.state.alerts, []);
-    sim.input(armed(HEAD2));
-    show(&mut sim, HEAD2, Some(("10:30:00Z", "merged")));
+    sim.input(armed(HEAD3));
+    show(&mut sim, HEAD3, Some(("10:30:00Z", "merged")));
     assert_eq!(sim.state.landings[0].state, LandingState::Queued);
     sim
 }
@@ -2434,6 +2452,35 @@ fn replaying_a_log_recomputes_every_decision_and_rebuilds_the_state() {
         sim.assert_replays();
         assert_eq!(fold(&sim.log), sim.state);
     }
+}
+
+/// A core of before F6-J183 stored the same answers of GitHub as version 5.
+#[test]
+fn a_log_with_the_answers_of_version_5_replays_as_it_did() {
+    let sim = removals_between_polls();
+    let mut removals = 0;
+    let old: Vec<Event> = sim
+        .log
+        .iter()
+        .map(|event| {
+            let mut stored = serde_json::to_value(event).unwrap();
+            let body = &mut stored["body"];
+            if body["type"] == "gh.pr_observed" {
+                assert_eq!(body["version"], 6);
+                body["version"] = 5.into();
+                let removed = body.pointer_mut("/payload/last_removal/removed");
+                if let Some(removed) = removed.and_then(Value::as_object_mut) {
+                    assert_eq!(removed.remove("failed"), Some(json!([])));
+                    removals += 1;
+                }
+            }
+            serde_json::from_value(stored).unwrap()
+        })
+        .collect();
+
+    assert_eq!(removals, 10);
+    assert_eq!(old, sim.log);
+    assert_eq!(replay(&old), in_full(&old, &sim.state));
 }
 
 /// Every run of this file, as `RULES_VERSION` recorded it.

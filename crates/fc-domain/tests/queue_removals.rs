@@ -17,6 +17,7 @@ fn removed(at: &str, reason: &str) -> LastRemoval {
     LastRemoval::Removed {
         at: at.into(),
         reason: reason.into(),
+        failed: Vec::new(),
     }
 }
 
@@ -83,11 +84,19 @@ fn disarm(reason: DisarmReason) -> LanderDisarm {
     }
 }
 
-fn queue_failed(sha: &str) -> Alert {
-    queue_failed_and(sha, TAKEN_OUT)
+/// The queue failed the head for the first time, and the core arms it again.
+#[track_caller]
+fn assert_went_back(sim: &Sim, decisions: &[EventBody], sha: &str) {
+    assert_eq!(decisions, [arm_requested(sha)]);
+    assert_eq!(rearmed(sim), ["failed_checks"]);
 }
 
-fn queue_failed_and(sha: &str, why: &str) -> Alert {
+/// The words of the removals after which the core armed the head again.
+fn rearmed(sim: &Sim) -> &[String] {
+    &record(sim).removals.rearmed
+}
+
+fn queue_failed(sha: &str, why: &str) -> Alert {
     Alert {
         kind: AlertKind::PrQueueFailed,
         subject: Subject::Pr { pr: pr(7) },
@@ -130,15 +139,15 @@ fn stop_ends() -> EventBody {
 fn stopped_and_armed_again(before: LastRemoval) -> Sim {
     let mut sim = armed_after(before);
     sim.input(stop());
-    sim.input(EventBody::LanderDisarmed(disarm(DisarmReason::LandingStop)));
+    sim.input(took_out(disarm(DisarmReason::LandingStop)));
     assert_eq!(sim.input(stop_ends()), [arm_requested(HEAD)]);
     sim.input(armed(HEAD));
     sim
 }
 
-/// Issue 109. The core armed such a head again at every poll, with no end and
-/// no alert. The words are those that GitHub gave on 12 public repositories,
-/// one that it never gave, and none.
+/// Issue 109. The words are those that GitHub gave on 12 public repositories, one
+/// that it never gave, and none. The core armed such a head again at every poll,
+/// with no end and no alert.
 #[test]
 fn a_head_that_the_queue_took_out_between_two_polls_has_failed_there() {
     for reason in [
@@ -147,8 +156,6 @@ fn a_head_that_the_queue_took_out_between_two_polls_has_failed_there() {
         "merge_conflict",
         "invalid_merge_commit",
         "stack_invalidated",
-        "manual",
-        "queue_cleared",
         "a_new_word",
         "",
     ] {
@@ -159,11 +166,11 @@ fn a_head_that_the_queue_took_out_between_two_polls_has_failed_there() {
 
         assert_eq!(
             (first, second),
-            (vec![EventBody::AlertRaised(queue_failed(HEAD))], vec![]),
+            (vec![arm_requested(HEAD)], vec![]),
             "{reason}"
         );
-        assert_eq!(record(&sim).state, LandingState::QueueFailed);
-        assert_eq!(sim.state.can_unstick(TaskId(1)), Ok(()));
+        assert_eq!(rearmed(&sim), [reason]);
+        assert_eq!(record(&sim).state, LandingState::Green);
         sim.assert_replays();
     }
 }
@@ -177,7 +184,7 @@ fn a_head_that_fails_before_its_arm_is_read_back_has_failed_too() {
 
     let failed = poll(&mut sim, out(HEAD, removed("01:19:03Z", "failed_checks")));
 
-    assert_eq!(failed, [EventBody::AlertRaised(queue_failed(HEAD))]);
+    assert_went_back(&sim, &failed, HEAD);
 }
 
 /// GitHub can name the merge a moment before it shows the PR as merged.
@@ -201,16 +208,16 @@ fn a_head_that_the_queue_merged_is_not_armed_again_and_did_not_fail() {
     assert_eq!(names(&merged), ["task.state_changed", "cleanup.requested"]);
 }
 
-/// The queue failed the head before this one. That removal is on the PR when
+/// A person took the head before this one out. That removal is on the PR when
 /// the new head comes, and it stays there.
 #[test]
 fn a_removal_of_an_earlier_head_says_nothing_of_the_new_one() {
-    let old = || removed("01:19:03Z", "failed_checks");
+    let old = || removed("01:19:03Z", "manual");
     let mut sim = armed_after(LastRemoval::Never);
     poll(&mut sim, out(HEAD, old()));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
-        reason: "a check failed in the queue".into(),
+        reason: "it lacks a test".into(),
     }));
     let worker = sim.current(1);
     sim.start_from(worker, HEAD);
@@ -225,7 +232,7 @@ fn a_removal_of_an_earlier_head_says_nothing_of_the_new_one() {
         shown,
         [
             arm_requested(HEAD2),
-            EventBody::AlertCleared(queue_failed_and(
+            EventBody::AlertCleared(queue_failed(
                 HEAD,
                 &format!("none starts, because the current attempt attested {HEAD2}")
             ))
@@ -233,7 +240,7 @@ fn a_removal_of_an_earlier_head_says_nothing_of_the_new_one() {
     );
     // GitHub dropped the arm, and nothing says that the queue did it.
     assert_eq!(waits, [arm_requested(HEAD2)]);
-    assert_eq!(failed, [EventBody::AlertRaised(queue_failed(HEAD2))]);
+    assert_went_back(&sim, &failed, HEAD2);
 }
 
 /// GitHub lags behind a push: the removal of the old head comes one answer
@@ -281,7 +288,7 @@ fn a_removal_by_the_cores_own_disarm_is_no_failure_and_a_later_one_is() {
 
     assert_eq!((named, settled), (vec![], vec![]));
     assert_eq!(state, LandingState::Armed);
-    assert_eq!(failed, [EventBody::AlertRaised(queue_failed(HEAD))]);
+    assert_went_back(&sim, &failed, HEAD);
 }
 
 /// GitHub does not say for a while whether the core's disarm took an entry
@@ -298,7 +305,7 @@ fn a_removal_that_github_did_not_say_after_a_disarm_is_no_failure_later() {
     let failed = poll(&mut sim, out(HEAD, removed("01:23:10Z", "failed_checks")));
 
     assert_eq!(named, []);
-    assert_eq!(failed, [EventBody::AlertRaised(queue_failed(HEAD))]);
+    assert_went_back(&sim, &failed, HEAD);
 }
 
 // ---------- answers that are older than the last one ----------
@@ -321,19 +328,19 @@ fn an_old_answer_names_no_new_removal() {
 
     assert_eq!(older, [const { vec![] }; 3]);
     assert_eq!(state, LandingState::Armed);
-    assert_eq!(failed, [EventBody::AlertRaised(queue_failed(HEAD))]);
+    assert_went_back(&sim, &failed, HEAD);
 }
 
 /// The first answer about a new head lags behind, and does not name the
 /// removal of the head before it.
 #[test]
 fn an_old_first_answer_about_a_head_lets_no_earlier_removal_count() {
-    let of_the_old_head = || removed("01:19:03Z", "failed_checks");
+    let of_the_old_head = || removed("01:19:03Z", "manual");
     let mut sim = armed_after(LastRemoval::Never);
     poll(&mut sim, out(HEAD, of_the_old_head()));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
-        reason: "a check failed in the queue".into(),
+        reason: "it lacks a test".into(),
     }));
     let worker = sim.current(1);
     sim.start_from(worker, HEAD);
@@ -351,7 +358,7 @@ fn an_old_first_answer_about_a_head_lets_no_earlier_removal_count() {
     let failed = poll(&mut sim, out(HEAD2, removed("02:40:10Z", "failed_checks")));
 
     assert_eq!(named, []);
-    assert_eq!(failed, [EventBody::AlertRaised(queue_failed(HEAD2))]);
+    assert_went_back(&sim, &failed, HEAD2);
 }
 
 /// Each answer in the 2 min after the core's disarm lags behind it.
@@ -367,7 +374,7 @@ fn an_old_answer_after_a_disarm_does_not_say_that_the_core_took_nothing_out() {
     let failed = poll(&mut sim, out(HEAD, removed("01:44:10Z", "failed_checks")));
 
     assert_eq!(named, []);
-    assert_eq!(failed, [EventBody::AlertRaised(queue_failed(HEAD))]);
+    assert_went_back(&sim, &failed, HEAD);
 }
 
 /// A core of before F6-J120 recorded no removal. The first one that a poll
@@ -381,7 +388,7 @@ fn the_first_removal_that_github_names_says_nothing_and_the_next_one_does() {
     let next = poll(&mut sim, out(HEAD, removed("01:21:40Z", "failed_checks")));
 
     assert_eq!(first, [arm_requested(HEAD)]);
-    assert_eq!(next, [EventBody::AlertRaised(queue_failed(HEAD))]);
+    assert_went_back(&sim, &next, HEAD);
 }
 
 /// Without a disarm of the core nothing went unsaid that the next answer does
@@ -395,7 +402,7 @@ fn an_answer_that_does_not_say_it_hides_no_failure() {
     let named = poll(&mut sim, out(HEAD, removed("01:21:40Z", "failed_checks")));
 
     assert_eq!(silent, [arm_requested(HEAD)]);
-    assert_eq!(named, [EventBody::AlertRaised(queue_failed(HEAD))]);
+    assert_went_back(&sim, &named, HEAD);
 }
 
 /// A person queued the head during a STOP, and the queue failed it. The core
@@ -426,14 +433,14 @@ fn a_removal_during_a_disarm_leaves_the_arms_that_github_passed_over() {
         }
         assert_eq!(record(&sim).unqueued_arms, arms);
         if arms == 1 {
-            sim.input(EventBody::LanderDisarmed(disarm(DisarmReason::NotQueued)));
+            sim.input(took_out(disarm(DisarmReason::NotQueued)));
             sim.input(armed(HEAD));
         }
     }
 
     let named = poll(&mut sim, out(HEAD, removed("01:19:03Z", "manual")));
     let during = record(&sim).unqueued_arms;
-    let off = sim.input(EventBody::LanderDisarmed(disarm(DisarmReason::NotQueued)));
+    let off = sim.input(took_out(disarm(DisarmReason::NotQueued)));
 
     assert_eq!((named, during), (vec![], 2));
     assert_eq!(off, [arm_requested(HEAD)]);
@@ -442,15 +449,15 @@ fn a_removal_during_a_disarm_leaves_the_arms_that_github_passed_over() {
 
 /// GitHub passed over three arms, so `pr-not-queued` stands and the next arm
 /// waits for half an hour. The queue takes that one and fails it between two
-/// polls: the alert that says so replaces the first.
+/// polls: the arms in vain are over.
 #[test]
-fn a_failure_in_the_queue_replaces_the_alert_after_three_arms_in_vain() {
+fn a_failure_in_the_queue_ends_the_alert_after_three_arms_in_vain() {
     let mut sim = armed_after(LastRemoval::Never);
     for _ in 0..3 {
         for _ in 0..3 {
             poll(&mut sim, passed_over());
         }
-        sim.input(EventBody::LanderDisarmed(disarm(DisarmReason::NotQueued)));
+        sim.input(took_out(disarm(DisarmReason::NotQueued)));
         sim.input(armed(HEAD));
     }
     for _ in 0..3 {
@@ -465,25 +472,12 @@ fn a_failure_in_the_queue_replaces_the_alert_after_three_arms_in_vain() {
     assert_eq!(
         failed,
         [
+            arm_requested(HEAD),
             EventBody::AlertCleared(stands[0].clone()),
-            EventBody::AlertRaised(queue_failed(HEAD)),
         ]
     );
+    assert_eq!(rearmed(&sim), ["failed_checks"]);
     assert_eq!(record(&sim).unqueued_arms, 0);
-}
-
-/// Whoever queued the head again stands behind it, and the queue decides anew.
-#[test]
-fn a_head_that_is_queued_again_after_a_failure_has_no_alert_until_it_fails_again() {
-    let first = || removed("01:19:03Z", "failed_checks");
-    let mut sim = armed_after(LastRemoval::Never);
-    poll(&mut sim, out(HEAD, first()));
-
-    let again = poll(&mut sim, queued(first()));
-    let failed = poll(&mut sim, out(HEAD, removed("01:40:00Z", "failed_checks")));
-
-    assert_eq!(again, [EventBody::AlertCleared(queue_failed(HEAD))]);
-    assert_eq!(failed, [EventBody::AlertRaised(queue_failed(HEAD))]);
 }
 
 /// The poller records an answer that does not repeat the last one. GitHub can
