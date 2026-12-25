@@ -31,7 +31,7 @@ This session is ephemeral; everything a new agent needs is in this folder.
 - `docs/flows/` — `README.md` (flow index) and one file per drawn flow.
 - `docs/decisions/` — ADRs: D-f1, D-f2, D-rt, D-seat, D-tier (resolved).
 - `docs/07-open-questions.md` — judgment register, open forks, known gaps, resolved history.
-- `STATUS.md` — living state, decided/open items, session log.
+- `STATUS.md` — the handoff file: where the work stands, open questions, the build plan, what the user decided.
 
 ## Where the evidence lives
 
