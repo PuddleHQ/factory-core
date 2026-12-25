@@ -734,6 +734,69 @@ fn a_disarm_that_found_no_entry_leaves_a_head_out_that_a_person_took_out() {
     }
 }
 
+/// The queue fails the head just before the STOP's disarm, and GitHub says so before
+/// that is over. No poll showed the entry, or one did.
+#[test]
+fn a_failure_in_the_queue_during_a_disarm_that_found_no_entry_counts() {
+    for was_seen in [true, false] {
+        let mut rig = Rig::new();
+        if was_seen {
+            rig.enters_the_queue();
+        }
+        rig.stops();
+        rig.leaves(CHECKS_FAILED, &[]);
+        rig.poll();
+        rig.sim.input(found_none(disarm(DisarmReason::LandingStop)));
+
+        assert_eq!(rig.goes_on(), 1, "{was_seen}");
+        assert_eq!(rig.rearmed(), [CHECKS_FAILED], "{was_seen}");
+    }
+}
+
+/// Somebody else turned auto-merge on, so the core takes that back. Their entry
+/// ends before the core gets there.
+#[test]
+fn the_end_of_an_entry_of_somebody_else_during_a_disarm_counts_if_it_was_theirs() {
+    for (was_seen, word, state, rearmed) in [
+        (
+            true,
+            CHECKS_FAILED,
+            LandingState::Green,
+            &[CHECKS_FAILED][..],
+        ),
+        (true, "manual", LandingState::QueueFailed, &[]),
+        (false, "manual", LandingState::QueueFailed, &[]),
+        // No arm of the core and no entry: it can be of any time.
+        (false, CHECKS_FAILED, LandingState::Green, &[]),
+    ] {
+        let mut rig = Rig {
+            sim: landing_on(&["ci"]),
+            shown: observation(HEAD, None),
+            removals: 0,
+        };
+        rig.poll();
+        if was_seen {
+            rig.enters_the_queue();
+        }
+        rig.shown.auto_merge = true;
+        let asked = rig.poll();
+        assert_eq!(names(&asked), ["lander.disarm_requested"]);
+        rig.leaves(word, &[]);
+        rig.shown.checks[0].conclusion = Some(Conclusion::Success);
+        rig.poll();
+
+        let off = rig.sim.input(found_none(disarm(DisarmReason::NotArmed)));
+
+        assert_eq!(
+            arms(&off),
+            usize::from(word != "manual"),
+            "{was_seen} {word}"
+        );
+        assert_eq!(rig.record().state, state, "{was_seen} {word}");
+        assert_eq!(rig.rearmed(), rearmed, "{was_seen} {word}");
+    }
+}
+
 /// GitHub names the removal some answers after the entry is gone.
 #[test]
 fn a_disarm_that_found_no_entry_waits_for_the_reason_of_the_removal() {
@@ -1099,6 +1162,47 @@ fn a_removal_that_github_names_before_the_entry_is_gone_counts_once_it_is() {
         assert_eq!(with_the_entry, [0, 0]);
         assert!(!rig.record().removals.is_named || made == 0);
     }
+}
+
+/// The core armed nothing and saw no entry when GitHub named that failure. The entry
+/// of its own arm after it is another one.
+#[test]
+fn a_failure_of_an_entry_that_nobody_saw_is_none_of_the_next_arm() {
+    let mut rig = Rig {
+        sim: landing_on(&["ci"]),
+        shown: observation(HEAD, None),
+        removals: 0,
+    };
+    rig.poll();
+    rig.leaves("ci_timeout", &[]);
+    let on_the_word = rig.poll();
+    rig.shown.checks[0].conclusion = Some(Conclusion::Success);
+    let on_green = rig.poll();
+    rig.arms();
+    let once_armed = rig.poll();
+    rig.leaves(CHECKS_FAILED, &[]);
+
+    let on_the_next = rig.poll();
+
+    assert_eq!((on_the_word, on_green), (vec![], vec![arm(HEAD)]));
+    assert_eq!((once_armed, on_the_next), (vec![], vec![arm(HEAD)]));
+    assert_eq!(rig.rearmed(), [CHECKS_FAILED]);
+}
+
+/// The word is for the entry before the one that the core takes out. A poll shows
+/// that entry gone before the disarm is over.
+#[test]
+fn a_word_beside_an_entry_that_the_core_then_takes_out_does_not_count() {
+    let mut rig = Rig::new();
+    rig.leaves(CHECKS_FAILED, &[]);
+    rig.enters_the_queue();
+    rig.stops();
+    rig.shown.queue_entry = None;
+    rig.poll();
+    rig.sim.input(took_out(disarm(DisarmReason::LandingStop)));
+
+    assert_eq!(rig.goes_on(), 1);
+    assert_eq!(rig.rearmed(), [""; 0]);
 }
 
 /// The run of the row pushes another head, so this one does not go back first.
