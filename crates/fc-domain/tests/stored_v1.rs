@@ -149,7 +149,8 @@ fn the_log_the_skeleton_stored_decodes_and_folds() {
         job.owner,
         Owner::Task {
             kind: TaskKind::Worker,
-            task_id: TaskId(1)
+            task_id: TaskId(1),
+            cleanups: vec![],
         }
     );
     assert_eq!(

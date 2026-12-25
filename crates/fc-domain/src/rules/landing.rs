@@ -14,7 +14,7 @@ use crate::payload::{
     CleanupRequested, LanderArm, LanderDisarm, LanderPrecheckRefused, PrClose, TaskPrLinked,
     TaskPrUnlinked, TaskStateChanged,
 };
-use crate::state::{Attempt, AttemptState, AutoMerge, LandingRecord, Owner, State, Task};
+use crate::state::{Attempt, AttemptState, AutoMerge, LandingRecord, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
@@ -306,7 +306,8 @@ fn may_still_run<'a>(mut attempts: impl Iterator<Item = &'a Attempt>, host_id: &
 
 /// On `done` or `dropped`, one cleanup request per host that held one of the
 /// task's attempts, with the worktree paths their `Started` events named
-/// (flow 6 §8).
+/// (flow 6 §8). A job with directories of its own has its cleanup in
+/// [`job_cleanup`].
 pub(crate) fn cleanup(state: &State) -> Batch {
     for task in state.tasks.values().filter(|t| t.state.is_terminal()) {
         let mut paths: BTreeMap<&HostId, Vec<String>> = BTreeMap::new();
@@ -314,6 +315,7 @@ pub(crate) fn cleanup(state: &State) -> Batch {
             task.jobs
                 .iter()
                 .filter_map(|id| state.jobs.get(id))
+                .filter(|job| job.cleanups().is_none())
                 .flat_map(|j| &j.attempts)
         };
         for attempt in attempts() {
@@ -343,7 +345,7 @@ pub(crate) fn cleanup(state: &State) -> Batch {
     Vec::new()
 }
 
-/// Once a job without a task has finished, whatever its outcome, one cleanup
+/// Once a job that writes no branch has finished, whatever its outcome, one cleanup
 /// request per host on which an attempt was placed, unless the host rejected
 /// it (F6-J31). A host that never got the `Assign` answers that it has nothing. It names no path: the daemon removes what its ledger holds for
 /// the job, also the directory of an attempt that never started.
@@ -353,7 +355,7 @@ pub(crate) fn cleanup(state: &State) -> Batch {
 /// the daemon can be one that knows these directories.
 pub(crate) fn job_cleanup(state: &State) -> Batch {
     for job in state.jobs.values().filter(|j| j.state != JobState::Active) {
-        let Owner::Own { cleanups, .. } = &job.owner else {
+        let Some(cleanups) = job.cleanups() else {
             continue;
         };
         let hosts: BTreeSet<&HostId> = job

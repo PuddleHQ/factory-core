@@ -32,11 +32,23 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
         Binding::Stop { .. } | Binding::Backoff { .. } => End::Known,
         // The end on record is that of the first pass with this binding, so the
         // pool has to name its current one.
+        // It holds no work of another tier, so it is no wait of the whole factory.
+        Binding::Usage {
+            pool,
+            hold: UsageHold::Judge { .. },
+        } => {
+            let pool = state.pools.get(pool);
+            let hold = pool.and_then(|pool| pool.judge_hold(state.now));
+            match hold.and_then(UsageHold::ends_at) {
+                Some(_) => End::Known,
+                None => End::Unknown,
+            }
+        }
         Binding::Usage { pool, .. } => {
             let hold = state.pools.get(pool).and_then(|pool| pool.hold(state.now));
-            match hold {
-                Some(UsageHold::Stop { reset_at: Some(_) }) => End::ForAll,
-                Some(UsageHold::Stop { reset_at: None } | UsageHold::Stale) | None => End::Unknown,
+            match hold.and_then(UsageHold::ends_at) {
+                Some(_) => End::ForAll,
+                None => End::Unknown,
             }
         }
         // P0 work passes the pace, so it is no wait of the whole factory.

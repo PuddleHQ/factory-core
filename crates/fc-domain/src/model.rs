@@ -434,14 +434,16 @@ pub struct RulingRef {
 
 // ---------- jobs and attempts (flow 5) ----------
 
-/// The kinds of job a task row launches (flow 5 §1.1). The MWE adds
-/// `research`.
+/// The kinds of job a task row launches (flow 5 §1.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskKind {
     Worker,
     /// Repairs the pull request of another row, which [`FixOf`] names.
     Fixer,
+    /// Finds something out and changes no code. What it found goes into its
+    /// brief, for the rows that wait for it.
+    Research,
 }
 
 impl TaskKind {
@@ -450,6 +452,7 @@ impl TaskKind {
     pub fn tier(self) -> Tier {
         match self {
             Self::Worker | Self::Fixer => Tier::Standard,
+            Self::Research => Tier::Frontier,
         }
     }
 }
@@ -462,6 +465,7 @@ impl TaskKind {
 pub enum JobKind {
     Worker,
     Fixer,
+    Research,
     Review,
     DecisionDrafter,
     Judge,
@@ -473,6 +477,7 @@ impl fmt::Display for JobKind {
         f.write_str(match self {
             Self::Worker => "worker",
             Self::Fixer => "fixer",
+            Self::Research => "research",
             Self::Review => "review",
             Self::DecisionDrafter => "decision-drafter",
             Self::Judge => "judge",
@@ -486,6 +491,7 @@ impl From<TaskKind> for JobKind {
         match kind {
             TaskKind::Worker => Self::Worker,
             TaskKind::Fixer => Self::Fixer,
+            TaskKind::Research => Self::Research,
         }
     }
 }
@@ -536,7 +542,20 @@ impl JobKind {
             Self::Worker => Checkout::Worktree,
             Self::Fixer => Checkout::WorktreeWithFiles,
             Self::Review => Checkout::JudgedHead,
-            Self::DecisionDrafter | Self::Judge | Self::Investigator => Checkout::ReadBranch,
+            Self::Research | Self::DecisionDrafter | Self::Judge | Self::Investigator => {
+                Checkout::ReadBranch
+            }
+        }
+    }
+
+    /// Whether a run of this kind pushes a branch, which a pull request can come
+    /// from. The run of a row that writes none has a directory of its own job, as
+    /// that of a job without a task has.
+    #[must_use]
+    pub fn writes_a_branch(self) -> bool {
+        match self.checkout() {
+            Checkout::Worktree | Checkout::WorktreeWithFiles => true,
+            Checkout::JudgedHead | Checkout::ReadBranch => false,
         }
     }
 
@@ -558,7 +577,11 @@ impl JobKind {
     pub fn hands_over(self) -> bool {
         match self {
             Self::Worker | Self::Fixer => true,
-            Self::Review | Self::DecisionDrafter | Self::Judge | Self::Investigator => false,
+            Self::Research
+            | Self::Review
+            | Self::DecisionDrafter
+            | Self::Judge
+            | Self::Investigator => false,
         }
     }
 
@@ -567,9 +590,11 @@ impl JobKind {
     pub fn limits(self) -> Limits {
         match self {
             Self::Worker | Self::Fixer => knobs::WORKER_LIMITS,
-            Self::Review | Self::DecisionDrafter | Self::Judge | Self::Investigator => {
-                knobs::READER_LIMITS
-            }
+            Self::Research
+            | Self::Review
+            | Self::DecisionDrafter
+            | Self::Judge
+            | Self::Investigator => knobs::READER_LIMITS,
         }
     }
 
@@ -579,6 +604,7 @@ impl JobKind {
         match self {
             Self::Worker => knobs::WORKER_SCHEMA,
             Self::Fixer => knobs::FIXER_SCHEMA,
+            Self::Research => knobs::RESEARCH_SCHEMA,
             Self::Review => knobs::REVIEW_SCHEMA,
             Self::DecisionDrafter => knobs::DRAFTER_SCHEMA,
             Self::Judge => knobs::JUDGE_SCHEMA,
@@ -1052,6 +1078,7 @@ pub enum ReviewVerdict {
 pub enum Applied {
     Worker { outcome: WorkerOutcome },
     Fixer { outcome: FixerOutcome },
+    Research,
     Review { verdict: ReviewVerdict },
     DecisionDrafter,
     Judge { verdict: Agreement },
@@ -1067,6 +1094,8 @@ impl Applied {
                 FixerOutcome::Finish => WorkerOutcome::Finish,
                 FixerOutcome::Checkpoint => WorkerOutcome::Checkpoint,
             }),
+            // It has no other end.
+            Self::Research => Some(WorkerOutcome::Finish),
             Self::Review { .. }
             | Self::DecisionDrafter
             | Self::Judge { .. }
@@ -1084,6 +1113,8 @@ pub enum ResultRefusal {
     /// A fixer finished, and the head that its round started on is still the
     /// head of the pull request (F5-J121).
     UnmovedHead,
+    /// A run that changes no code names a branch, or the daemon read one for it.
+    PushedHead,
     UnknownTask,
 }
 

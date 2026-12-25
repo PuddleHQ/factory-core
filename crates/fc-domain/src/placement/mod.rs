@@ -43,6 +43,8 @@ pub struct Board<'a> {
     hosts: Vec<HostRoom<'a>>,
     /// Every pool, with why it admits no job. `None` admits.
     pools: BTreeMap<&'a PoolId, Option<UsageHold>>,
+    /// The pools that admit no work of the tier `frontier` now, with the reason.
+    frontier_holds: BTreeMap<&'a PoolId, UsageHold>,
     /// The pools that admit no work now that is not P0, with the reason.
     paces: BTreeMap<&'a PoolId, PaceHold>,
     /// The files and the areas that other rows hold, once a candidate gets as
@@ -67,6 +69,11 @@ impl<'a> Board<'a> {
                 .pools
                 .iter()
                 .map(|(id, pool)| (id, pool.hold(state.now)))
+                .collect(),
+            frontier_holds: state
+                .pools
+                .iter()
+                .filter_map(|(id, pool)| Some((id, pool.judge_hold(state.now)?)))
                 .collect(),
             paces: state
                 .pools
@@ -128,12 +135,21 @@ impl<'a> Board<'a> {
                 gates::area_cap(self, row)
             })
         };
+        let is_frontier = candidate.tier() == Tier::Frontier;
+        let frontier = |choice| {
+            if is_frontier {
+                gates::frontier(self, choice)
+            } else {
+                Ok(())
+            }
+        };
         let pace = |choice| {
             gates::pace(self, choice).or_else(|hold| if is_paced() { Err(hold) } else { Ok(()) })
         };
         let mut binding = None;
         for choice in choices {
             let host = gates::usage(self, choice)
+                .and_then(|()| frontier(choice))
                 .and_then(|()| pace(choice))
                 .and_then(|()| shared())
                 .and_then(|()| host::host(self, &choice.runtime, &class, size, is_repair));

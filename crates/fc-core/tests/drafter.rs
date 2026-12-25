@@ -334,6 +334,13 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
     };
     let repo = REPO.into();
     core.taskless(JobId(23), TasklessWork::Investigator { subject, repo });
+    let (kind, task_id) = (TaskKind::Research, TaskId(3));
+    core.apply(EventBody::TaskCreated(TaskCreated {
+        task_id,
+        kind,
+        ..task()
+    }));
+    core.job(JobId(24), Work::Task { kind, task_id });
     let jobs = [
         JobId(5),
         DRAFTER,
@@ -341,6 +348,7 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
         JobId(22),
         judge::JUDGE,
         JobId(23),
+        JobId(24),
     ];
     let sent: BTreeMap<String, pb::ToolProfile> = jobs
         .map(|job_id| core.assign(job_id))
@@ -355,7 +363,8 @@ fn every_kind_of_job_has_the_tools_that_were_chosen_for_it() {
     };
     for (kind, tools) in sent {
         match kind.as_str() {
-            "decision-drafter" | "judge" | "review" | "investigator" => {
+            // No shell and no web (F5-J150).
+            "decision-drafter" | "judge" | "review" | "investigator" | "research" => {
                 assert_eq!(tools, reader, "{kind}");
             }
             "worker" | "fixer" => assert!(tools.tools.contains(&"Bash".to_owned())),
@@ -1006,6 +1015,28 @@ fn entry_of(sent: &Sent) -> &str {
     sent.section("The entry").expect("the section")
 }
 
+/// F2-J3: what waits for the findings of the task waits for the first row.
+#[test]
+fn the_redesign_of_a_research_task_is_told_that_each_option_begins_with_research() {
+    let told = "`T-1` is a `research` task, and other tasks can wait for what it finds. So the first \
+                row of each option is of the kind `research` too.";
+    let prompt_of = |source: DecisionSource, kind: TaskKind| {
+        let mut asked = question("D-1", "?");
+        asked.source = source;
+        let mut core = Core::asked(asked);
+        core.task_mut().kind = kind;
+        core.draft(1).prompt
+    };
+
+    assert!(prompt_of(DecisionSource::Redesign, TaskKind::Research).contains(told));
+    for (source, kind) in [
+        (DecisionSource::Redesign, TaskKind::Worker),
+        (DecisionSource::Result, TaskKind::Research),
+    ] {
+        assert!(!prompt_of(source, kind).contains("is a `research` task"));
+    }
+}
+
 /// §6: the redesigned task closes `finished_by` a row of the option, so work that
 /// no row holds would be lost.
 #[test]
@@ -1242,7 +1273,10 @@ fn the_schema_asks_for_each_field_of_an_entry() {
             null
         ])
     );
-    assert_eq!(row["properties"]["kind"]["enum"], json!(["worker"]));
+    assert_eq!(
+        row["properties"]["kind"]["enum"],
+        json!(["worker", "research"])
+    );
 }
 
 #[test]

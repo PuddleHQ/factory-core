@@ -2,7 +2,7 @@
 //! rows of their repo.
 
 use crate::ids::{RepoName, TaskId};
-use crate::model::TaskState;
+use crate::model::{JobKind, TaskState};
 use crate::rules::reviews;
 use crate::state::{State, Task};
 use std::collections::{BTreeMap, BTreeSet};
@@ -121,9 +121,13 @@ fn hold<K: Ord>(taken: &mut BTreeMap<K, TaskId>, key: K, by: TaskId) {
     *holder = by.min(*holder);
 }
 
-/// The files that the row names. A glob names none: it would hold back half
-/// the repo (F4-J13).
+/// The files that the row names to change. A glob names none: it would hold back
+/// half the repo (F4-J13). A row that writes no branch only reads the files that it
+/// names, so it holds none and waits for none.
 fn literal_files(task: &Task) -> impl Iterator<Item = &str> {
+    let changes_files = JobKind::from(task.kind).writes_a_branch();
     let files = task.footprint.files.iter().map(String::as_str);
-    files.filter(|file| !file.contains(['*', '?', '[', '{']))
+    files
+        .filter(move |_| changes_files)
+        .filter(|file| !file.contains(['*', '?', '[', '{']))
 }

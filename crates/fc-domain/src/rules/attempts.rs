@@ -4,7 +4,7 @@
 use super::dispatch::token_scope;
 use super::{
     Batch, at, death, drafts, finished, fixer, investigator, judges, landing, name, release,
-    reviews, subject_job_failed,
+    research, reviews, subject_job_failed,
 };
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId, Timestamp};
@@ -171,6 +171,7 @@ pub(crate) fn results(state: &State) -> Batch {
                 Owner::Task {
                     kind: TaskKind::Worker,
                     task_id,
+                    ..
                 } => {
                     let task = state.tasks.get(task_id)?;
                     match parse_worker_result(payload) {
@@ -181,7 +182,13 @@ pub(crate) fn results(state: &State) -> Batch {
                 Owner::Task {
                     kind: TaskKind::Fixer,
                     task_id,
+                    ..
                 } => fixer::result(state, state.tasks.get(task_id)?, job, attempt, received),
+                Owner::Task {
+                    kind: TaskKind::Research,
+                    task_id,
+                    ..
+                } => research::result(state, state.tasks.get(task_id)?, job, attempt, received),
                 Owner::Own { job: taskless, .. } => match &taskless.work {
                     TasklessWork::Review { subject } => {
                         match read_review(state, subject, payload) {

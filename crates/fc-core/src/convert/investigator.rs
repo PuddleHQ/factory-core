@@ -1,7 +1,7 @@
 //! The investigator of a task whose runs keep dying (flow 5 §5.3): its result
 //! schema, its prompt and the files beside its checkout.
 
-use super::files::{Files, add, beside_the_branch, brief_file, whose};
+use super::files::{Files, brief_file, whose};
 use super::prompt::{QUOTE, quote};
 use super::schema::{list, object};
 use super::wire_name;
@@ -81,41 +81,33 @@ pub struct Order<'a> {
 pub(super) fn run(job_id: JobId, order: Order<'_>, base_branch: &str) -> (String, pb::Worktree) {
     let Order { row, wait, .. } = order;
     let mut files = Files::default();
-    add(
-        &mut files,
+    files.add_cut(
         DEATHS,
         "each run of the job, how it ended, and which of them you judge",
         deaths_file(order),
     );
-    add(
-        &mut files,
+    files.add_cut(
         OTHER_RUNS,
         "the machines, and the runs of other jobs that ended near one of these deaths",
         other_runs_file(order),
     );
     if let Some(text) = earlier_verdicts_file(order) {
-        add(
-            &mut files,
+        files.add_cut(
             EARLIER_VERDICTS,
             "what earlier investigators said of earlier deaths of this job",
             text,
         );
     }
-    add(
-        &mut files,
-        TASK,
-        "what the runs were told to do",
-        task_file(row),
-    );
+    files.add_cut(TASK, "what the runs were told to do", task_file(row));
     if row.brief != Brief::default() {
-        add(
-            &mut files,
+        files.add_cut(
             TASK_BRIEF,
             "the brief of the task: what its runs did, verified, decided and tried in vain",
             brief_file(&format!("The brief of {}", row.task_id), &row.brief),
         );
     }
-    let (list, worktree) = beside_the_branch(job_id, wait, files, base_branch);
+    let last_failure = wait.last_failure.as_ref();
+    let (list, worktree) = files.beside_the_branch(job_id, last_failure, base_branch);
     (render_prompt(order, &list), worktree)
 }
 

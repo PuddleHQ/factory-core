@@ -9,6 +9,7 @@ mod fixer;
 mod investigator;
 mod judge;
 mod prompt;
+mod research;
 mod review;
 mod schema;
 

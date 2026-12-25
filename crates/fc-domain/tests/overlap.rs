@@ -1280,6 +1280,7 @@ impl Walk {
                 match hold {
                     UsageHold::Stop { .. } => "the stop of the pool",
                     UsageHold::Stale => "a stale pool",
+                    UsageHold::Judge { .. } => "the judge line of the pool",
                 }
             } else if let Binding::Overlap { task_id, .. } = held.binding {
                 let holder = &self.state.tasks[&task_id];

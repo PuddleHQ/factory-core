@@ -385,6 +385,16 @@ impl Pool {
             PoolState::Judge | PoolState::Ok => None,
         }
     }
+
+    /// Why the pool admits no job of the tier `frontier`, while it admits others:
+    /// until its 5 h window resets (F4-J29).
+    #[must_use]
+    pub fn judge_hold(&self, now: Timestamp) -> Option<UsageHold> {
+        let sample = self.last_sample.as_ref()?;
+        (self.state(now) == PoolState::Judge).then_some(UsageHold::Judge {
+            reset_at: sample.five_h.resets_at,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -527,7 +537,15 @@ pub struct Job {
 #[serde(rename_all = "kebab-case")]
 pub enum Owner {
     /// A task. Its row is the queue's candidate and carries the backoff.
-    Task { kind: TaskKind, task_id: TaskId },
+    Task {
+        kind: TaskKind,
+        task_id: TaskId,
+        /// Those of the job's own directories, when its kind writes no branch.
+        /// The others are with the task. Not stored while there are none, as in
+        /// every state from before such a kind.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cleanups: Vec<Cleanup>,
+    },
     /// No task. The job is the candidate, and carries its own backoff and
     /// the cleanups of its own directories.
     Own {
@@ -588,6 +606,16 @@ impl Job {
         let counts =
             |attempt: &&Attempt| matches!(attempt.state, AttemptState::Dead { counted: true, .. });
         self.attempts.iter().filter(counts)
+    }
+
+    /// The cleanups of the job's own directories. `None` when its runs write in the
+    /// worktree of its task, which goes with the task.
+    #[must_use]
+    pub fn cleanups(&self) -> Option<&[Cleanup]> {
+        match &self.owner {
+            Owner::Own { cleanups, .. } => Some(cleanups),
+            Owner::Task { cleanups, .. } => (!self.kind().writes_a_branch()).then_some(cleanups),
+        }
     }
 
     /// How many starts its hosts missed since an attempt of the job last
@@ -1395,7 +1423,7 @@ impl State {
     }
 
     /// Every cleanup asked for: the tasks' in task order, then those of the
-    /// jobs without a task in job order.
+    /// jobs with directories of their own in job order.
     pub fn cleanups(&self) -> impl Iterator<Item = (CleanupOf, &Cleanup)> {
         let of_tasks = self.tasks.values().flat_map(|task| {
             task.cleanups
@@ -1403,10 +1431,7 @@ impl State {
                 .map(|c| (CleanupOf::Task(task.task_id), c))
         });
         let of_jobs = self.jobs.values().flat_map(|job| {
-            let cleanups: &[Cleanup] = match &job.owner {
-                Owner::Task { .. } => &[],
-                Owner::Own { cleanups, .. } => cleanups,
-            };
+            let cleanups = job.cleanups().unwrap_or_default();
             cleanups.iter().map(|c| (CleanupOf::Job(job.job_id), c))
         });
         of_tasks.chain(of_jobs)

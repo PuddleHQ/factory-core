@@ -126,6 +126,14 @@ impl IdleReason {
     /// no candidate either.
     #[must_use]
     pub fn of(binding: Option<&Binding>) -> Self {
+        // The pool goes on with the other tiers (F4-J15).
+        if let Some(Binding::Usage {
+            hold: UsageHold::Judge { .. },
+            ..
+        }) = binding
+        {
+            return Self::Limit;
+        }
         match binding.map(Binding::kind) {
             Some(BindingKind::Stop) => Self::Stop,
             Some(BindingKind::Usage) => Self::Usage,
@@ -144,7 +152,7 @@ impl IdleReason {
     }
 }
 
-/// Why a pool admits no job (§1.14).
+/// Why a pool does not admit a job (§1.14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum UsageHold {
@@ -153,6 +161,11 @@ pub enum UsageHold {
         reset_at: Option<Timestamp>,
     },
     Stale,
+    /// It admits every job but one of the tier `frontier`. `None` when the end
+    /// of its 5 h window is not known.
+    Judge {
+        reset_at: Option<Timestamp>,
+    },
 }
 
 /// Why a fix row does not launch though a host is free (F6-J174 to F6-J176).
@@ -314,10 +327,30 @@ impl BindingKind {
 }
 
 impl UsageHold {
+    /// The state of the pool that it is of, as the glossary names it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stop { .. } => "stop",
+            Self::Stale => "stale",
+            Self::Judge { .. } => "judge",
+        }
+    }
+
+    /// When it ends, if that is known.
+    #[must_use]
+    pub fn ends_at(self) -> Option<Timestamp> {
+        match self {
+            Self::Stop { reset_at } | Self::Judge { reset_at } => reset_at,
+            Self::Stale => None,
+        }
+    }
+
     fn same_state(self, other: Self) -> bool {
         match self {
             Self::Stop { reset_at: _ } => matches!(other, Self::Stop { .. }),
             Self::Stale => other == Self::Stale,
+            Self::Judge { reset_at: _ } => matches!(other, Self::Judge { .. }),
         }
     }
 }
@@ -358,6 +391,17 @@ impl Binding {
                     format!("usage limit of {pool}, with no known reset time")
                 }
                 UsageHold::Stale => format!("no fresh usage sample of {pool}"),
+                UsageHold::Judge { reset_at } => {
+                    let until = reset_at.map_or_else(
+                        || "its 5 h window resets, at a time that is not known".to_owned(),
+                        time,
+                    );
+                    format!(
+                        "{pool} has used {} or more of its 5 h window, so no frontier work starts \
+                         until {until}",
+                        knobs::USAGE_JUDGE
+                    )
+                }
             },
             Self::Pace { pool, hold } => hold.words(pool, time),
             Self::Overlap {

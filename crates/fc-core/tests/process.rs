@@ -119,12 +119,13 @@ fn an_unknown_kill_point_fails_the_start() {
     };
     let kinds = [
         "worker",
+        "research",
         "review",
         "decision-drafter",
         "judge",
         "investigator",
     ];
-    let [worker, review, drafter, judge, investigator] = kinds.map(of);
+    let [worker, research, review, drafter, judge, investigator] = kinds.map(of);
     for unknown in ["nowhere", "assign-before-send"] {
         let out = factory_core()
             .args(["run", "--config"])
@@ -138,8 +139,8 @@ fn an_unknown_kill_point_fails_the_start() {
                 Some(1),
                 format!(
                     "factory-core: FC_KILL_AT={unknown} is not a kill point; known: \
-                     {worker}, {review}, {drafter}, {judge}, {investigator}, pr-before-create, \
-                     pr-after-create, arm-after-enable, \
+                     {worker}, {research}, {review}, {drafter}, {judge}, {investigator}, \
+                     pr-before-create, pr-after-create, arm-after-enable, \
                      status-before-post, status-after-post, queue-status-before-post, \
                      queue-status-after-post, close-before, close-after\n"
                 )

@@ -280,12 +280,32 @@ fn a_stopped_pool_opens_at_the_last_of_its_resets() {
 }
 
 #[test]
-fn only_a_stopped_or_stale_pool_holds_a_job() {
+fn the_name_of_a_hold_is_the_state_of_its_pool() {
+    let reset_at = None;
+    let holds = [
+        UsageHold::Stop { reset_at },
+        UsageHold::Stale,
+        UsageHold::Judge { reset_at },
+    ];
+
+    assert_eq!(holds.map(UsageHold::name), ["stop", "stale", "judge"]);
+}
+
+#[test]
+fn only_a_stopped_or_stale_pool_holds_every_job_and_a_judged_one_the_frontier() {
     let ok = sampled(window(10, None), window(10, None), NOW);
     let judged = sampled(window(70, None), window(10, None), NOW);
 
     assert_eq!(ok.hold(NOW), None);
     assert_eq!(judged.hold(NOW), None);
+    assert_eq!(ok.judge_hold(NOW), None);
+    let until = |reset_at| Some(UsageHold::Judge { reset_at });
+    assert_eq!(judged.judge_hold(NOW), until(None));
+    let resets = NOW + Span::mins(5);
+    let judged = sampled(window(70, Some(resets)), window(10, None), NOW);
+    assert_eq!(judged.judge_hold(resets + Span(-1)), until(Some(resets)));
+    assert_eq!(judged.judge_hold(resets), None);
+    assert_eq!(Pool::default().judge_hold(NOW), None);
     assert_eq!(ok.hold(NOW + Span::mins(20)), Some(UsageHold::Stale));
     assert_eq!(Pool::default().hold(NOW), Some(UsageHold::Stale));
 }
@@ -310,6 +330,7 @@ fn only_a_review_judges_a_head() {
     assert!(JobKind::Review.judges_a_head());
     assert!(!JobKind::Worker.judges_a_head());
     assert!(!JobKind::Fixer.judges_a_head());
+    assert!(!JobKind::Research.judges_a_head());
     assert!(!JobKind::DecisionDrafter.judges_a_head());
     assert!(!JobKind::Judge.judges_a_head());
     assert!(!JobKind::Investigator.judges_a_head());
@@ -320,6 +341,7 @@ fn a_kind_of_job_has_the_name_that_its_schema_starts_with() {
     for (kind, name) in [
         (JobKind::Worker, "worker"),
         (JobKind::Fixer, "fixer"),
+        (JobKind::Research, "research"),
         (JobKind::Review, "review"),
         (JobKind::DecisionDrafter, "decision-drafter"),
         (JobKind::Judge, "judge"),

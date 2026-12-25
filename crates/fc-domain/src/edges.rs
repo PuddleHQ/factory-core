@@ -108,6 +108,14 @@ impl State {
         last
     }
 
+    /// What each `research` row found out that `row` waited for, in the order of
+    /// their ids. An edge moves to the task that does the work in the end, so the
+    /// row names the one that has the findings.
+    pub fn findings_for<'a>(&'a self, row: &'a Task) -> impl Iterator<Item = (&'a Task, &'a str)> {
+        let waited_for = row.deps.keys().filter_map(|dep| self.tasks.get(dep));
+        waited_for.filter_map(|dep| Some((dep, dep.brief.findings.as_deref()?)))
+    }
+
     /// Whether `to` is `from`, or one of its successors.
     pub(crate) fn is_followed_by(&self, from: TaskId, to: TaskId) -> bool {
         let mut seen = BTreeSet::new();

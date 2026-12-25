@@ -4,7 +4,9 @@ use super::Batch;
 use crate::event::EventBody;
 use crate::ids::{AttemptRef, JobId, RepoName};
 use crate::knobs;
-use crate::model::{AttemptReason, Cause, JobState, TaskState, Taskless, TransitionCause, Work};
+use crate::model::{
+    AttemptReason, Cause, JobKind, JobState, TaskState, Taskless, TransitionCause, Work,
+};
 use crate::payload::{
     AttemptCreated, JobAssignPending, JobCreated, ReservationCharged, TaskStateChanged,
     TaskUnstickCancelled, TokenMintOrdered,
@@ -13,8 +15,12 @@ use crate::placement::{Board, Candidate, Placement};
 use crate::state::{AttemptState, Job, Owner, Refused, State, Task};
 
 /// Decision D: `contents:write`, plus `workflows` only when the declared
-/// footprint includes `.github/workflows`.
+/// footprint includes `.github/workflows`. A row that writes no branch only
+/// reads its repo.
 pub(crate) fn token_permissions(task: &Task) -> Vec<String> {
+    if !JobKind::from(task.kind).writes_a_branch() {
+        return vec![knobs::READ_PERMISSION.to_owned()];
+    }
     let workflows = task
         .footprint
         .files

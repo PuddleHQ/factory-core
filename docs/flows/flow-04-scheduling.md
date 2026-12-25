@@ -58,8 +58,7 @@ it has: `backoff`, `deps`, `needs`, `repair`, `stop`, `usage`, `pace`, `overlap`
 | `milestone` | §2 | the milestone not reached yet |
 | `repair` | §2 | the PR that the row repairs, and why a run would not help it now (F6-J174) |
 | `stop` | §4 | the scope and the end |
-| `usage` | §4 | the pool, `stop` (with its reset time, if one is known) or `stale` |
-| `judge` | §4 | the pool |
+| `usage` | §4 | the pool, and `stop` (with its reset time, if one is known), `stale`, or `judge` with the reset of the 5 h window. Only a `frontier` job has the last one |
 | `pace` | §4, §5 | the pool, the window, used %, the line %, `hold` or `slow`, and when the next start can come, if that is known |
 | `overlap` | §4 | the file and the task that holds it |
 | `area-cap` | §4 | the area and its running count |
@@ -568,9 +567,11 @@ choice of the job's tier. They bind only if no choice passes them. If every choi
 refused, the binding is that of the first choice in the user's order (**judgment**,
 F4-J30). The MWE has one pool.
 
-**`judge`** holds nothing until a job kind has the tier `frontier`. The first one is
-`research` ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)), and the gate
-and its binding are built with it (**judgment**, F4-J29).
+**`judge`** holds the jobs of the tier `frontier`. The one kind with that tier is
+`research` ([flow 5 §1.1](flow-05-jobs-and-runtimes.md#11-job-and-job-kinds)). The gate was built
+with it (**judgment**, F4-J29). It holds P0 rows and an `unstick` too, and it ends when the 5 h window
+resets or a sample is under the line. Its binding is `usage` with the state `judge` (**judgment**,
+F4-J100).
 
 **Overlap** (**judgment** for the details, F4-J13):
 
@@ -814,7 +815,7 @@ same pass changes nothing, because the core records after the walk.
 |---|---|---|
 | `stop` | binding `stop` | the scope and the end |
 | `usage` | binding `usage` | the pool, its state, the reset time |
-| `limit` | bindings `judge`, `pace`, `overlap`, `area-cap`, `runtime`, `reservation` | the binding and its number |
+| `limit` | binding `usage` with `judge`, and the bindings `pace`, `overlap`, `area-cap`, `runtime`, `reservation` | the binding and its number |
 | `shortage` | a dry queue | how many rows wait and on what; which generator runs, or when each may run next |
 
 If candidates are held by different bindings, the reason is the kind of binding that
@@ -1207,7 +1208,7 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
 - **F4-J28** (2026-12-22): overlap and the area cap are per repo; a row without an area has no
   cap; which file and holder the binding names, also when a PR's files are unknown (F6-J22).
 - **F4-J29** (2026-12-22): `judge` ends at the reset of its window, and its gate is built with
-  the first `frontier` kind.
+  the first `frontier` kind. Built 2026-12-25.
 - **F4-J30** (2026-12-22): when every choice of a tier is refused, the first choice's binding
   is shown.
 - **F4-J31** (2026-12-22): slow mode counts an `unstick` and no rejected attempt; the stricter
@@ -1425,6 +1426,15 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   next. Known gap: while its drafter or its judge only waits for a backoff or the pace, `idle` can come
   too early. It hides nothing. Both jobs are built, and neither has added the end yet.
   Rejected: an end ahead for a decision that is not rated yet, because a drafter that failed never ends it.
+- **F4-J100** (2026-12-25, builds F4-J12 and F4-J29): the gate `judge` binds as `usage` with the state
+  `judge`, because the pool is what holds the row, as for `stop` and `stale`. The idle reason stays `limit`
+  (F4-J15), because the pool goes on with the other tiers. For `idle`, a wait with a known reset has an end ahead,
+  and no other row is hidden behind it (F4-J57). A `research` row names files that it reads, so it holds none
+  and waits for none. It does count for the cap of its area, as every `running` row does (F4-J28). Rejected: a
+  binding of its own, because a reader of `usage` would then miss one of the three states that hold.
+  **Open:** `fill.stopped` counts the three states as one binding and takes the reason of the first row. So with two pools, one
+  in `judge` and one in `stop`, the reason can be `limit` while most of the work waits for `usage`, or the other way round. It
+  is only what a person reads, because whether `idle` is raised depends on each row by itself.
 
 All are reversible defaults.
 

@@ -67,6 +67,12 @@ fn held_pool(pool: &str, hold: UsageHold) -> Binding {
     }
 }
 
+fn judges(reset_at: Option<i64>) -> UsageHold {
+    UsageHold::Judge {
+        reset_at: reset_at.map(Timestamp),
+    }
+}
+
 fn until(reset_at: Option<i64>) -> UsageHold {
     UsageHold::Stop {
         reset_at: reset_at.map(Timestamp),
@@ -165,6 +171,8 @@ fn reasons() -> Vec<Binding> {
         held_pool("a", UsageHold::Stale),
         held_pool("b", until(Some(1))),
         held_pool("b", UsageHold::Stale),
+        held_pool("a", judges(Some(1))),
+        held_pool("b", judges(Some(1))),
         paced("a", PaceWindow::FiveH, PaceMode::Hold),
         paced("a", PaceWindow::FiveH, PaceMode::Slow),
         paced("a", PaceWindow::SevenD, PaceMode::Hold),
@@ -204,6 +212,10 @@ fn another_number_is_the_same_reason() {
         ),
         (held_pool("a", until(Some(1))), held_pool("a", until(None))),
         (
+            held_pool("a", judges(Some(1))),
+            held_pool("a", judges(None)),
+        ),
+        (
             paced("a", PaceWindow::FiveH, PaceMode::Hold),
             pace_at("a", PaceWindow::FiveH, PaceMode::Hold, 5_300, None),
         ),
@@ -219,6 +231,15 @@ fn another_number_is_the_same_reason() {
         assert!(one.same_subject(&other), "{one:?} and {other:?}");
         assert!(other.same_subject(&one), "{other:?} and {one:?}");
     }
+}
+
+#[test]
+fn the_hold_of_a_pool_in_judge_has_one_stored_form() {
+    let hold = held_pool("sub", judges(Some(7)));
+    let form = json!({"kind": "usage", "pool": "sub", "state": "judge", "reset_at": 7});
+
+    assert_eq!(serde_json::to_value(&hold).ok(), Some(form.clone()));
+    assert_eq!(serde_json::from_value(form).ok(), Some(hold));
 }
 
 #[test]
@@ -382,6 +403,15 @@ fn a_binding_says_its_reason_in_words() {
         (
             held_pool("sub", UsageHold::Stale),
             "no fresh usage sample of sub",
+        ),
+        (
+            held_pool("sub", judges(Some(7))),
+            "sub has used 70 % or more of its 5 h window, so no frontier work starts until 7 ms",
+        ),
+        (
+            held_pool("sub", judges(None)),
+            "sub has used 70 % or more of its 5 h window, so no frontier work starts until its 5 h \
+             window resets, at a time that is not known",
         ),
         (
             paced("sub", PaceWindow::SevenD, PaceMode::Hold),

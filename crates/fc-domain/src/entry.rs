@@ -90,10 +90,16 @@ fn named<'j>(list: &'j [Value], name: &str) -> Vec<&'j str> {
 /// Whether a draft may ask for a task of this kind.
 fn carries_out(kind: TaskKind) -> bool {
     match kind {
-        TaskKind::Worker => true,
+        TaskKind::Worker | TaskKind::Research => true,
         // It repairs a pull request, and a draft names none.
         TaskKind::Fixer => false,
     }
+}
+
+/// Rows that are not there, or that have faults of their own, get no other one.
+fn begins_with_research(rows: Option<&[OptionRow]>) -> bool {
+    let first = rows.and_then(<[OptionRow]>::first);
+    first.is_none_or(|row| row.kind == TaskKind::Research)
 }
 
 /// The keys of the rows that wait for themselves through other rows.
@@ -431,7 +437,8 @@ impl<'s> Check<'s> {
             self.fault(&part.place, format!("`why` is too long: {long}"));
         }
         let irreversible_class = self.irreversible_class(&part);
-        let rows = match self.ruled(id.as_ref()) {
+        let ruled = self.ruled(id.as_ref());
+        let rows = match ruled {
             Some(ruled) => Some(self.ruled_rows(&part, ruled, [&title, &summary])),
             None => self.rows(&part),
         };
@@ -439,6 +446,13 @@ impl<'s> Check<'s> {
             && rows.as_ref().is_some_and(Vec::is_empty)
         {
             self.fault(&part.place, "`rows` is empty, and a redesign needs a task");
+        }
+        if ruled.is_none() && self.replaces_research() && !begins_with_research(rows.as_deref()) {
+            self.fault(
+                &part.place,
+                "the first of `rows` is not of the kind `research`, and this redesign replaces a \
+                 `research` task",
+            );
         }
         Some(DecisionOption {
             id: OptionId(id?),
@@ -679,6 +693,13 @@ impl<'s> Check<'s> {
         let asked = &self.decision.asked;
         let DecisionSubject::Task { task_id } = asked.subject.as_ref()?;
         (asked.source == DecisionSource::Redesign).then_some(*task_id)
+    }
+
+    /// Whether the rows take the place of a `research` task. The tasks that wait for
+    /// that one then wait for the first row, and for its findings (F2-J3).
+    fn replaces_research(&self) -> bool {
+        let replaced = self.replaced().and_then(|id| self.state.tasks.get(&id));
+        replaced.is_some_and(|task| task.kind == TaskKind::Research)
     }
 
     // ---------- a duplicate ----------
