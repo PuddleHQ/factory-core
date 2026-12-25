@@ -19,7 +19,10 @@ use fc_domain::{
 use fc_store::{Appended, NewEvent};
 use fc_testkit::TestDb;
 use std::process::Output;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::task::JoinSet;
 
 async fn start(db: &TestDb) -> Writer {
     start_with(db, fc_domain::step).await
@@ -36,6 +39,14 @@ async fn start_with(db: &TestDb, step: fc_store::Step) -> Writer {
         rules_version: fc_domain::RULES_VERSION,
     };
     Writer::start(store, state, booted).await.unwrap()
+}
+
+/// A writer on a log whose last tick was at `at`.
+async fn start_after_a_pass_at(db: &TestDb, at: Timestamp) -> Writer {
+    let mut store = db.store().await;
+    let mut state = store.load_state().await.unwrap();
+    store.tick(&mut state, at).await.unwrap();
+    start(db).await
 }
 
 /// The events of the log after `seq`.
@@ -207,6 +218,13 @@ async fn next_tick(db: &TestDb, writer: &Writer) -> (Duration, TickClock) {
     (waited, tick.unwrap())
 }
 
+/// Moves the clock of the writer's timer, and not the wall clock.
+async fn advance(secs: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(secs)).await;
+    tokio::time::resume();
+}
+
 /// The writer began its wait a little before the test paused the clock, so the
 /// wait it chose is what the paused clock measures plus some of the test's real
 /// time.
@@ -230,31 +248,63 @@ async fn with_nothing_due_the_periodic_tick_comes_after_tick_s() {
 }
 
 #[tokio::test]
+async fn the_backstop_counts_again_from_an_input_a_command_and_a_tick() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    // The writer has begun its first wait once it has answered this one.
+    refused_command(&writer).await;
+
+    advance(10).await;
+    let input_at = std::time::Instant::now();
+    writer.submit(ack(7)).await.unwrap();
+    let (waited, _) = next_tick(&db, &writer).await;
+    let after_input = waited + input_at.elapsed();
+
+    advance(10).await;
+    let command_at = std::time::Instant::now();
+    let build = Box::new(|_: &State| Ok(enrol("acme/widgets", "main")));
+    let command = writer.command("op/k1".into(), Actor::User, build);
+    command.await.unwrap();
+    let before_tick = std::time::Instant::now();
+    let (waited, _) = next_tick(&db, &writer).await;
+    let after_command = waited + command_at.elapsed();
+
+    let (waited, _) = next_tick(&db, &writer).await;
+    let after_tick = waited + before_tick.elapsed();
+
+    let waits = [after_input, after_command, after_tick];
+    assert!(
+        waits.iter().all(|wait| *wait >= Duration::from_secs(15)),
+        "{waits:?}"
+    );
+}
+
+/// The last pass is then an hour ahead of the clock, and the backstop is not.
+#[tokio::test]
+async fn after_a_clock_that_went_back_the_periodic_tick_comes_after_tick_s() {
+    let db = fc_testkit::test_db().await;
+    let ahead = Timestamp(now().0 + 3_600_000);
+    let since = std::time::Instant::now();
+    let writer = start_after_a_pass_at(&db, ahead).await;
+
+    let (waited, tick) = next_tick(&db, &writer).await;
+
+    assert!(
+        waited + since.elapsed() >= Duration::from_secs(15)
+            && waited <= Duration::from_millis(15_010),
+        "{waited:?}"
+    );
+    assert!(tick.now < ahead, "{tick:?}");
+    assert_eq!(writer.state().now, ahead);
+}
+
+#[tokio::test]
 async fn the_periodic_tick_comes_at_the_earliest_due_time() {
     let db = fc_testkit::test_db().await;
     let writer = start(&db).await;
     let since = std::time::Instant::now();
     let resets_at = Timestamp(now().0 + 10_000);
-    writer
-        .submit(NewEvent::new(
-            Actor::Core,
-            EventBody::UsageSampled(UsageSampled {
-                host_id: HostId("h1".into()),
-                pool: PoolId("sub".into()),
-                source: SampleSource::Probe,
-                five_h: UsageWindow {
-                    used: Bp(100),
-                    resets_at: Some(resets_at),
-                },
-                seven_d: UsageWindow {
-                    used: Bp(100),
-                    resets_at: None,
-                },
-                sampled_at: now(),
-            }),
-        ))
-        .await
-        .unwrap();
+    writer.submit(usage(resets_at)).await.unwrap();
     let (waited, tick) = next_tick(&db, &writer).await;
     assert_eq!(tick.trigger, TickTrigger::Periodic);
     assert!(
@@ -262,6 +312,144 @@ async fn the_periodic_tick_comes_at_the_earliest_due_time() {
             && waited <= Duration::from_millis(10_010),
         "{waited:?}"
     );
+}
+
+fn usage(resets_at: Timestamp) -> NewEvent {
+    NewEvent::new(
+        Actor::Core,
+        EventBody::UsageSampled(UsageSampled {
+            host_id: HostId("h1".into()),
+            pool: PoolId("sub".into()),
+            source: SampleSource::Probe,
+            five_h: UsageWindow {
+                used: Bp(100),
+                resets_at: Some(resets_at),
+            },
+            seven_d: UsageWindow {
+                used: Bp(100),
+                resets_at: None,
+            },
+            sampled_at: now(),
+        }),
+    )
+}
+
+/// Sends a command that is refused, and returns the time at which the writer
+/// built it with the state that it had then.
+async fn refused_command(writer: &Writer) -> (Timestamp, State) {
+    let (seen, by_the_writer) = tokio::sync::oneshot::channel();
+    let build = Box::new(move |state: &State| {
+        seen.send((now(), state.clone())).ok();
+        Err("refused".into())
+    });
+    let answer = writer.command("op/k1".into(), Actor::User, build).await;
+    assert!(
+        matches!(&answer, Err(WriteError::Refused(why)) if why == "refused"),
+        "{answer:?}"
+    );
+    by_the_writer.await.unwrap()
+}
+
+/// A refused command brings no tick of its own. The bound is a number of
+/// commands and not a time, so it is the same on a busy machine: the due time
+/// can pass while the writer is on its way to one command, and not to two.
+#[tokio::test]
+async fn refused_commands_without_a_pause_do_not_hold_back_a_tick_that_is_due() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let due = Timestamp(now().0 + 500);
+    writer.submit(usage(due)).await.unwrap();
+    let late = Arc::new(AtomicUsize::new(0));
+
+    // With several clients a request waits at every turn of the writer.
+    let mut clients = JoinSet::new();
+    for _ in 0..8 {
+        let (writer, late) = (writer.clone(), late.clone());
+        clients.spawn(async move {
+            loop {
+                let (built_at, state) = refused_command(&writer).await;
+                if state.now >= due {
+                    return;
+                }
+                if built_at >= due {
+                    let late = late.fetch_add(1, Ordering::Relaxed) + 1;
+                    assert!(late <= 1, "{late} commands went before the tick");
+                }
+            }
+        });
+    }
+    while let Some(client) = clients.join_next().await {
+        client.unwrap();
+    }
+
+    fc_testkit::assert_replays(&mut db.store().await).await;
+}
+
+/// J87: the backstop counts from the last pass, and a refused command makes
+/// none. That holds too after a clock that went back an hour.
+#[tokio::test]
+async fn refused_commands_do_not_put_off_the_backstop() {
+    for ahead in [0, 3_600_000] {
+        let db = fc_testkit::test_db().await;
+        let writer = start_after_a_pass_at(&db, Timestamp(now().0 + ahead)).await;
+
+        let (_, first) = refused_command(&writer).await;
+        let mut last = first.clone();
+        for _ in 0..4 {
+            advance(5).await;
+            last = refused_command(&writer).await.1;
+        }
+
+        assert!(
+            last.tick_no > first.tick_no,
+            "no tick in 20 s, with the last pass {ahead} ms ahead"
+        );
+    }
+}
+
+/// A periodic tick that ends after the next due time has passed.
+fn slower_than_its_interval(
+    state: &mut State,
+    input: &EventBody,
+) -> Result<Vec<EventBody>, Unsettled> {
+    let decisions = fc_domain::step(state, input)?;
+    if let EventBody::TickClock(TickClock {
+        trigger: TickTrigger::Periodic,
+        ..
+    }) = input
+    {
+        let next = Timestamp(state.now.0 + 1);
+        let pool = state.pools.get_mut(&PoolId("sub".into())).unwrap();
+        pool.last_sample.as_mut().unwrap().five_h.resets_at = Some(next);
+        while now() <= next {
+            std::hint::spin_loop();
+        }
+    }
+    Ok(decisions)
+}
+
+#[tokio::test]
+async fn a_request_waits_for_one_tick_when_a_tick_is_always_due() {
+    let db = fc_testkit::test_db().await;
+    let writer = start_with(&db, slower_than_its_interval).await;
+    writer
+        .submit(usage(Timestamp(now().0 + 200)))
+        .await
+        .unwrap();
+    let mut state = writer.watch();
+    state.wait_for(|s| s.tick_no >= 5).await.unwrap();
+
+    for _ in 0..5 {
+        let before = writer.state().tick_no;
+        let command = tokio::time::timeout(Duration::from_secs(30), refused_command(&writer));
+        let (_, state) = command.await.expect("the ticks starve the inbox");
+        // One tick may be under way as the request comes in.
+        assert!(
+            (before..=before + 1).contains(&state.tick_no),
+            "{before} {}",
+            state.tick_no
+        );
+    }
 }
 
 fn refusing_periodic_ticks(
@@ -301,23 +489,7 @@ async fn a_refused_tick_is_not_tried_again_before_tick_s() {
     let db = fc_testkit::test_db().await;
     let writer = start_with(&db, refusing_periodic_ticks).await;
     writer
-        .submit(NewEvent::new(
-            Actor::Core,
-            EventBody::UsageSampled(UsageSampled {
-                host_id: HostId("h1".into()),
-                pool: PoolId("sub".into()),
-                source: SampleSource::Probe,
-                five_h: UsageWindow {
-                    used: Bp(100),
-                    resets_at: Some(Timestamp(now().0 + 200)),
-                },
-                seven_d: UsageWindow {
-                    used: Bp(100),
-                    resets_at: None,
-                },
-                sampled_at: now(),
-            }),
-        ))
+        .submit(usage(Timestamp(now().0 + 200)))
         .await
         .unwrap();
     let mut state = writer.watch();

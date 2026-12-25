@@ -5,11 +5,12 @@
 //! its input reads a state that includes it.
 
 use fc_domain::payload::{CoreBooted, InputRefused};
-use fc_domain::{Actor, Event, EventBody, State, Timestamp, knobs};
+use fc_domain::{Actor, Event, EventBody, Span, State, Timestamp, knobs};
 use fc_store::{Appended, NewEvent, Store, StoreError};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 #[must_use]
 pub fn now() -> Timestamp {
@@ -151,30 +152,46 @@ async fn run(
     mut inbox: mpsc::Receiver<Request>,
     state_tx: watch::Sender<Arc<State>>,
 ) {
+    let millis = |span: Span| Duration::from_millis(u64::try_from(span.0).unwrap_or(0));
+    let tick_s = millis(knobs::TICK);
+    let mut last_pass = Instant::now();
     // A refused tick leaves the due time that asked for it standing. The next
     // tick waits TICK_S, or the writer would record refusals without a pause.
-    let mut not_before = now();
+    let mut not_before = last_pass;
+    // A tick that is due goes before the inbox: a refused command brings no
+    // tick of its own. After a tick a waiting request goes first, or ticks that
+    // take longer than the time to the next one would starve the inbox.
+    let mut ticked = false;
     loop {
-        // J87: the earliest due time in the state, TICK_S as the backstop.
-        let backstop = now() + knobs::TICK;
-        let due = state
-            .next_due()
-            .map_or(backstop, |due| due.min(backstop))
+        // J87: the earliest due time in the state, and TICK_S after the last
+        // pass as the backstop, which a wall clock that jumps does not move.
+        let to_due = state.next_due().map_or(tick_s, |due| millis(due - now()));
+        let due = (Instant::now() + to_due.min(tick_s))
+            .min(last_pass + tick_s)
             .max(not_before);
-        let wait = Duration::from_millis(u64::try_from((due - now()).0).unwrap_or(0));
-        let request = tokio::select! {
-            request = inbox.recv() => match request {
-                Some(request) => request,
-                None => return,
-            },
-            () = tokio::time::sleep(wait) => {
-                let recorded = store.tick(&mut state, now()).await.unwrap_or_else(|e| fatal(&e));
-                if refusal(&recorded).is_some() {
-                    not_before = now() + knobs::TICK;
-                }
-                publish(&state, &state_tx);
-                continue;
+        let request = if due <= Instant::now() && !ticked {
+            None
+        } else {
+            tokio::select! {
+                biased;
+                request = inbox.recv() => match request {
+                    Some(request) => Some(request),
+                    None => return,
+                },
+                () = tokio::time::sleep_until(due) => None,
             }
+        };
+        ticked = request.is_none();
+        let Some(request) = request else {
+            let recorded = store
+                .tick(&mut state, now())
+                .await
+                .unwrap_or_else(|e| fatal(&e));
+            last_pass = publish(&state, &state_tx);
+            if refusal(&recorded).is_some() {
+                not_before = last_pass + tick_s;
+            }
+            continue;
         };
         match request {
             Request::Submit { input, reply } => {
@@ -184,7 +201,7 @@ async fn run(
                     .unwrap_or_else(|e| fatal(&e));
                 // A duplicate key recorded nothing, so the state is the same.
                 if matches!(appended, Appended::New(_)) {
-                    publish(&state, &state_tx);
+                    last_pass = publish(&state, &state_tx);
                 }
                 // A submitter that hung up no longer wants the answer.
                 reply.send(appended).ok();
@@ -197,7 +214,7 @@ async fn run(
             } => {
                 let answer = command(&mut store, &mut state, key, actor, build).await;
                 if matches!(answer, Ok(Appended::New(_))) {
-                    publish(&state, &state_tx);
+                    last_pass = publish(&state, &state_tx);
                 }
                 // A caller that hung up no longer wants the answer.
                 reply.send(answer.and_then(admitted)).ok();
@@ -256,8 +273,10 @@ fn refusal(events: &[Event]) -> Option<&InputRefused> {
     })
 }
 
-fn publish(state: &State, state_tx: &watch::Sender<Arc<State>>) {
+/// Publishes the state after a pass, and returns the time of that pass.
+fn publish(state: &State, state_tx: &watch::Sender<Arc<State>>) -> Instant {
     state_tx.send_replace(Arc::new(state.clone()));
+    Instant::now()
 }
 
 /// The recorded event of an input submitted under `key`.
