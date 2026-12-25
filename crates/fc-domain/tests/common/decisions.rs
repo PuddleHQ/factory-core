@@ -48,6 +48,22 @@ pub fn option(id: &str, grade: &str) -> Value {
     })
 }
 
+/// As `option`, carried out by `rows`.
+pub fn option_with_rows(id: &str, rows: &[Value]) -> Value {
+    let mut option = option(id, "easy");
+    option["rows"] = json!(rows);
+    option
+}
+
+/// A row of an option as a drafter writes it, which any host can take.
+pub fn entry_row(key: &str, deps: &[&str]) -> Value {
+    json!({
+        "key": key, "name": format!("build {key}"), "text": format!("Build {key}."),
+        "footprint": {"files": [format!("src/{key}.rs")], "area": ""},
+        "deps": deps, "goal": "maintenance",
+    })
+}
+
 /// As `option`, and it cannot be undone.
 pub fn option_of_class(id: &str, grade: &str, class: &str) -> Value {
     let mut option = option(id, grade);

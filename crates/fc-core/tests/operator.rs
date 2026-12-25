@@ -1404,8 +1404,9 @@ async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
         )
     );
     // The next attempt was created, and its worker is told why.
-    let unstuck = &core.writer.state().tasks[&TaskId(1)];
-    let prompt = render_prompt(unstuck, &unstuck.brief);
+    let state = core.writer.state();
+    let unstuck = &state.tasks[&TaskId(1)];
+    let prompt = render_prompt(&state, unstuck, &unstuck.brief);
     assert!(
         prompt.ends_with("## Unstick\n\nthe flake is fixed\n"),
         "{prompt}"
@@ -2329,8 +2330,9 @@ async fn the_status_of_a_pr_says_what_its_review_does_or_waits_for() {
     let live = core.review_status(3).await;
     // The review of T-1's head failed once, and that of T-4's twice.
     core.unstick("u4", "T-4", "split this").await.unwrap();
-    let split = &core.writer.state().tasks[&TaskId(4)];
-    let prompt = render_prompt(split, &split.brief);
+    let state = core.writer.state();
+    let split = &state.tasks[&TaskId(4)];
+    let prompt = render_prompt(&state, split, &split.brief);
     core.submit(EventBody::StopSet(StopSet {
         scope: StopScope::Hard,
         until: now() + Span::hours(1),

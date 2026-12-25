@@ -6,7 +6,8 @@ use crate::decision::{
     ClosedAs, Decision, DecisionState, Draft, Flag, Mark, MarkedBy, NoOption, Person, Rating,
     RulingSource, Whose,
 };
-use crate::ids::DecisionId;
+use crate::ids::{DecisionId, JobId};
+use crate::model::RulingRef;
 use crate::payload::{
     DecisionAnswered, DecisionCarried, DecisionClosed, DecisionDefaulted, DecisionMarked,
     DecisionPosted, DecisionRaised, DecisionRedraft, DecisionWithdrawn, Judged, JudgmentFlagged,
@@ -97,6 +98,26 @@ impl State {
         {
             ruling.carried_by = Some(e.carried_by.clone());
         }
+    }
+
+    /// A launch follows the ruling in force of each decision that its row needs
+    /// (F2-J17). An `unstick` can pass a decision that has none.
+    pub(super) fn launched_under_rulings(&mut self, job_id: JobId) {
+        let Some(row) = self.jobs.get(&job_id).and_then(|job| self.task_of(job)) else {
+            return;
+        };
+        let mut ran_with = row.ran_with.clone();
+        for need in &row.needs {
+            let decision = self.needed_decision(need);
+            let in_force = decision.and_then(|decision| Some((decision, decision.in_force()?)));
+            let followed = in_force.map(|(decision, ruling)| RulingRef {
+                decision_id: decision.asked.decision_id.clone(),
+                ruling_no: ruling.ruling_no,
+            });
+            ran_with.extend(followed.filter(|ruling| !ran_with.contains(ruling)));
+        }
+        let row = self.tasks.entry(row.task_id);
+        row.and_modify(|row| row.ran_with = ran_with);
     }
 
     pub(super) fn marked_fundamental(&mut self, e: &DecisionMarked) {

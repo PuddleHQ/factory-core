@@ -1,9 +1,10 @@
 //! What a row waits for when it needs a decision (flow 4 §2), and whose turn it
 //! is. [`Decision::in_force`] says whether a need is met, and nothing else does.
 
-use crate::decision::{Decision, DecisionState, RatingJob, Whose};
+use crate::decision::{Decision, DecisionState, RatingJob, Ruling, Whose};
 use crate::ids::DecisionId;
 use crate::knobs;
+use crate::model::RulingRef;
 use crate::state::{State, Task};
 use std::collections::BTreeSet;
 
@@ -21,6 +22,14 @@ impl State {
                 None => Some(need),
             });
         unmet.cloned().collect()
+    }
+
+    /// The ruling, with its decision, unless another option replaced it.
+    #[must_use]
+    pub fn ruling(&self, named: &RulingRef) -> Option<(&Decision, &Ruling)> {
+        let decision = self.decisions.get(&named.decision_id)?;
+        let ruling = decision.ruling.as_ref()?;
+        (ruling.ruling_no == named.ruling_no).then_some((decision, ruling))
     }
 
     /// The decisions that hold rows which have not started, in words: the
