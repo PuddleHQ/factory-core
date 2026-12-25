@@ -175,6 +175,13 @@ const UPCASTERS: &[Upcaster] = &[
             old
         },
     },
+    // F6-J193: v6 did not record when the queue entry came. In v7 that may be
+    // unknown. Every v6 payload is a v7 payload.
+    Upcaster {
+        event_type: "gh.pr_observed",
+        from_version: 6,
+        apply: |old| old,
+    },
     // F6-J185: v1 did not say whether the disarm took an entry out. The core
     // took each removal after it for its own.
     Upcaster {
@@ -462,7 +469,7 @@ catalogue! {
     Input    "pr.opened"               v 1 => PrOpened(PrReadBack),
     Input    "pr.updated"              v 1 => PrUpdated(PrReadBack),
     Decision "pr.head_attested"        v 1 => PrHeadAttested(PrHeadAttested),
-    Input    "gh.pr_observed"          v 6 => GhPrObserved(PrObserved),
+    Input    "gh.pr_observed"          v 7 => GhPrObserved(PrObserved),
     Input    "gh.pr_unreadable"        v 1 => GhPrUnreadable(PrUnreadable),
     Input    "gh.branch_run_observed"  v 1 => GhBranchRunObserved(BranchRunObserved),
     Input    "gh.rules_observed"       v 1 => GhRulesObserved(RulesObserved),
@@ -617,7 +624,7 @@ mod tests {
 
         assert_eq!(
             (&was_on["type"], &was_on["version"]),
-            (&json!("gh.pr_observed"), &json!(6))
+            (&json!("gh.pr_observed"), &json!(7))
         );
         assert_eq!(was_on["payload"]["auto_merge"], json!(true));
         assert_eq!(was_off["payload"]["auto_merge"], json!(false));
@@ -683,6 +690,7 @@ mod tests {
                 auto_merge: true,
                 queue_entry: Some(QueueEntry {
                     state: "QUEUED".into(),
+                    enqueued_at: None,
                     commit_sha: None,
                 }),
                 last_removal: LastRemoval::Unknown,

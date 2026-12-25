@@ -441,12 +441,17 @@ fn a_pull_request_that_is_or_failed_in_the_queue_gets_no_review() {
     let mut queued = observation(HEAD, Some(Conclusion::Success));
     queued.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     });
 
     sim.input(observed(queued));
     let in_the_queue = due(&sim);
-    sim.input(green(HEAD));
+    for mins in [1, 2] {
+        let mut gone = observation(HEAD, Some(Conclusion::Success));
+        gone.observed_at = gone.observed_at + Span::mins(mins);
+        sim.input(observed(gone));
+    }
 
     assert_eq!(in_the_queue, held(NoReview::NotReady));
     assert_eq!(due(&sim), held(NoReview::NotReady));

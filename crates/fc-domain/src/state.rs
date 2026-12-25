@@ -15,9 +15,9 @@ use crate::model::{
     Conclusion, CoreConfig, Effect, Exit, FinishedAttempt, FixOf, Footprint, HostLoad,
     HostProperties, HostState, JobKind, JobState, KeptPath, KillReason, LandingState, LastRemoval,
     LimitSource, Limits, MergeState, PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol,
-    RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome, RulingRef, RunningAttempt,
-    RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind, TaskSource, TaskState,
-    Taskless, Tier, Totals, Until, UsageWindow,
+    QueueEntry, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome, RulingRef,
+    RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind,
+    TaskSource, TaskState, Taskless, Tier, Totals, Until, UsageWindow,
 };
 use crate::pace::PacedStart;
 use crate::payload::{
@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 54;
+pub const STATE_VERSION: u32 = 55;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -951,9 +951,15 @@ pub struct Removals {
     /// `latest` is what ended the entry of the head: GitHub named it after the
     /// queue held that entry. The word can come some answers after the end.
     pub is_named: bool,
-    /// GitHub named `latest` for the head in an answer that still showed an entry.
-    /// It counts once the entry is gone, if GitHub names no later one.
-    pub came_with_entry: bool,
+    /// When the last entry came that GitHub showed, by GitHub's clock. No removal
+    /// from before it says how it ended (F6-J193). `None` while no answer had it.
+    pub entered_at: Option<String>,
+    /// `entered_at` when the core last took an entry out. The first removal after that
+    /// is the core's, also when GitHub names it beside a later entry.
+    pub taken_out_from: Option<String>,
+    /// The time of the first answer that showed no entry any more, while GitHub has not
+    /// named the removal. The next answer can show that the queue merged the head.
+    pub gone_at: Option<Timestamp>,
     /// The core cannot tell whether its own last disarm took the entry out
     /// (F6-J185).
     pub is_in_doubt: bool,
@@ -993,10 +999,18 @@ impl Removals {
             NextRemoval::Asked { owed, .. } => NextRemoval::Asked { came: false, owed },
             other @ (NextRemoval::FromBefore | NextRemoval::TheCores { .. }) => other,
         };
-        self.came_with_entry = false;
         self.is_in_doubt = false;
         self.is_named = false;
         self.rearmed.clear();
+    }
+
+    /// Whether the queue holds the entry that an answer shows. It can still show one
+    /// that `latest` ended. Without the time of the entry nobody can tell.
+    pub(crate) fn holds(&self, entry: Option<&QueueEntry>) -> bool {
+        entry.is_some_and(|entry| {
+            let entered_at = entry.enqueued_at.as_deref();
+            entered_at.is_none() || self.latest.at() <= entered_at
+        })
     }
 
     /// GitHub's word for the end of the head's last entry, and the checks that
@@ -1026,10 +1040,11 @@ impl Removals {
 
 /// The core's view of where a linked PR is (flow 6 §1). `head_sha` is the
 /// newest observed head. `arm_requested`, `was_queued`, `was_armed`,
-/// `unqueued`, `unqueued_arms`, `refusal` and all of `removals` but its `latest`
-/// hold for that head only and reset when it changes; `auto_merge`, `disarm_requested`,
-/// `arm_ended`, `removals.latest` and `attested` are about the PR and outlive
-/// a head.
+/// `unqueued`, `unqueued_arms`, `refusal` and all of `removals` but its `latest`,
+/// `entered_at` and `taken_out_from` hold for that head only and reset when it
+/// changes; `auto_merge`, `disarm_requested`, `arm_ended`, those three of `removals`
+/// and `attested` are about the PR and outlive a head. GitHub can name a removal of
+/// the old head, also the core's own, only after the new one came.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRecord {
     pub pr: PrRef,
@@ -1203,15 +1218,17 @@ impl LandingRecord {
 
     /// Whether what GitHub answers to a question of `asked_at` is news even
     /// if it is the last recorded answer again. It is then the first from
-    /// after the wait for the merge queue (F6-J91), or it says whether an entry
-    /// outlived the arm that ended (F6-J102).
+    /// after the wait for the merge queue (F6-J91), it says whether an entry
+    /// outlived the arm that ended (F6-J102), or it is the second one without an entry
+    /// (F6-J193).
     #[must_use]
     pub fn awaits_answer(&self, asked_at: Timestamp) -> bool {
         self.observation.as_ref().is_some_and(|last| {
             let entry_from_before = self.arm_ended.filter(|_| last.queue_entry.is_some());
             let after_the_end = entry_from_before.map(|at| at + Span(1));
             let settled = self.arm_ended.map(|at| at + knobs::QUEUE_WAIT);
-            [self.queue_deadline(), after_the_end, settled]
+            let second = self.removals.gone_at.map(|at| at + Span(1));
+            [self.queue_deadline(), after_the_end, settled, second]
                 .into_iter()
                 .flatten()
                 .any(|since| last.observed_at < since && since <= asked_at)
@@ -1225,6 +1242,14 @@ impl LandingRecord {
         self.was_queued
             && !self.removals.is_named
             && last.is_some_and(|last| last.queue_entry.is_none())
+    }
+
+    /// Whether only one answer showed that the entry is gone. The queue can have merged
+    /// the head, and then GitHub shows that some seconds later (F6-J193).
+    pub(crate) fn just_left(&self) -> bool {
+        let last = self.observation.as_ref();
+        self.left_without_a_word()
+            && last.is_some_and(|last| self.removals.gone_at == Some(last.observed_at))
     }
 
     /// Whether GitHub shows an entry in the merge queue that the arm which

@@ -980,7 +980,7 @@ const ARM_FIELDS: &str = "headRefOid state autoMergeRequest { enabledAt } \
 /// `mergeStateStatus` is asked of the tracked PRs only: for a list of 100 open
 /// PRs it takes GitHub too long (F6-J90). So is [`LAST_REMOVAL`].
 const PR_FIELDS: &str = "number headRefName isCrossRepository headRefOid baseRefName state isDraft mergeable changedFiles \
-    autoMergeRequest { enabledAt } mergeQueueEntry { state headCommit { oid } } mergeCommit { oid } \
+    autoMergeRequest { enabledAt } mergeQueueEntry { state enqueuedAt headCommit { oid } } mergeCommit { oid } \
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
       __typename \
       ... on CheckRun { name status conclusion databaseId } \
@@ -1204,6 +1204,7 @@ fn parse_pr(repo: &RepoName, node: &Value, required: &[String]) -> Option<(PrObs
             let commit = queue_entry.get("headCommit")?;
             Some(QueueEntry {
                 state: str_at(queue_entry, "/state")?.to_owned(),
+                enqueued_at: Some(str_at(queue_entry, "/enqueuedAt")?.to_owned()),
                 commit_sha: if commit.is_null() {
                     None
                 } else {

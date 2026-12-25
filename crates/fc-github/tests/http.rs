@@ -330,7 +330,8 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
             "number": number, "headRefName": head, "headRefOid": "h1", "baseRefName": "master",
             "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
             "autoMergeRequest": {"enabledAt": "2026-12-20T00:00:00Z"},
-            "mergeQueueEntry": {"state": "QUEUED", "headCommit": null}, "changedFiles": 0, "mergeCommit": null,
+            "mergeQueueEntry": {"state": "QUEUED",
+                "enqueuedAt": "2026-12-25T12:55:20Z", "headCommit": null}, "changedFiles": 0, "mergeCommit": null,
             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
                 {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "databaseId": 9},
                 {"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "conclusion": null, "databaseId": 10}
@@ -387,6 +388,7 @@ async fn one_poll_reads_factory_prs_with_required_checks_and_the_branch_runs() {
         auto_merge: true,
         queue_entry: Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: Some("2026-12-25T12:55:20Z".into()),
             commit_sha: None,
         }),
         ..closed_pr(number).1
@@ -1561,6 +1563,8 @@ async fn the_last_removal_from_the_merge_queue_is_read_for_each_tracked_pr() {
         ),
         "{query}"
     );
+    let entry = "mergeQueueEntry { state enqueuedAt headCommit { oid } }";
+    assert_eq!(query.matches(entry).count(), 10, "{query}");
 }
 
 /// GitHub's schema has both fields as never null, so an error on one takes its
@@ -2055,12 +2059,14 @@ fn open_pr() -> (serde_json::Value, fc_domain::payload::PrObserved) {
     let (mut node, mut observed) = closed_pr(7);
     node["state"] = json!("OPEN");
     node["autoMergeRequest"] = json!({"enabledAt": "2026-12-20T00:00:00Z"});
-    node["mergeQueueEntry"] = json!({"state": "AWAITING_CHECKS", "headCommit": {"oid": "q7"}});
+    node["mergeQueueEntry"] = json!({"state": "AWAITING_CHECKS",
+        "enqueuedAt": "2026-12-25T12:55:20Z", "headCommit": {"oid": "q7"}});
     node["mergeCommit"] = json!({"oid": "m7"});
     observed.state = PrState::Open;
     observed.auto_merge = true;
     observed.queue_entry = Some(QueueEntry {
         state: "AWAITING_CHECKS".into(),
+        enqueued_at: Some("2026-12-25T12:55:20Z".into()),
         commit_sha: Some("q7".into()),
     });
     observed.merge_commit_sha = Some("m7".into());
@@ -2167,11 +2173,21 @@ async fn a_tracked_pr_of_another_shape_is_unreadable_and_takes_no_default() {
         without("autoMergeRequest"),
         without("mergeQueueEntry"),
         with("mergeQueueEntry", json!({})),
-        with("mergeQueueEntry", json!({"headCommit": null})),
-        with("mergeQueueEntry", json!({"state": "QUEUED"})),
         with(
             "mergeQueueEntry",
-            json!({"state": "QUEUED", "headCommit": {}}),
+            json!({"enqueuedAt": "2026-12-25T12:55:20Z", "headCommit": null}),
+        ),
+        with(
+            "mergeQueueEntry",
+            json!({"state": "QUEUED", "enqueuedAt": "2026-12-25T12:55:20Z"}),
+        ),
+        with(
+            "mergeQueueEntry",
+            json!({"state": "QUEUED", "headCommit": null}),
+        ),
+        with(
+            "mergeQueueEntry",
+            json!({"state": "QUEUED", "enqueuedAt": "2026-12-25T12:55:20Z", "headCommit": {}}),
         ),
         without("mergeCommit"),
         without("changedFiles"),

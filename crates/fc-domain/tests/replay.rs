@@ -947,6 +947,7 @@ fn posted_verdicts() -> Sim {
         });
         seen.queue_entry = commit.map(|commit| QueueEntry {
             state: "AWAITING_CHECKS".into(),
+            enqueued_at: None,
             commit_sha: Some(commit.into()),
         });
         observed(seen)
@@ -1560,6 +1561,7 @@ fn ended_refusals() -> Sim {
     let mut queued = seen(7, HEAD);
     queued.queue_entry = Some(QueueEntry {
         state: "AWAITING_CHECKS".into(),
+        enqueued_at: None,
         commit_sha: Some("a".repeat(40)),
     });
     sim.input(observed(queued));
@@ -2006,6 +2008,7 @@ fn taken_out_for_a_run() -> Sim {
     let mut conflict = seen(7, HEAD);
     conflict.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     });
     conflict.mergeable = Mergeable::Conflicting;
@@ -2090,6 +2093,7 @@ fn named_waits() -> Sim {
         show(&mut sim, HEAD, |seen| {
             seen.queue_entry = Some(QueueEntry {
                 state: "QUEUED".into(),
+                enqueued_at: None,
                 commit_sha: None,
             });
         });
@@ -2136,6 +2140,7 @@ fn stopped_landings() -> Sim {
     let queued = |seen: &mut PrObserved| {
         seen.queue_entry = Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: None,
             commit_sha: None,
         });
     };
@@ -2806,7 +2811,7 @@ fn a_log_with_the_answers_of_version_5_replays_as_it_did() {
             let mut stored = serde_json::to_value(event).unwrap();
             let body = &mut stored["body"];
             if body["type"] == "gh.pr_observed" {
-                assert_eq!(body["version"], 6);
+                assert_eq!(body["version"], 7);
                 body["version"] = 5.into();
                 let removed = body.pointer_mut("/payload/last_removal/removed");
                 if let Some(removed) = removed.and_then(Value::as_object_mut) {

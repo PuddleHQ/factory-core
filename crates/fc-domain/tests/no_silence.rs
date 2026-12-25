@@ -469,6 +469,7 @@ fn queued() -> PrObserved {
     PrObserved {
         queue_entry: Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: None,
             commit_sha: None,
         }),
         ..free()

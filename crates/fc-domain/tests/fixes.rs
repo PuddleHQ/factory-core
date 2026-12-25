@@ -13,7 +13,7 @@ use common::*;
 use fc_domain::binding::{Binding, RepairHold};
 use fc_domain::model::*;
 use fc_domain::payload::*;
-use fc_domain::state::AttemptState;
+use fc_domain::state::{AttemptState, NextRemoval};
 use fc_domain::*;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -526,6 +526,7 @@ fn a_fix_row_takes_a_head_that_the_core_armed_out_of_the_merge_queue() {
     let mut sim = armed_by_the_core();
     let entry = QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     };
     show(&mut sim, HEAD, |shown| {
@@ -1319,7 +1320,10 @@ struct Hub {
     conflicts: bool,
     is_queued: bool,
     last_removal: LastRemoval,
-    removals: usize,
+    /// When the entry came, by GitHub's clock.
+    enqueued_at: String,
+    /// GitHub's clock. It goes on with each entry and each removal.
+    clock: usize,
     /// The merges of the pull requests before it that no poll has shown.
     unseen: Vec<PrObserved>,
     /// The last head that a run of T-1 named.
@@ -1329,11 +1333,21 @@ struct Hub {
 }
 
 impl Hub {
+    fn ticks(&mut self) -> String {
+        self.clock += 1;
+        format!("{:06}", self.clock)
+    }
+
+    fn enters_the_queue(&mut self) {
+        self.auto_merge = false;
+        self.is_queued = true;
+        self.enqueued_at = self.ticks();
+    }
+
     fn leaves_the_queue(&mut self, reason: &str) {
         self.is_queued = false;
-        self.removals += 1;
         self.last_removal = LastRemoval::Removed {
-            at: format!("{:06}", self.removals),
+            at: self.ticks(),
             reason: reason.into(),
             failed: vec![],
         };
@@ -1431,7 +1445,8 @@ impl Walk {
                 conflicts: false,
                 is_queued: false,
                 last_removal: LastRemoval::Never,
-                removals: 0,
+                enqueued_at: String::new(),
+                clock: 0,
                 unseen: vec![],
                 named: HEAD.into(),
                 on_main: None,
@@ -1777,7 +1792,16 @@ impl Walk {
         let is_unread = seen < state.boot.as_ref().map(|boot| boot.at);
         // `core status` says it of a head that a landing STOP keeps from its arm.
         let is_held = state.landing_stop_of(record).is_some();
-        let is_awaited = state.awaits_head(record, self.sim.clock) || is_unread || is_held;
+        // The next answer can show that the queue merged the head (F6-J193).
+        let is_merging = seen.is_some() && record.removals.gone_at == seen;
+        // The read-back of the disarm says whose the removal was.
+        let is_asked = record.disarm_requested.is_some()
+            && matches!(record.removals.next, NextRemoval::Asked { came: true, .. });
+        let is_awaited = state.awaits_head(record, self.sim.clock)
+            || is_unread
+            || is_held
+            || is_merging
+            || is_asked;
         assert!(is_moving || is_told || is_awaited, "silence: {record:?}");
         let alerts = &state.alerts;
         if alerts
@@ -1828,6 +1852,10 @@ impl Walk {
         if merges && self.hub.state == PrState::Open {
             self.hub.merges("main");
         }
+        self.poll();
+        // The poll goes on, and each answer after the first one says as much.
+        let decisions = self.sim.wait(Span::mins(1));
+        self.check(&decisions);
         self.poll();
         self.main_runs(Conclusion::Success);
         if !self.silent().is_empty() {
@@ -1882,6 +1910,7 @@ impl Walk {
         }
         shown.queue_entry = self.hub.is_queued.then(|| QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: Some(self.hub.enqueued_at.clone()),
             commit_sha: None,
         });
         // GitHub leaves it out of some answers.
@@ -1920,8 +1949,7 @@ impl Walk {
         if !self.hub.is_queued {
             let by_a_person = self.dice.below(6) == 0;
             if is_green && (self.hub.auto_merge || by_a_person) {
-                self.hub.auto_merge = false;
-                self.hub.is_queued = true;
+                self.hub.enters_the_queue();
                 self.taken_out = None;
                 self.poll();
             }
@@ -2416,6 +2444,18 @@ fn a_pull_request_that_stays_red_ends_with_a_person_on_random_boards_1080_to_108
 #[test]
 fn a_pull_request_that_stays_red_ends_with_a_person_on_random_boards_1160_to_1169() {
     a_red_pull_request_ends_with_a_person(1160..1170);
+}
+
+/// GitHub showed an older removal beside the entry that a person then took out, and
+/// named that later (F6-J193).
+#[test]
+fn a_pull_request_that_stays_red_ends_with_a_person_on_random_board_1233() {
+    let mut walk = Walk::new(1233, true);
+    for _ in 0..200 {
+        walk.step();
+    }
+    walk.ends_with_a_word();
+    assert!(walk.reached.contains("a removal that GitHub names late"));
 }
 
 #[test]

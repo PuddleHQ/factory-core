@@ -1037,8 +1037,9 @@ pub const NO_FAULT: &str = "the checks that did not pass were stopped or never r
 pub const TAKEN_OUT: &str = "a person took the head out of the merge queue, so the core does not \
      put it back. Add it to the queue on GitHub to land it";
 /// Why it waits after an entry that ended without a word of GitHub.
-pub const NOT_NAMED: &str =
-    "the merge queue took the head out, and GitHub has not said why. The core goes on once it does";
+pub const NOT_NAMED: &str = "the merge queue took the head out, and GitHub has not said why. A \
+     person can have done it, so the core goes on only once GitHub says why. Add the head to the \
+     queue on GitHub to land it now";
 
 /// The detail of the alert on a pull request of T-1 that waits for a person,
 /// `tried` rounds after the core began to repair it.

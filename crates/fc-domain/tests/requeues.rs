@@ -62,10 +62,12 @@ impl Rig {
         self.sim.input(observed(self.shown.clone()))
     }
 
+    /// Half an hour after the last removal, by GitHub's clock.
     fn enters_the_queue(&mut self) -> Vec<EventBody> {
         self.shown.auto_merge = false;
         self.shown.queue_entry = Some(QueueEntry {
             state: "QUEUED".into(),
+            enqueued_at: Some(format!("2026-12-24T{:02}:30:00Z", self.removals)),
             commit_sha: None,
         });
         self.poll()
@@ -445,6 +447,7 @@ fn a_repair_waits_until_github_says_who_took_the_head_out() {
             rig.shown.queue_entry = None;
             fault(&mut rig);
             rig.poll();
+            rig.poll();
             rig.assert_only_a_person_is_asked(kind, HEAD, 0, NOT_NAMED);
             assert_eq!(rig.rounds(), []);
 
@@ -564,6 +567,7 @@ fn a_head_that_somebody_else_pushed_gets_an_alert_and_nothing_else() {
 fn queued_as(rig: &mut Rig) -> Vec<EventBody> {
     rig.shown.queue_entry = Some(QueueEntry {
         state: "AWAITING_CHECKS".into(),
+        enqueued_at: None,
         commit_sha: Some(HEAD3.into()),
     });
     rig.poll()
@@ -811,6 +815,7 @@ fn a_disarm_that_found_no_entry_waits_for_the_reason_of_the_removal() {
     rig.poll();
 
     let on_end = rig.goes_on();
+    rig.poll();
     rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
     rig.leaves(CHECKS_FAILED, &[]);
     let named = rig.poll();
@@ -923,6 +928,7 @@ fn the_word_for_the_entry_before_is_none_for_the_one_that_a_person_made_after_it
 
     rig.poll();
 
+    rig.poll();
     rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
 }
 
@@ -997,6 +1003,7 @@ fn a_removal_by_the_core_beside_the_next_entry_does_not_count_once_that_is_gone(
 
     rig.poll();
 
+    rig.poll();
     rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
 }
 
@@ -1118,12 +1125,464 @@ fn nothing_starts_before_github_names_the_reason() {
     rig.shown.queue_entry = None;
 
     let unnamed = arms(&rig.poll());
+    rig.poll();
     rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
     rig.leaves(CHECKS_FAILED, &[]);
     let named = arms(&rig.poll());
 
     assert_eq!((unnamed, named), (0, 1));
     assert_eq!(rig.told(), []);
+}
+
+/// The queue is done with the head, and GitHub shows the merge some seconds later (seen
+/// 2026-12-25: open, no entry and no removal, and merged 3 s after that).
+#[test]
+fn the_moment_before_a_merge_shows_asks_nobody() {
+    let mut rig = Rig::new();
+    rig.enters_the_queue();
+    rig.shown.queue_entry = None;
+
+    let in_between = rig.poll();
+    let asked_at = rig.sim.clock;
+    let awaits = [Span(0), Span(1)].map(|after| rig.record().awaits_answer(asked_at + after));
+    rig.shown.state = PrState::Merged;
+    rig.poll();
+
+    assert_eq!(in_between, []);
+    assert_eq!(awaits, [false, true]);
+    assert_eq!(rig.told(), []);
+    assert_eq!(rig.sim.task_state(1), TaskState::Done { finished_by: None });
+}
+
+/// The head is red as well. A time alone tells nobody, and the next answer does.
+#[test]
+fn the_second_answer_without_the_entry_asks_a_person() {
+    for conclusion in [Conclusion::Success, Conclusion::Failure] {
+        let mut rig = Rig::new();
+        rig.enters_the_queue();
+        rig.shown.queue_entry = None;
+        rig.shown.checks[0].conclusion = Some(conclusion);
+
+        let first = [rig.poll(), rig.sim.wait(Span::hours(1))];
+        let second = rig.poll();
+        let awaits = rig.record().awaits_answer(rig.sim.clock + Span::mins(1));
+
+        assert_eq!(first, [[], []]);
+        assert_eq!(names(&second), ["alert.raised"]);
+        rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
+        assert_eq!(rig.rounds(), []);
+        assert!(!awaits);
+    }
+}
+
+/// The head was in the queue and out of it, and GitHub did not say why. Somebody put
+/// it back, and GitHub names `failed_checks` for the first entry from then on.
+fn put_back_before_github_named_the_first_removal() -> Rig {
+    let mut rig = Rig::new();
+    rig.enters_the_queue();
+    rig.shown.queue_entry = None;
+    rig.poll();
+    rig.leaves(CHECKS_FAILED, &[]);
+    rig
+}
+
+/// A person takes the second entry out, and GitHub names that some answers later. The
+/// removal of the first entry shows beside the second one, or only after its end.
+#[test]
+fn a_removal_from_before_the_entry_is_no_word_for_its_end() {
+    let nothing: fn(&mut Rig) = |_| {};
+    let red: fn(&mut Rig) = |rig| rig.shown.checks[0].conclusion = Some(Conclusion::Failure);
+    for is_beside in [true, false] {
+        for fault in [nothing, red] {
+            let mut rig = put_back_before_github_named_the_first_removal();
+            let first = rig.shown.last_removal.clone();
+            if !is_beside {
+                rig.shown.last_removal = LastRemoval::Unknown;
+            }
+            rig.enters_the_queue();
+            rig.sim.input(armed(HEAD));
+            fault(&mut rig);
+            rig.poll();
+            rig.shown.last_removal = first;
+            rig.shown.queue_entry = None;
+
+            let mut decisions = rig.poll();
+            decisions.extend(rig.sim.wait(Span::hours(1)));
+            rig.poll();
+            rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
+            rig.leaves("manual", &[]);
+            decisions.extend(rig.poll());
+
+            rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, TAKEN_OUT);
+            assert_eq!(
+                (arms(&decisions), rig.rounds().len()),
+                (0, 0),
+                "{is_beside}"
+            );
+        }
+    }
+}
+
+/// GitHub writes whole seconds. A removal in the second of the entry can be from
+/// before it.
+#[test]
+fn a_removal_in_the_second_of_the_entry_is_no_word_for_its_end() {
+    for is_beside in [true, false] {
+        let mut rig = put_back_before_github_named_the_first_removal();
+        let first = rig.shown.last_removal.clone();
+        if !is_beside {
+            rig.shown.last_removal = LastRemoval::Unknown;
+        }
+        rig.shown.queue_entry = Some(QueueEntry {
+            state: "QUEUED".into(),
+            enqueued_at: Some("2026-12-24T01:00:00Z".into()),
+            commit_sha: None,
+        });
+        let put_back = rig.poll();
+        rig.sim.input(armed(HEAD));
+        rig.shown.last_removal = first;
+        rig.shown.queue_entry = None;
+
+        rig.poll();
+
+        assert_eq!(names(&put_back), ["lander.arm_requested"]);
+        rig.poll();
+        rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
+    }
+}
+
+/// A log from before v7 has no time of the entry. What GitHub names first after its
+/// end counts, as it did then. What it named beside the entry can be older.
+#[test]
+fn without_the_time_of_the_entry_only_a_removal_named_after_its_end_counts() {
+    for (is_beside, made) in [(true, 0), (false, 1)] {
+        let mut rig = Rig::new();
+        if is_beside {
+            rig.leaves(CHECKS_FAILED, &[]);
+        }
+        rig.enters_the_queue();
+        rig.shown.queue_entry.as_mut().unwrap().enqueued_at = None;
+        rig.poll();
+        if !is_beside {
+            rig.leaves(CHECKS_FAILED, &[]);
+        }
+        rig.shown.queue_entry = None;
+
+        assert_eq!(arms(&rig.poll()) + arms(&rig.poll()), made, "{is_beside}");
+        assert_eq!(rig.told().len(), 1 - made, "{is_beside}");
+    }
+}
+
+/// The core took the first entry out. GitHub names that only after the second entry
+/// is gone, which a person took out.
+#[test]
+fn a_removal_by_the_core_from_before_the_entry_is_no_word_for_its_end() {
+    let mut rig = Rig::new();
+    rig.enters_the_queue();
+    rig.stops();
+    rig.sim.input(took_out(disarm(DisarmReason::LandingStop)));
+    rig.shown.queue_entry = None;
+    for _ in 0..3 {
+        rig.poll();
+    }
+    assert_eq!(rig.goes_on(), 1);
+    rig.arms();
+    rig.leaves("manual", &[]);
+    let by_the_core = std::mem::replace(&mut rig.shown.last_removal, LastRemoval::Unknown);
+    rig.enters_the_queue();
+    rig.shown.last_removal = by_the_core;
+    rig.shown.queue_entry = None;
+
+    rig.poll();
+
+    rig.poll();
+    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
+    rig.leaves("manual", &[]);
+    rig.poll();
+    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, TAKEN_OUT);
+}
+
+/// GitHub names the core's own removal beside the next entry, and then the end of that
+/// one a poll before the entry is gone.
+#[test]
+fn after_an_entry_that_followed_the_cores_removal_the_next_one_is_the_heads() {
+    let mut rig = Rig::new();
+    rig.enters_the_queue();
+    rig.stops();
+    rig.sim.input(took_out(disarm(DisarmReason::LandingStop)));
+    rig.shown.queue_entry = None;
+    for _ in 0..3 {
+        rig.poll();
+    }
+    assert_eq!(rig.goes_on(), 1);
+    rig.arms();
+    rig.leaves("manual", &[]);
+    rig.enters_the_queue();
+    let entry = rig.shown.queue_entry.clone();
+    rig.leaves(CHECKS_FAILED, &[]);
+    rig.shown.queue_entry = entry;
+    rig.poll();
+    rig.shown.queue_entry = None;
+
+    let decisions = rig.poll();
+
+    assert_eq!(arms(&decisions), 1);
+    assert_eq!(rig.rearmed(), [CHECKS_FAILED]);
+}
+
+/// A person puts the head back right after a STOP took it out, and takes it out again
+/// before the core does. GitHub names the core's own removal beside that second entry,
+/// or an answer later.
+#[test]
+fn a_person_who_is_faster_than_the_cores_second_disarm_keeps_the_head_out() {
+    for is_beside in [true, false] {
+        for is_named_first in [true, false] {
+            let mut rig = Rig::new();
+            rig.enters_the_queue();
+            rig.stops();
+            rig.sim.input(took_out(disarm(DisarmReason::LandingStop)));
+            rig.leaves("manual", &[]);
+            let by_the_core = rig.shown.last_removal.clone();
+            if !is_beside {
+                rig.shown.last_removal = LastRemoval::Never;
+            }
+            let on_the_entry = rig.enters_the_queue();
+            if !is_beside {
+                rig.shown.last_removal = by_the_core;
+                rig.reads();
+            }
+            rig.leaves("manual", &[]);
+            if is_named_first {
+                rig.poll();
+            }
+            rig.sim.input(found_none(disarm(DisarmReason::NotArmed)));
+            rig.poll();
+
+            let on_end = rig.goes_on();
+
+            assert_eq!(names(&on_the_entry), ["lander.disarm_requested"]);
+            assert_eq!(on_end, 0, "{is_beside} {is_named_first}");
+            rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, TAKEN_OUT);
+        }
+    }
+}
+
+/// The core's second disarm found nothing, because a person was faster. GitHub names the
+/// core's own removal only after that, and then the person's.
+#[test]
+fn a_disarm_that_found_nothing_does_not_date_the_cores_own_removal() {
+    let mut rig = Rig::new();
+    rig.enters_the_queue();
+    rig.stops();
+    rig.sim.input(took_out(disarm(DisarmReason::LandingStop)));
+    rig.leaves("manual", &[]);
+    let by_the_core = std::mem::replace(&mut rig.shown.last_removal, LastRemoval::Never);
+    rig.enters_the_queue();
+    rig.sim.input(found_none(disarm(DisarmReason::NotArmed)));
+    rig.shown.queue_entry = None;
+    rig.shown.last_removal = by_the_core;
+    rig.poll();
+    rig.leaves("manual", &[]);
+    rig.poll();
+
+    let on_end = rig.goes_on();
+
+    assert_eq!(on_end, 0);
+    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, TAKEN_OUT);
+}
+
+/// GitHub names an old removal after the core took the next entry out, and only then
+/// the core's own.
+#[test]
+fn a_removal_from_before_the_entry_that_the_core_took_out_is_not_the_cores() {
+    let mut rig = put_back_before_github_named_the_first_removal();
+    let first = std::mem::replace(&mut rig.shown.last_removal, LastRemoval::Never);
+    rig.enters_the_queue();
+    rig.sim.input(armed(HEAD));
+    rig.stops();
+    rig.sim.input(took_out(disarm(DisarmReason::LandingStop)));
+    rig.shown.queue_entry = None;
+    rig.shown.last_removal = first;
+    rig.poll();
+    rig.leaves("manual", &[]);
+    rig.poll();
+
+    let on_end = rig.goes_on();
+
+    assert_eq!(on_end, 1);
+    assert_eq!(rig.told(), []);
+}
+
+/// The head is red as well, and GitHub names its removal before the disarm of a STOP is
+/// read back. Only that says whose the removal was. No poll showed the entry, or one did.
+#[test]
+fn a_removal_during_a_disarm_starts_no_round_before_the_read_back() {
+    for was_seen in [true, false] {
+        for (word, rounds) in [("manual", 0), (CHECKS_FAILED, 1)] {
+            let mut rig = Rig::new();
+            if was_seen {
+                rig.enters_the_queue();
+            }
+            rig.stops();
+            rig.leaves(word, &[]);
+            rig.shown.checks[0].conclusion = Some(Conclusion::Failure);
+            rig.poll();
+            rig.poll();
+            let before = (rig.rounds().len(), rig.told().len());
+
+            rig.sim.input(found_none(disarm(DisarmReason::LandingStop)));
+
+            assert_eq!(before, (0, 0), "{was_seen} {word}");
+            assert_eq!(rig.rounds().len(), rounds, "{was_seen} {word}");
+            if rounds == 0 {
+                rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, TAKEN_OUT);
+            }
+        }
+    }
+}
+
+/// GitHub names the old removal while the core is about to take the head out, and a
+/// person was first.
+#[test]
+fn a_removal_from_before_the_entry_that_github_names_during_a_disarm_does_not_count() {
+    let mut rig = put_back_before_github_named_the_first_removal();
+    let first = std::mem::replace(&mut rig.shown.last_removal, LastRemoval::Unknown);
+    rig.enters_the_queue();
+    rig.sim.input(armed(HEAD));
+    rig.stops();
+    rig.shown.last_removal = first;
+    rig.shown.queue_entry = None;
+    rig.poll();
+    rig.sim.input(found_none(disarm(DisarmReason::LandingStop)));
+
+    let on_end = rig.goes_on();
+
+    assert_eq!(on_end, 0);
+    rig.poll();
+    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
+}
+
+/// The answer lags behind: it shows the entry that a person took out, with no word on
+/// removals. The core takes over the entry of a person, and this one is gone.
+#[test]
+fn an_old_answer_does_not_put_a_head_back_that_a_person_took_out() {
+    let mut rig = Rig::new();
+    rig.enters_the_queue();
+    let entry = rig.shown.queue_entry.clone();
+    rig.leaves("manual", &[]);
+    rig.poll();
+    let now = rig.shown.clone();
+    rig.shown.queue_entry = entry;
+    rig.shown.last_removal = LastRemoval::Unknown;
+
+    let behind = rig.poll();
+    rig.shown = now;
+    let after = rig.poll();
+
+    assert_eq!((arms(&behind), arms(&after)), (0, 0));
+    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, TAKEN_OUT);
+}
+
+/// An answer from before the second entry comes after it, and shows the first one again.
+#[test]
+fn an_old_answer_with_the_first_entry_does_not_set_the_time_back() {
+    let mut rig = Rig::new();
+    rig.enters_the_queue();
+    let first = rig.shown.clone();
+    rig.leaves(CHECKS_FAILED, &[]);
+    let removal = std::mem::replace(&mut rig.shown.last_removal, LastRemoval::Never);
+    rig.enters_the_queue();
+    rig.shown = first;
+    rig.poll();
+    rig.shown.last_removal = removal;
+    rig.shown.queue_entry = None;
+
+    let decisions = [rig.poll(), rig.poll()];
+
+    assert_eq!(decisions.map(|made| arms(&made)), [0, 0]);
+    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
+}
+
+/// GitHub names a removal of the old head only after the core armed the new one. It is
+/// from before the last entry of the old head.
+#[test]
+fn a_new_head_keeps_the_time_of_the_last_entry() {
+    let mut rig = put_back_before_github_named_the_first_removal();
+    let first = std::mem::replace(&mut rig.shown.last_removal, LastRemoval::Never);
+    rig.enters_the_queue();
+    rig.shown.queue_entry = None;
+    rig.poll();
+    repair(&mut rig.sim, HEAD2);
+    rig.pushed(HEAD2);
+    assert_eq!(arms(&rig.poll()), 1);
+    rig.arms();
+    rig.shown.last_removal = first;
+
+    let decisions = rig.poll();
+
+    assert_eq!(decisions, []);
+    assert_eq!(rig.record().state, LandingState::Armed);
+}
+
+/// No answer said anything of removals before the entry, so the first one that GitHub
+/// names can be of any time. Its time says that it ended the entry.
+#[test]
+fn the_first_removal_that_github_names_counts_if_it_is_later_than_the_entry() {
+    for (word, made) in [(CHECKS_FAILED, 1), ("manual", 0)] {
+        let mut rig = Rig {
+            sim: landing_on(&["ci"]),
+            shown: observation(HEAD, Some(Conclusion::Success)),
+            removals: 0,
+        };
+        rig.shown.last_removal = LastRemoval::Unknown;
+        rig.poll();
+        rig.arms();
+        rig.enters_the_queue();
+        rig.leaves(word, &[]);
+
+        assert_eq!(arms(&rig.poll()), made, "{word}");
+        if made == 0 {
+            rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, TAKEN_OUT);
+        }
+    }
+}
+
+/// The same in a log from before v7. Without the time of the entry, the first removal
+/// that GitHub names can be from before it.
+#[test]
+fn without_the_time_of_the_entry_the_first_removal_that_github_names_does_not_count() {
+    let mut rig = Rig {
+        sim: landing_on(&["ci"]),
+        shown: observation(HEAD, Some(Conclusion::Success)),
+        removals: 0,
+    };
+    rig.shown.last_removal = LastRemoval::Unknown;
+    rig.poll();
+    rig.arms();
+    queued_as(&mut rig);
+    rig.leaves(CHECKS_FAILED, &[]);
+
+    let decisions = [rig.poll(), rig.poll()];
+
+    assert_eq!(decisions.map(|made| arms(&made)), [0, 0]);
+    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
+}
+
+/// The entry is a new one, though the list of removals beside it lags behind.
+#[test]
+fn an_entry_beside_an_old_list_of_removals_is_the_heads() {
+    let mut rig = Rig::new();
+    rig.goes_back_after(CHECKS_FAILED);
+    let known = std::mem::replace(&mut rig.shown.last_removal, LastRemoval::Never);
+    rig.enters_the_queue();
+    rig.shown.last_removal = known;
+    rig.shown.queue_entry = None;
+
+    let decisions = rig.poll();
+
+    assert_eq!(arms(&decisions), 0);
+    rig.poll();
+    rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, NOT_NAMED);
 }
 
 /// An answer from a copy of GitHub's data that lags behind shows the entry that

@@ -423,6 +423,7 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
     queued.auto_merge = true;
     queued.queue_entry = Some(QueueEntry {
         state: "QUEUED".into(),
+        enqueued_at: None,
         commit_sha: None,
     });
     assert_eq!(
