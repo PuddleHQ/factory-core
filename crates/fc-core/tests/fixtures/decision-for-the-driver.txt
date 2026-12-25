@@ -1,0 +1,51 @@
+Decision D-2 asks, as the only question that waits for the driver:
+  | After how many days may an upload that nobody opened go to the archive?
+
+D-2 is the driver's decision.
+Nobody found that it sets the direction or that it cannot be undone. So the
+driver can answer it, and the user can too.
+
+The question came up in this task:
+  T-4 (queued):
+  | Clean up old uploads
+No task waits for the answer.
+
+Option 30-days, which is recommended:
+  | After 30 days
+  | The archive gets 80 percent of the files.
+  It takes about 1 day of work.
+  New tasks that it starts:
+  | Move old uploads to the archive
+  It is some work to undo later: it takes several changes, or work that was
+  built on it has to be done again.
+  The reason:
+  | The files have to be moved back.
+
+Option never:
+  | Never
+  | Nothing changes, and the disk is full in about a year.
+  It takes no work.
+  It starts no new task.
+  It is easy to undo later: one small change takes it back.
+  The reason:
+  | Nothing is done.
+
+Why draft 1 recommends option 30-days:
+  | It frees most of the space, and nobody asked for an older one so far.
+
+The judge of draft 1 does not agree with the recommendation (judgment V-1). The
+reason:
+  | Three support requests this year asked for an upload of 60 days old.
+  It rates the recommended option as some work to undo later: it takes several
+  changes, or work that was built on it has to be done again.
+
+If nobody answers: nothing is chosen, and D-2 stays open for as long as it
+takes. Only the tasks that wait for it stand still.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-2 --draft 1 --option 30-days
+    core decision answer D-2 --draft 1 --option never
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-2` orders a new draft.
+`core decision show D-2` also prints how the recommended option would be
+undone, the details for a programmer, and what happened so far.

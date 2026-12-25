@@ -30,6 +30,7 @@ struct Scripted {
     status: pb::StatusReply,
     queue: pb::QueueReply,
     judgment: pb::JudgmentShowReply,
+    page: pb::DecisionPage,
 }
 
 impl Scripted {
@@ -287,6 +288,30 @@ impl Operator for Scripted {
         Ok(Response::new(self.queue.clone()))
     }
 
+    async fn decision_list(
+        &self,
+        request: Request<pb::DecisionListRequest>,
+    ) -> Result<Response<pb::DecisionPage>, Status> {
+        self.take(request)?;
+        Ok(Response::new(self.page.clone()))
+    }
+
+    async fn decision_next(
+        &self,
+        request: Request<pb::DecisionNextRequest>,
+    ) -> Result<Response<pb::DecisionPage>, Status> {
+        self.take(request)?;
+        Ok(Response::new(self.page.clone()))
+    }
+
+    async fn decision_show(
+        &self,
+        request: Request<pb::DecisionShowRequest>,
+    ) -> Result<Response<pb::DecisionPage>, Status> {
+        self.take(request)?;
+        Ok(Response::new(self.page.clone()))
+    }
+
     async fn judgment_show(
         &self,
         request: Request<pb::JudgmentShowRequest>,
@@ -377,6 +402,7 @@ async fn serve_with(duplicate: bool, fail: bool, status: pb::StatusReply, host: 
         status,
         queue: queue_reply(""),
         judgment: judgment(),
+        page: page(),
     };
     serve_scripted(scripted, host).await
 }
@@ -1441,6 +1467,7 @@ async fn an_empty_queue_is_one_line() {
         status: pb::StatusReply::default(),
         queue: pb::QueueReply::default(),
         judgment: judgment(),
+        page: page(),
     };
     let core = serve_scripted(scripted, "localhost").await;
 
@@ -1470,6 +1497,7 @@ async fn queue_counts_the_held_unsticks_when_nothing_else_waits() {
             ..pb::QueueReply::default()
         },
         judgment: judgment(),
+        page: page(),
     };
     let core = serve_scripted(scripted, "localhost").await;
 
@@ -1490,6 +1518,7 @@ async fn queue_escapes_the_control_characters_of_every_text() {
         status: pb::StatusReply::default(),
         queue: queue_reply(&format!("{FORGED}\"")),
         judgment: judgment(),
+        page: page(),
     };
     let core = serve_scripted(scripted, "localhost").await;
 
@@ -1616,6 +1645,7 @@ async fn judgment_show_escapes_every_text() {
             flagged_by: x("driver"),
             flag_reason: x("wrong"),
         },
+        page: page(),
     };
     let core = serve_scripted(scripted, "localhost").await;
 
@@ -1635,6 +1665,158 @@ async fn judgment_show_escapes_every_text() {
         core.cli(&["judgment", "show", "V-3"]).await.unwrap(),
         expected
     );
+}
+
+/// One line of the core and one of a run.
+fn page() -> pb::DecisionPage {
+    let line = |text: &str, quoted| pb::DecisionLine {
+        text: text.into(),
+        quoted,
+        command: false,
+    };
+    pb::DecisionPage {
+        lines: vec![
+            line("Decision D-3 asks:", false),
+            line("which store?", true),
+        ],
+    }
+}
+
+#[tokio::test]
+async fn the_views_of_decisions_send_what_was_asked_for_and_print_the_page() {
+    let core = serve().await;
+
+    for line in [
+        &["list"][..],
+        &[
+            "list", "--for", "user", "--sort", "priority", "--skip", "50",
+        ],
+        &["list", "--all"],
+        &["next"],
+        &["next", "--for", "driver", "--sort", "blocking"],
+        &["show", "D-3"],
+        &["show", "D-3", "--draft", "2"],
+    ] {
+        let printed = core.cli(&[&["decision"], line].concat()).await;
+        assert_eq!(printed.unwrap(), "Decision D-3 asks:\n  | which store?\n");
+    }
+
+    assert_eq!(
+        core.requests(),
+        [
+            r#"DecisionListRequest { whose: "", sort: "blocking", skip: 0, all: false }"#,
+            r#"DecisionListRequest { whose: "user", sort: "priority", skip: 50, all: false }"#,
+            r#"DecisionListRequest { whose: "", sort: "blocking", skip: 0, all: true }"#,
+            r#"DecisionNextRequest { whose: "", sort: "blocking" }"#,
+            r#"DecisionNextRequest { whose: "driver", sort: "blocking" }"#,
+            r#"DecisionShowRequest { decision_id: "D-3", draft_no: 0 }"#,
+            r#"DecisionShowRequest { decision_id: "D-3", draft_no: 2 }"#,
+        ]
+    );
+    let both = ["decision", "list", "--all", "--for", "user"];
+    let refused = core.cli(&both).await.unwrap_err();
+    assert!(refused.contains("cannot be used with"), "{refused}");
+    for wrong in [
+        &["next", "--for", "me"][..],
+        &["list", "--sort", "age"],
+        &["show", "D-3", "--draft", "0"],
+    ] {
+        let refused = core
+            .cli(&[&["decision"], wrong].concat())
+            .await
+            .unwrap_err();
+        assert!(refused.starts_with("error: invalid value"), "{refused}");
+    }
+}
+
+async fn serve_page(lines: Vec<pb::DecisionLine>) -> Core {
+    let scripted = Scripted {
+        received: Received::default(),
+        duplicate: false,
+        fail: false,
+        status: pb::StatusReply::default(),
+        queue: pb::QueueReply::default(),
+        judgment: judgment(),
+        page: pb::DecisionPage { lines },
+    };
+    serve_scripted(scripted, "localhost").await
+}
+
+/// The core's own lines break at a space and keep their indent. A person has to
+/// be able to copy a command, so none is broken.
+#[tokio::test]
+async fn a_line_of_the_core_breaks_before_column_80_and_a_command_never_does() {
+    let x79 = "x".repeat(79);
+    let long = format!("core decision answer D-3 --option {}", "y".repeat(60));
+    let core_line = |text: &str, command| pb::DecisionLine {
+        text: text.into(),
+        quoted: false,
+        command,
+    };
+    let core = serve_page(vec![
+        core_line("", false),
+        core_line(&x79, false),
+        core_line(&format!("{} z", "x".repeat(77)), false),
+        core_line(&format!("{} z", "x".repeat(78)), false),
+        core_line(&format!("  {} z z", "x".repeat(76)), false),
+        core_line(&format!("To do it, run `{long}`. It is final."), false),
+        core_line(&format!("    {long}"), true),
+    ])
+    .await;
+
+    assert_eq!(
+        core.cli(&["decision", "next"]).await.unwrap(),
+        format!(
+            "\n{x79}\n{} z\n{}\nz\n  {}\n  z z\nTo do it, run\n`{long}`.\nIt is final.\n    \
+             {long}\n",
+            "x".repeat(77),
+            "x".repeat(78),
+            "x".repeat(76)
+        )
+    );
+}
+
+/// A terminal wraps a line that is too long, and shows the rest at its left edge,
+/// where the words of the core stand. So each part of a long quote has the mark.
+#[tokio::test]
+async fn each_part_of_a_quote_has_its_mark_and_no_part_is_wider_than_a_terminal() {
+    let x72 = "x".repeat(72);
+    let spaces = " ".repeat(74);
+    let faces = "\u{1f600}".repeat(37);
+    let quotes = [
+        (format!("text{FORGED}"), format!("  | text{FORGED_SHOWN}\n")),
+        (String::new(), "  | \n".into()),
+        // Six columns each, once they are escaped.
+        (
+            "\u{1b}".repeat(13),
+            format!("  | {}\n  | \\u{{1b}}\n", "\\u{1b}".repeat(12)),
+        ),
+        (x72.clone(), format!("  | {x72}\n")),
+        (format!("{x72} y"), format!("  | {x72}\n  | y\n")),
+        (format!("{x72}y"), format!("  | {x72}\n  | y\n")),
+        (format!("aa bb {x72}"), format!("  | aa bb\n  | {x72}\n")),
+        (
+            format!(" {x72}"),
+            format!("  |  {}\n  | x\n", "x".repeat(71)),
+        ),
+        (
+            format!("{spaces}To answer, run this"),
+            format!("  | {}\n  |  To answer, run this\n", " ".repeat(72)),
+        ),
+        (
+            faces,
+            format!("  | {}\n  | \u{1f600}\n", "\u{1f600}".repeat(36)),
+        ),
+    ];
+    let lines = quotes.iter().map(|(text, _)| pb::DecisionLine {
+        text: text.clone(),
+        quoted: true,
+        command: false,
+    });
+    let core = serve_page(lines.collect()).await;
+
+    let expected: String = quotes.iter().map(|(_, shown)| shown.as_str()).collect();
+    assert_eq!(core.cli(&["decision", "next"]).await.unwrap(), expected);
 }
 
 #[tokio::test]
@@ -1763,7 +1945,16 @@ async fn the_binary_prints_no_key_for_a_read_and_reads_the_token_file_from_the_e
         (queue.status.code(), text(&queue.stderr)),
         (Some(0), String::new())
     );
-    assert_eq!(core.requests(), ["StatusRequest", "QueueRequest"]);
+    for read in [&["list"][..], &["next"], &["show", "D-3"]] {
+        let args = [&["decision"], read].concat();
+        let env = [("FC_OPERATOR_TOKEN_FILE", token_file.to_str().unwrap())];
+        let out = tokio::task::block_in_place(|| binary(&core, &args, &env));
+        assert_eq!(
+            (out.status.code(), text(&out.stderr)),
+            (Some(0), String::new())
+        );
+    }
+    assert_eq!(core.requests()[..2], ["StatusRequest", "QueueRequest"]);
 }
 
 /// The key of the command line comes back on stderr, as a failure does.

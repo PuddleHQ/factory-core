@@ -736,6 +736,27 @@ impl Operator for OperatorService {
         Ok(Response::new(queue::reply(&self.writer.state())))
     }
 
+    async fn decision_list(
+        &self,
+        request: Request<pb::DecisionListRequest>,
+    ) -> Result<Response<pb::DecisionPage>, Status> {
+        decisions::list(self, request).map(Response::new)
+    }
+
+    async fn decision_next(
+        &self,
+        request: Request<pb::DecisionNextRequest>,
+    ) -> Result<Response<pb::DecisionPage>, Status> {
+        decisions::next(self, request).map(Response::new)
+    }
+
+    async fn decision_show(
+        &self,
+        request: Request<pb::DecisionShowRequest>,
+    ) -> Result<Response<pb::DecisionPage>, Status> {
+        decisions::show(self, &request).map(Response::new)
+    }
+
     async fn judgment_show(
         &self,
         request: Request<pb::JudgmentShowRequest>,

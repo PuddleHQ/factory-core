@@ -1,0 +1,23 @@
+3 questions wait for an answer. The one that holds up the most work is first.
+
+1. Decision D-1
+  | Which file format should people get when they export a report?
+   D-1 is the user's decision, because it sets the direction (fundamental).
+   It holds up 3 tasks. Its priority is P1. It was asked at
+   2026-12-24T09:00:00Z.
+
+2. Decision D-3
+  | Who gets the monthly report by mail?
+   D-3 is the user's decision, because it can lead to something that cannot be
+   undone (irreversible).
+   It holds up 1 task. Its priority is P0. It was asked at
+   2026-12-24T09:50:00Z.
+
+3. Decision D-2
+  | After how many days may an upload that nobody opened go to the archive?
+   D-2 is the driver's decision.
+   It holds up no task. Its priority is P1. It was asked at
+   2026-12-24T09:20:00Z.
+
+`core decision next` prints the first one in full, with the command that
+answers it. `core decision show <id>` prints any other.

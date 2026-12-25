@@ -1,0 +1,56 @@
+Decision D-1 asks, as the first of 2 questions that wait for the user:
+  | Which file format should people get when they export a report?
+
+D-1 is the user's decision, because it sets the direction (fundamental).
+The mark `fundamental` comes from draft 1, at 2026-12-24T09:12:00Z. The reason:
+  | People build their own sheets on the format, and those break when it
+  | changes.
+
+The question came up in this task:
+  T-1 (queued):
+  | Export the monthly report
+2 tasks wait for the answer, and 1 more waits for them:
+  T-2 (queued):
+  | Add an export button
+  T-3 (blocked until it has a new plan):
+  | Export the yearly report
+
+What the run that asked says about it:
+  | The task says "a file that people can open". It does not say in what.
+
+Option A, which is recommended:
+  | A plain table (CSV)
+  | Every spreadsheet opens it. Colours and charts are lost.
+  It takes about 0.5 days of work.
+  New tasks that it starts:
+  | Write reports as a plain table
+  It is hard to undo later: it sets the direction, so to undo it is to start
+  that part over.
+  The reason:
+  | People build their own sheets on the format, and those break when it
+  | changes.
+
+Option B:
+  | A finished page (PDF)
+  | It looks the same everywhere. Nobody can calculate with it.
+  It takes about 2 days of work.
+  It starts no new task.
+  It is some work to undo later: it takes several changes, or work that was
+  built on it has to be done again.
+  The reason:
+  | The page layout has to be built, and taken out again.
+
+Why draft 1 recommends option A:
+  | Most people open a report in a spreadsheet, and this is the format that
+  | every spreadsheet opens.
+
+If nobody answers: nothing is chosen, and D-1 stays open for as long as it
+takes. Only the tasks that wait for it stand still.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-1 --draft 1 --option A
+    core decision answer D-1 --draft 1 --option B
+  Add `--note <text>` to tell something to the tasks that carry it out.
+If no option fits, `core decision redraft D-1` orders a new draft.
+`core decision show D-1` also prints how the recommended option would be
+undone, the details for a programmer, and what happened so far.

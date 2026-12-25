@@ -1,11 +1,35 @@
 //! `core decision`: what a person does with a question of the factory.
 
-use crate::{Client, Error, duplicate_note};
-use clap::{Args, Subcommand};
+use crate::{Client, Error, duplicate_note, escaped};
+use clap::{Args, Subcommand, ValueEnum};
 use fc_proto::operator::v1 as pb;
 
 #[derive(Debug, Subcommand)]
 pub enum DecisionCommand {
+    /// Print the questions that wait for an answer, the most useful one first.
+    List {
+        #[command(flatten)]
+        view: ViewArgs,
+        /// Every decision that is not closed, also those that nobody has to
+        /// answer now.
+        #[arg(long, conflicts_with = "whose")]
+        all: bool,
+        /// Leave out this many from the start. The list says when it has more
+        /// than it prints. An answer in between moves the others up.
+        #[arg(long, default_value_t = 0)]
+        skip: u32,
+    },
+    /// Print the first question of the list in full: what it holds up, the
+    /// options, the recommendation, and the command that answers it.
+    Next(ViewArgs),
+    /// Print a decision with every draft, who did what, and how it closed.
+    Show {
+        /// Its id, such as D-3.
+        decision: String,
+        /// Print only this draft, with nothing left out.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        draft: Option<u32>,
+    },
     /// Choose an option of a decision. This closes the decision, and it is
     /// final. The user can do it for every open decision. The driver can do it
     /// only for one that is the driver's own, and never with an option that a
@@ -59,6 +83,127 @@ pub enum DecisionCommand {
 }
 
 #[derive(Debug, Args)]
+pub struct ViewArgs {
+    /// Only the questions that this person has to answer. Those of the user
+    /// include the ones that wait for a task first.
+    #[arg(long = "for")]
+    whose: Option<Whose>,
+    /// `blocking`: by the number of tasks that wait. `priority`: by the
+    /// priority that the draft gives. The older question goes first when two are
+    /// equal.
+    #[arg(long, value_enum, default_value_t = Sort::Blocking)]
+    sort: Sort,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Whose {
+    User,
+    Driver,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Sort {
+    Blocking,
+    Priority,
+}
+
+impl ViewArgs {
+    fn whose(&self) -> String {
+        let whose = self.whose.map(|whose| match whose {
+            Whose::User => "user",
+            Whose::Driver => "driver",
+        });
+        whose.unwrap_or_default().to_owned()
+    }
+
+    fn sort(&self) -> String {
+        match self.sort {
+            Sort::Blocking => "blocking",
+            Sort::Priority => "priority",
+        }
+        .to_owned()
+    }
+}
+
+/// The most columns of a quoted line. A longer one goes on in the next line,
+/// behind a mark of its own. A terminal of 80 columns would wrap it without one,
+/// and the rest would read as the words of the core.
+const QUOTED_WIDTH: usize = 72;
+
+/// The most columns of a line of the core.
+const CORE_WIDTH: usize = 79;
+
+fn printed(page: &pb::DecisionPage) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in &page.lines {
+        if line.quoted {
+            out.extend(wrapped(&escaped(&line.text)).map(|part| format!("  | {part}")));
+        } else if line.command {
+            out.push(line.text.clone());
+        } else {
+            out.extend(filled(&line.text));
+        }
+    }
+    out
+}
+
+/// A line of the core in lines of at most [`CORE_WIDTH`] columns, with the indent
+/// of the first. A command between backticks stays whole, so that a person can
+/// copy it.
+fn filled(text: &str) -> Vec<String> {
+    let words = text.trim_start();
+    let indent = " ".repeat(text.len() - words.len());
+    let mut pieces: Vec<String> = Vec::new();
+    let mut in_command = false;
+    for word in words.split(' ') {
+        match pieces.last_mut() {
+            Some(command) if in_command => {
+                command.push(' ');
+                command.push_str(word);
+            }
+            Some(_) | None => pieces.push(word.to_owned()),
+        }
+        in_command ^= word.matches('`').count() % 2 == 1;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for piece in pieces {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + piece.chars().count() <= CORE_WIDTH => {
+                line.push(' ');
+                line.push_str(&piece);
+            }
+            Some(_) | None => lines.push(format!("{indent}{piece}")),
+        }
+    }
+    lines
+}
+
+/// The text in parts of at most [`QUOTED_WIDTH`] columns, broken at spaces where
+/// it has any. A character that is not ASCII counts as two columns, as the widest
+/// ones are.
+fn wrapped(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    // Each part takes a character, so the length bounds the parts. A mistake in
+    // the width then fails a test, where a loop without an end takes all memory.
+    (0..=text.len()).map_while(move |_| {
+        let text = rest?;
+        let mut columns = 0;
+        let too_far = text.char_indices().find(|(_, c)| {
+            columns += if c.is_ascii() { 1 } else { 2 };
+            columns > QUOTED_WIDTH
+        });
+        let Some((end, over)) = too_far else {
+            return rest.take();
+        };
+        let (line, _) = text.split_at(end);
+        let space = line.rfind(' ').filter(|_| over != ' ');
+        let (line, after) = text.split_at(space.filter(|at| *at > 0).unwrap_or(end));
+        rest = Some(after.strip_prefix(' ').unwrap_or(after));
+        Some(line)
+    })
+}
+
+#[derive(Debug, Args)]
 pub struct MarkArgs {
     /// Its id, such as D-3.
     decision: String,
@@ -93,6 +238,29 @@ pub(crate) async fn run(
     command: DecisionCommand,
 ) -> Result<Vec<String>, Error> {
     match command {
+        DecisionCommand::List { view, all, skip } => {
+            let request = pb::DecisionListRequest {
+                whose: view.whose(),
+                sort: view.sort(),
+                skip,
+                all,
+            };
+            Ok(printed(&client.decision_list(request).await?.into_inner()))
+        }
+        DecisionCommand::Next(view) => {
+            let request = pb::DecisionNextRequest {
+                whose: view.whose(),
+                sort: view.sort(),
+            };
+            Ok(printed(&client.decision_next(request).await?.into_inner()))
+        }
+        DecisionCommand::Show { decision, draft } => {
+            let request = pb::DecisionShowRequest {
+                decision_id: decision,
+                draft_no: draft.unwrap_or_default(),
+            };
+            Ok(printed(&client.decision_show(request).await?.into_inner()))
+        }
         DecisionCommand::Answer {
             decision,
             draft,

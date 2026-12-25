@@ -13,6 +13,7 @@ mod common;
 use common::decisions::*;
 use common::*;
 use fc_domain::decision::*;
+use fc_domain::decision_view::{Line, Reader};
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::Refused;
@@ -314,7 +315,11 @@ impl Walk {
     }
 
     fn fold(&mut self, body: EventBody) {
+        let what = format!("{body:?}");
         fold_in(&mut self.state, body);
+        for decision in self.state.decisions.values() {
+            assert_each_part_has_its_date(decision, &what);
+        }
     }
 
     /// One event of the core, a job or a person that is no answer and no
@@ -480,6 +485,10 @@ impl Walk {
             }
         };
 
+        // A page is slow to write, and a walk is in the same state for many commands.
+        if self.state.last_seq.is_multiple_of(6) {
+            self.assert_the_page_has_every_answer(id, by);
+        }
         let verdict = self.state.admit(&command);
 
         let is_taken = expected == "taken";
@@ -515,6 +524,39 @@ impl Walk {
             }
             Ok(()) => {}
         }
+    }
+
+    /// The page of a decision has one command for each option that the reader can
+    /// choose now, and names those that only the user can choose.
+    fn assert_the_page_has_every_answer(&self, id: &str, by: Person) {
+        let reader = Reader {
+            person: by,
+            time: |_| String::new(),
+        };
+        let page = self.state.decision_page(&id.into(), reader).unwrap();
+        let mut printed = BTreeMap::new();
+        let mut who = by;
+        for line in page {
+            match line {
+                Line::Core(line) if line.contains("nly the user can ") => who = Person::User,
+                Line::Command(command) => {
+                    let command = command.strip_prefix("    core decision answer ");
+                    printed.insert(command.unwrap().to_owned(), who);
+                }
+                Line::Core(_) | Line::Quote(_) => {}
+            }
+        }
+        let known = &self.known[id];
+        let mut expected = BTreeMap::new();
+        let newest = known.newest().into_iter();
+        for (no, (option, _)) in newest.flat_map(|(no, all)| all.iter().map(move |o| (no, o))) {
+            let who = [by, Person::User]
+                .into_iter()
+                .find(|who| known.answer(*who, no, option) == "taken");
+            let command = format!("{id} --draft {no} --option {option}");
+            expected.extend(who.map(|who| (command, who)));
+        }
+        assert_eq!(printed, expected);
     }
 
     /// Runs what a refusal tells the person to run, with the token that it names.
@@ -567,6 +609,38 @@ impl Walk {
             };
             assert_eq!(self.state.admit(&command), Ok(()), "{why}");
         }
+    }
+}
+
+/// F2-J115. A page of what happened leaves out what has no date.
+fn assert_each_part_has_its_date(decision: &Decision, after: &str) {
+    let dates = &decision.dates;
+    let parts = [
+        (
+            "fundamental",
+            decision.fundamental.is_some(),
+            dates.fundamental,
+        ),
+        (
+            "irreversible",
+            decision.irreversible.is_some(),
+            dates.irreversible,
+        ),
+        ("the end", decision.is_closed(), dates.closed),
+    ];
+    for (part, is_set, date) in parts {
+        assert_eq!(is_set, date.is_some(), "{part} after {after}");
+    }
+    let is_default = decision.state == DecisionState::Defaulted;
+    assert!(!is_default || dates.defaulted.is_some(), "{after}");
+    let ordered: Vec<_> = decision.ordered_by.keys().collect();
+    assert_eq!(ordered, dates.ordered.keys().collect::<Vec<_>>(), "{after}");
+    for draft in decision.drafts.values() {
+        assert_eq!(
+            draft.verdict.is_some(),
+            draft.judged_at.is_some(),
+            "{after}"
+        );
     }
 }
 

@@ -1094,6 +1094,25 @@ flags straight to the count. It is a **judgment** (F2-J14) that the user has not
   the subject of a decision has ended or was copied, by whom and why.
 - The chosen sort is a request parameter, not stored state.
 
+**Built**: `core decision list` and `core decision next`, with `--for` and `--sort`,
+`core decision list --all`, and `core decision show D-n`. They record nothing, and both tokens can read them. Not built are the
+sort by the current milestone, which needs milestones, and the flagged defaults, which need the
+decay guard ([§7](#7-replacing-a-ruling)). Nothing raises a decision yet, so on a real core `list` and
+`next` print one sentence: no question waits.
+
+- `list` prints the start of each question, how many tasks it holds up, its priority, when it was
+  asked and whose it is. It ends with the ids of the decisions that are not closed and not in the
+  list, each with what it waits for (F2-J110). `list --all` prints every one of them (F2-J117).
+- `next` prints the question, whose the decision is and why, the tasks that wait for it, what the run
+  that asked says about it, the options, the recommendation with its reason, the judge's verdict if
+  there is one, what happens if nobody answers, and one command for each option (F2-J111).
+- When a ruling exists, both pages say before the command that only its option can be chosen now
+  (F2-J118).
+- `show` prints the same, and the question as the run asked it if the draft words it differently, the
+  undo plan, `detail_md`, what happened and when, and each older draft. `show D-n --draft 2` prints
+  that draft with nothing left out, also the text, files, tags and deps of each task.
+- A line that a run or a person wrote starts with `  | ` (F2-J112).
+
 ## 10. Event catalogue
 
 Inputs and decision events as in
@@ -1135,7 +1154,7 @@ new version of an event.
 [§11](#11-refusals). An answer makes the tasks of the chosen option in the same transaction
 ([§6](#6-carrying-a-ruling-out)). `core decision mark-fundamental`, `mark-irreversible` and `redraft`
 are built too, with the alert `irreversible-in-force`. Nothing raises a decision yet, so each of
-the five answers "unknown decision". `core judgment flag` is built, and works on every judgment.
+the five answers "unknown decision", as `core decision show` does ([§9](#9-blocked-on-you-two-views)). `core judgment flag` is built, and works on every judgment.
 
 Not built: the cancel of a judge that still runs when its decision closes. It comes with the judge
 (unit D5). The drafter of a decision that closes is cancelled ([§4](#4-drafting)).
@@ -1520,6 +1539,67 @@ came after the signoff.
   ruling's draft. Rejected: to move the ruling to the newest draft (F2-J31). Rejected: to hold
   the class too, because the drafter could then tell of the danger only in words. Rejected: to hold every
   kept option to its words, because an answer with another one takes the rows of the draft that it names.
+
+The next eleven are of 2026-12-25, for `core decision list`, `next` and `show`, and came after the signoff.
+
+- **F2-J110**: without `--for`, the list has every `open` decision with a draft. The decisions that are
+  not closed and not in the list are named below it with what each waits for, and so are the defaults
+  that apply. Rejected: to list the held ones without `--for` too, because the first question of `next`
+  could then be one that has to wait. Rejected: to say nothing about the others, because a filter
+  would hide a question, and an empty list would read as if nothing was asked.
+- **F2-J111**: `next` leaves out the undo plan, `detail_md`, the history and the older drafts, and names
+  the command that prints them. No answer needs them, and `detail_md` alone can fill many screens. The
+  page has one command for each option, with the number of the newest draft. It is written for the
+  person of the token: an option that only the user can choose is named as such to the driver.
+  Rejected: one command with `<option>` in it, because the person would have to put it together.
+- **F2-J112**: the reply is a list of lines, and each says whether the core or somebody else wrote it.
+  The CLI puts `  | ` before each line of somebody else, and breaks it before column 80, so that a
+  terminal does not carry the rest to its left edge. Titles of tasks and options are such lines too.
+  Only an option's id stands in a line of the core, between quotes unless it is a plain word.
+  Rejected: a reply with a field for each fact, because the CLI would then choose the words, and
+  §9 and the refusals would each have their own. Rejected: quotes around a text within a
+  sentence, because a long one wraps to the left edge.
+- **F2-J113**: a text is cut after 8,000 bytes, and in the list after 300. The page says how many
+  bytes it left out and which command prints them. `show --draft` cuts nothing. A page ends after 2 MiB, half of
+  what a message can hold, with the oldest drafts last. The list has 50 questions, and names the
+  command for the next 50. Rejected: a higher limit for messages, because a person cannot read that much either.
+- **F2-J114** (fills in §9): the count has each waiting row once, also when it needs the decision
+  through a duplicate, or depends on two rows that wait. A row that runs is named and not counted. A
+  decision with a ruling in force counts zero, because no row waits for it. Rejected: to count only
+  the direct dependents, because a chain of ten rows would weigh as much as one of two.
+- **F2-J115**: the state of a decision has the time at which it was raised, and at which each order,
+  draft, verdict, mark, default and close came. `show` prints them, and no rule reads them. A time is
+  that of the last tick, as every time in the state. What sets a part takes its time, so no part can
+  come without one. It needs no new STATE_VERSION, because no stored state has a decision. Rejected: to
+  read the log for each `show`, because the page would then need the store and could not be a function
+  of the state. Rejected: to look after each event for a part with no date, because that walks every
+  decision each time.
+- **F2-J116** (adds to F4-J91): one function says what a decision waits for now: a draft, the order of
+  a new one after its drafter failed, the verdict on a draft, or an answer. The words of a wait, whose
+  the decision is, what happens if nobody answers and who gives the command are all made from it. So a
+  decision that nobody has rated tells the driver what to wait for or to order, and not that only the
+  user can choose. Rejected: that each of the four looks at the state itself, because they then
+  contradicted each other after a failed drafter and while an old draft was judged.
+- **F2-J117**: `list --all` has every decision that is not closed, also one with no draft and a default
+  that applies. The other lists name ten of those that they leave out, the newest defaults first, and
+  then this flag. Rejected: to name all of them each time, because a factory collects defaults, and they
+  would hide the questions. `--skip` counts from the start of the list of now, so the page says that an
+  answer in between moves the others up. Rejected: a position that stays the same, because the order
+  changes with each task.
+- **F2-J118** (F2-J31): when a ruling exists, the page says before the command that only its option can
+  be chosen now, that the newest draft recommends another one if it does, and to leave the decision
+  open to choose that one later. The option shows the tasks that it started, not those that it would
+  start. An answer is final, so a person who reads the recommendation and copies the only command would
+  close the decision with the other option. Rejected: to print no command, because to keep the option is
+  an answer too.
+- **F2-J119** (adds to F2-J19): with `--for user`, a held decision comes after every other one, however
+  many tasks wait for it. Its page says directly below the question that it is held. Rejected: to sort it
+  as the others, because `next` would then start with one that waits for a task.
+- **F2-J120** (adds to F2-J88): if an earlier draft found that an option cannot be undone, and the draft
+  on the page does not say so, the page says both, and not how easy it is to undo. A page that calls it
+  easy to undo next to a final command would lead to an answer that nobody can take back. Rejected: to
+  carry the class over to the later draft, because the text of a draft would then not be what its run
+  wrote.
 
 The next five are of 2026-12-24, for the rule that carries a ruling out, and came after the signoff.
 

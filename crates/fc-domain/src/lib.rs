@@ -22,6 +22,7 @@ pub mod binding;
 pub mod brief;
 mod decide;
 pub mod decision;
+pub mod decision_view;
 mod edges;
 mod entry;
 pub mod event;

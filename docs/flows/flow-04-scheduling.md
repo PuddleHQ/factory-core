@@ -241,6 +241,8 @@ decision waits for:
 | `the user's`, `the driver's` | waits for the answer of that person |
 | `the user's, once draft 1 is written` | is marked fundamental or irreversible, and has no draft to answer yet |
 | `draft 2 is not written yet` | waits for its drafter |
+| `draft 2 failed, and a new one has to be ordered` | waits until somebody runs `core decision redraft`. One of the user's with no draft to answer has `the user's, ` before it. With an older draft it says only `the user's`, because that draft can be answered now |
+| `draft 2 failed, held until T-9 ends` | the core orders the next draft when T-9 is done, and nobody else can |
 | `draft 1 is not judged yet` | waits for the judging pass |
 | `…, held until T-9 ends` | is `held`. The words before it say whose it is |
 | `closed with no option` | can never come into force. Refusing such a need is part of raising questions |
