@@ -14,8 +14,8 @@ use crate::brief::BriefFinal;
 use crate::decision::{Rating, WordList, Words};
 use crate::ids::{DecisionId, OptionId, Tags, TaskId};
 use crate::knobs::{
-    DEATH_EVIDENCE_MAX, MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX, REVIEW_TEXT_MAX,
-    ROOT_CAUSE_MAX,
+    DEATH_EVIDENCE_MAX, FINDINGS_MAX, MAX_FOLLOW_UPS, REVIEW_FINDINGS_MAX, REVIEW_NAME_MAX,
+    REVIEW_TEXT_MAX, ROOT_CAUSE_MAX,
 };
 use crate::line::is_visible;
 use crate::model::{
@@ -99,6 +99,16 @@ pub enum FixerEnd {
 pub struct FixerResult {
     pub end: FixerEnd,
     pub follow_ups: Vec<FollowUp>,
+    pub brief_final: BriefFinal,
+}
+
+/// The typed result of a `research` job (flow 2 §8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResearchResult {
+    /// What it found out, in words.
+    pub findings: String,
+    /// It says that it pushed a branch, which no such run may do.
+    pub names_a_branch: bool,
     pub brief_final: BriefFinal,
 }
 
@@ -256,6 +266,33 @@ pub fn parse_fixer_result(payload: &Value) -> Result<FixerResult, String> {
     Ok(FixerResult {
         end,
         follow_ups: fix.follow_ups,
+        brief_final,
+    })
+}
+
+#[derive(Deserialize)]
+struct RawResearch {
+    findings: String,
+    branch: Option<Value>,
+}
+
+/// The core's own validation of a research result (F5-J151).
+pub fn parse_research_result(payload: &Value) -> Result<ResearchResult, String> {
+    let (research, brief_final): (RawResearch, BriefFinal) =
+        envelope_of("research", JobKind::Research.schema(), payload)?;
+    let findings = research.findings;
+    if !findings.contains(is_visible) {
+        return Err("findings is empty".into());
+    }
+    let characters = findings.chars().count();
+    if characters > FINDINGS_MAX {
+        return Err(format!(
+            "findings has {characters} characters, at most {FINDINGS_MAX}"
+        ));
+    }
+    Ok(ResearchResult {
+        findings,
+        names_a_branch: research.branch.is_some(),
         brief_final,
     })
 }

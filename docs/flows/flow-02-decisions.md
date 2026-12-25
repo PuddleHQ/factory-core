@@ -483,7 +483,7 @@ pass that raises it or orders the draft. Nothing raises a decision yet, so no su
 | `effort_days` | 0 to 365 | F2-J72 |
 | `priority` | not P0 | F2-J72 |
 | `rows` | at most 20 for each option, and for the undo plan | F2-J72 |
-| `kind` | `worker` | F2-J72 |
+| `kind` | `worker` or `research`. In the redesign of a `research` row the first row of each option is `research` | F2-J72, F2-J3 |
 | `name` | one line of at most 200 characters, with one that a person can see | F2-J72 |
 | `area`, `goal`, each tag | one line, and a tag begins and ends with a character that a person can see. At most 20 tags for each row | F2-J72, F2-J98 |
 | `files` | at most 100 for each row. Paths as git writes them, each on one line, as for `core task add` | F2-J72, F2-J98 |
@@ -500,7 +500,7 @@ pass that raises it or orders the draft. Nothing raises a decision yet, so no su
   other run and raises no alert, unless its result comes first. Then the rule above holds.
 
 Not built: the brief of the trigger row, the steers, and the
-checks for the kind `research`, for a `goal-redesign` and for an ingest item. Each check comes with what it is about.
+checks for a `goal-redesign` and for an ingest item. Each check comes with what it is about.
 
 ## 5. The default gate
 
@@ -689,6 +689,9 @@ but `covers[]`. Nothing raises a decision yet, so no log has a carried row. How 
   replaced, and says whether it was applied by default or chosen by the user or the driver. When a
   mark has suspended the ruling, also for a row that an `unstick` launches again, the prompt says
   "The user is deciding this again." directly under the id. A row that ran with no ruling has no such heading.
+- **The prompt quotes what was found out** (**judgment**, F2-J130). A row whose `deps` name a `research` row
+  has its findings under the heading "Findings", after the decisions. So an option can first find
+  something out and then build on it.
 - **Not built:** what replaces a ruling ([§7](#7-replacing-a-ruling)), `covers[]`, the original of a
   redesign that closes `done`, and the `needs` and `rulings[]` that a follow-up inherits.
 
@@ -1654,6 +1657,16 @@ The next eleven are of 2026-12-25, for `core decision list`, `next` and `show`, 
   easy to undo next to a final command would lead to an answer that nobody can take back. Rejected: to
   carry the class over to the later draft, because the text of a draft would then not be what its run
   wrote.
+- **F2-J130** (2026-12-25): the findings of a `research` row go to each row that names it in `deps`, when that
+  one launches. They stay in the brief of the row that found them, so there is one copy, and the row that waits
+  names where its words come from. All findings together get 256 KiB, as the decisions do. No command shows them to a person yet. Rejected: a copy in the
+  brief of each row that waits, because a run adds to its brief and the words of two runs would mix. Rejected:
+  the findings of every row further back, because a worker in between has used them already. Of more than 256 KiB,
+  each row gets an equal share, and a cut stands with the row whose text it took. A redesign (not built) moves an
+  edge to all rows of the option, and the row that waits then gets the findings of each `research` row among them. A row
+  whose `research` row was dropped starts without findings, once its edge is met or taken away. When an option that
+  redesigns a `worker` row begins with a `research` row, the gate `judge` can hold that first row until the 5 h window
+  resets, also at P0, and the rows that name it in `deps` wait as long (F4-J100).
 
 The next five are of 2026-12-24, for the rule that carries a ruling out, and came after the signoff.
 

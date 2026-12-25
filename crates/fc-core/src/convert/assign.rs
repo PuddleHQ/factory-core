@@ -2,7 +2,7 @@
 
 use super::prompt::render_prompt;
 use super::schema::result_schema;
-use super::{drafter, fixer, investigator, judge, review, wire_name};
+use super::{drafter, fixer, investigator, judge, research, review, wire_name};
 use fc_domain::decision::{BoundedEntry, DraftSubject};
 use fc_domain::model::{FixReason, JobKind, ReviewSubject, TaskKind, TasklessWork};
 use fc_domain::payload::JudgmentRecorded;
@@ -19,6 +19,7 @@ pub const FAKE_RUNTIME: &str = "fake";
 pub enum Assigned<'a> {
     Task(&'a Task, &'a State),
     Fix(fixer::Round<'a>),
+    Research(research::Order<'a>),
     Review {
         subject: &'a ReviewSubject,
         wait: &'a Wait,
@@ -40,6 +41,9 @@ impl<'a> Assigned<'a> {
         match &job.owner {
             Owner::Task { task_id, .. } => {
                 let row = state.tasks.get(task_id)?;
+                if row.kind == TaskKind::Research {
+                    return Some(Self::Research(research::Order { row, state }));
+                }
                 let fix = row.fix_of.as_ref().filter(|_| row.kind == TaskKind::Fixer);
                 Some(fix.map_or(Self::Task(row, state), |fix| {
                     let judgment = match &fix.reason {
@@ -105,6 +109,7 @@ impl<'a> Assigned<'a> {
         match self {
             Self::Task(task, _) => Some(&task.repo),
             Self::Fix(round) => Some(&round.fix.repo),
+            Self::Research(order) => Some(&order.row.repo),
             Self::Review { subject, .. } => Some(&subject.repo),
             Self::Draft(order) | Self::Judge(order, _) => Some(order.repo),
             Self::Deaths(order) => Some(order.repo),
@@ -152,6 +157,11 @@ pub fn assign(
                 ..pb::Worktree::default()
             };
             (JobKind::Fixer, prompt, worktree)
+        }
+        Assigned::Research(order) => {
+            let (prompt, worktree) = research::run(at.job_id, order, &base_branch);
+            let prompt = if fake { order.row.text.clone() } else { prompt };
+            (JobKind::Research, prompt, worktree)
         }
         Assigned::Review {
             subject,
@@ -233,14 +243,19 @@ fn tool_profile(kind: JobKind) -> pb::ToolProfile {
         // No shell: a prefix rule on a command is no boundary (`git log
         // --output=<file>` writes a file). Nothing is pre-approved either:
         // under `dontAsk` a read inside the working directory needs no
-        // approval, and one outside it is denied. A job without a task has
-        // no brief to update.
-        JobKind::Review | JobKind::DecisionDrafter | JobKind::Judge | JobKind::Investigator => {
-            pb::ToolProfile {
-                tools: list(&["Read", "Glob", "Grep"]),
-                allow: Vec::new(),
-                deny: Vec::new(),
-            }
-        }
+        // approval, and one outside it is denied. These runs get no server for
+        // a brief either.
+        //
+        // No web, also for research: a page is text of a stranger, and the
+        // address that a run asks for can carry the repo out (F5-J150).
+        JobKind::Research
+        | JobKind::Review
+        | JobKind::DecisionDrafter
+        | JobKind::Judge
+        | JobKind::Investigator => pb::ToolProfile {
+            tools: list(&["Read", "Glob", "Grep"]),
+            allow: Vec::new(),
+            deny: Vec::new(),
+        },
     }
 }

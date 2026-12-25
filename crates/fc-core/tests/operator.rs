@@ -1298,6 +1298,13 @@ async fn a_task_is_checked_before_it_is_recorded() {
             },
             "kind \"investigator\": the skeleton runs worker",
         ),
+        (
+            pb::TaskAddRequest {
+                kind: "research".into(),
+                ..task("k", "t")
+            },
+            "kind \"research\": the skeleton runs worker",
+        ),
         // Only the core opens a round of repairs.
         (
             pb::TaskAddRequest {

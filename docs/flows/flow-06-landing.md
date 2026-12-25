@@ -1902,7 +1902,7 @@ progress.)
   says that the run is over ([flow 5 §7.7](flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers),
   F5-J61). This holds for a task and for a job without one.
 - **[MWE] A job without a task is cleaned up when it finishes**, whatever its outcome
-  (**judgment**, F6-J31). The core appends one `cleanup.requested {job_id, host_id, paths[]}`
+  (**judgment**, F6-J31), and so is that of a `research` row, which writes no branch (F5-J152). The core appends one `cleanup.requested {job_id, host_id, paths[]}`
   for every host that got one of its attempts and did not reject it. `paths[]` is empty,
   which means every directory that the daemon's ledger holds for that job. So the directory
   of an attempt that died before its `Started` goes too. A rejected attempt leaves none: the

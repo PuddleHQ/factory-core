@@ -76,8 +76,9 @@ fn rows(state: &State, decision: &Decision, ruling: &Ruling) -> Vec<TaskCreated>
             title: entry.name.clone(),
             text: entry.text.clone(),
             kind: match entry.kind {
-                // It names no pull request to repair, so no result of it could
-                // be accepted.
+                TaskKind::Research => TaskKind::Research,
+                // A fixer names no pull request to repair, so no result of it
+                // could be accepted.
                 TaskKind::Worker | TaskKind::Fixer => TaskKind::Worker,
             },
             // No goal is open before goals are built, so what the entry names

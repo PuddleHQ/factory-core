@@ -46,6 +46,7 @@ const PR_POINTS: &[&str] = &[
 pub fn known() -> Vec<String> {
     let kinds = [
         JobKind::Worker,
+        JobKind::Research,
         JobKind::Review,
         JobKind::DecisionDrafter,
         JobKind::Judge,

@@ -33,6 +33,7 @@ pub(crate) mod investigator;
 pub(crate) mod judges;
 pub(crate) mod landing;
 pub(crate) mod repair_holds;
+mod research;
 pub(crate) mod reviews;
 pub(crate) mod rounds;
 

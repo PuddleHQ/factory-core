@@ -117,7 +117,7 @@ recorded, never applied (refusal 5).
 | `planner` | complex | no | [flow 11 §3.1](flow-11-generators-goals.md#31-planner-tier-complex) | [MWE] |
 | `quality-review` | standard | no | [flow 11 §3.2](flow-11-generators-goals.md#32-quality-review-tier-standard) | [MWE] |
 | `ingest` | complex (J29) | no | [flow 11 §5.2](flow-11-generators-goals.md#52-items) | [MWE] |
-| `research` | frontier ([§1.10](../05-glossary.md#110-model_tier)) | no. It is a task row's job | [flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path) | [MWE] |
+| `research` | frontier ([§1.10](../05-glossary.md#110-model_tier)) | no. It is a task row's job | §5.7 | [MWE] |
 | `review` | complex | no | §5.6 | [MWE] ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe); **judgment**, F6-J15) |
 | steward, retro, resume-check | per [§1.10](../05-glossary.md#110-model_tier) | no | defined in flows 7 and 9 on the shared envelope (§5.1) | [v1] |
 
@@ -1129,10 +1129,10 @@ Flow 6 §8 removes the directory once the job has finished
 ([flow 6 §8](flow-06-landing.md#8-cleanup), F6-J31).
 
 **A job that judges no head** reads the head of the integration branch, or of the row's branch
-[MWE] (**judgment**, F5-J111). The drafter and the judge of a decision and the investigator of
-deaths are such jobs, and nobody has a commit id for them. The drafter
-([flow 2 §4](flow-02-decisions.md#4-drafting)), the judge ([flow 2 §5](flow-02-decisions.md#the-judging-pass))
-and the investigator (§5.3) are built. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
+[MWE] (**judgment**, F5-J111). The drafter and the judge of a decision, the investigator of
+deaths and a `research` row are such jobs, and nobody has a commit id for them. The drafter
+([flow 2 §4](flow-02-decisions.md#4-drafting)), the judge ([flow 2 §5](flow-02-decisions.md#the-judging-pass)),
+the investigator (§5.3) and `research` (§5.7) are built. The `Assign` names the branch in `Worktree.read_branch`, and leaves `branch`,
 `start_from_sha`, `previous_verdict` and `task_text` empty. The directory is made as for a judged head,
 with these differences:
 
@@ -1348,7 +1348,7 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
   Bash"`, pre-approved `Bash` patterns for the repo's test and inspection
   commands, and `brief_update`. `decision-drafter`, `judge` and the `investigator` of deaths:
   `--tools "Read Glob Grep"`, with nothing
-  pre-approved, as for `review`. The code names every kind, so a new one has no tools until somebody
+  pre-approved, as for `review`. `research`: the same, and so no web (**judgment**, F5-J150). The code names every kind, so a new one has no tools until somebody
   chooses them (**judgment**, F5-J130). A kind that judges a head somebody else wrote
   runs no shell (F5-J33); `review` is built that way, and F5-J33 says what is
   open for `exit-check` and the `investigator` of a red pull request. **Consequence of the read-only `Bash`
@@ -1877,6 +1877,39 @@ change that makes an old result unreadable takes `review/2`.
 A refused result is an `invalid-result` death (§7.1), and `last-failure.txt` gives the
 next attempt the text. What the core does with the verdict is
 [flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe).
+
+### 5.7 `research` payload [MWE]
+
+```json
+{ "findings": "string (at most FINDINGS_MAX = 20,000 characters, never empty)" }
+```
+
+A `research` row finds something out and changes no code. Its run reads the head of the
+integration branch (§3.10), with the read-only tools of §4.1, and ends with what it found, in
+words. A row that serves an ingest item has a `verdict` too
+([flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path)). That part is not built.
+
+- **What the core does with it.** The result closes the row `done`, and the findings go into the
+  row's brief as `findings`. No `brief_update` writes that field. Each row that named the row in its
+  `deps` gets the findings when it launches: a worker in its prompt, under the heading "Findings",
+  and a `research` run in a file. Every line is quoted (§3.10, F5-J66). A row that waits for a `research`
+  row only through another row does not get them (**judgment**, F2-J130).
+- **What the core refuses** (**judgment**, F5-J151), each as `invalid-result`, which counts: findings
+  that are missing, empty or too long, and a result that comes with a pushed head. That is one whose
+  payload names a `branch`, or for which the daemon read a branch. Its `refusal` is `pushed-head`.
+- **What the run is told.** The prompt holds the core's words alone, as for a drafter. The task, the
+  question of the steer that it serves, the options that it follows, the findings that it
+  waited for and the reason of an `unstick` are files beside the checkout (F2-J43).
+- **It cannot reach the web** (**judgment**, F5-J150). The prompt asks it to name the page that would
+  answer what the repo does not.
+- **It needs a model for `tiers.frontier`** in the config. A config from before this kind names none. Such a row then waits
+  with the binding `runtime`, and the alert `unfittable` says "`tiers.frontier` names no runtime"
+  (**judgment**, F5-J153).
+- **Its directories** are named after its job, so they are cleaned up when the job finishes, as those of a job
+  without a task ([flow 6 §8](flow-06-landing.md#8-cleanup), **judgment**, F5-J152). The token only reads
+  (§3.9).
+- **Who makes such a row.** An option of a decision can have one ([flow 2 §4](flow-02-decisions.md#4-drafting)).
+  Nothing raises a decision yet, `core task add` refuses the kind, and a follow-up is always a `worker`.
 
 ## 6. The brief API
 
@@ -3434,6 +3467,29 @@ The next eight are of 2026-12-23, for the `review` job.
   computed path (flow 6 §7), and its investigator is cancelled. A verdict or an `unstick` would start a
   run for work that has landed. Rejected: every `blocked` row, because the other reasons have an exit of
   their own.
+- **F5-J150** (2026-12-25): a `research` run has the tools of a review and a drafter, `Read Glob Grep`, and
+  no web. No flow says that it may reach it. A page is text of a stranger, and the address of a page that a run
+  asks for can carry the repo out. The findings go into prompts of workers, which can push. Rejected:
+  `WebFetch` for the domains that the text of the row names, because a run can write that text, and no
+  rule reads free text. Rejected: `WebSearch`, because the words of a search go out too, and its results are text
+  of strangers. Rejected: the tools of a worker, whose shell writes and reaches the network. **What the
+  user could want instead:** `WebFetch(domain:...)` for a list of domains that only the user sets, in the
+  config or in a field of the row that no run can write.
+- **F5-J151** (2026-12-25): the payload of `research` is `findings` alone, with at most 20,000 characters. The
+  ten deps that a row of a draft can have then bring at most 200,000 characters. A pushed head is refused with a
+  `refusal` of its own, because the shape of the result is right and what it says is not. It counts, so a run
+  that goes on to do so ends at the relaunch cap. Rejected: to drop the branch and keep the findings, because a run
+  with no tool that pushes cannot have pushed, so its other words are in doubt too. Rejected: an
+  `outcome` with `checkpoint`, because a run that only reads has no brief to hand over (F5-J100).
+- **F5-J152** (2026-12-25, extends F6-J31): the cleanup of a row that writes no branch is that of its
+  jobs. The daemon keys such a directory by the job (F5-J111), so a cleanup of the task would find
+  nothing. The answers are stored with the job. When the verdict of an investigator makes the job go on (§5.3), the
+  core forgets them, and asks each host again once the job has ended. Rejected: the id of the task as the key, because a placement
+  deletes what is in its directory, and that of a task can hold uncommitted work.
+- **F5-J153** (2026-12-25): a candidate of the tier `frontier` raises `unfittable` while the config names no
+  runtime for that tier, as a repo without a reviewer does (F6-J35). Rejected: a refusal to start, because the
+  factory can do all other work. Rejected: to run it on `complex`, because the tier is the user's choice of
+  model.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

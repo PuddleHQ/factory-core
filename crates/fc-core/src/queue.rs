@@ -4,7 +4,7 @@
 use crate::convert::wire_name;
 use crate::operator::subject_name;
 use crate::stops::utc;
-use fc_domain::binding::{IdleReason, UsageHold};
+use fc_domain::binding::IdleReason;
 use fc_domain::pace::{PaceMode, PaceWindow};
 use fc_domain::placement::{Band, Candidate};
 use fc_domain::queue_view::{PoolView, Waits};
@@ -97,8 +97,7 @@ fn band_words(band: Band) -> &'static str {
 
 fn pool(state: &State, pool: &PoolView<'_>) -> pb::QueuePool {
     let mode = match (pool.hold, pool.mode) {
-        (Some(UsageHold::Stop { .. }), _) => "stop",
-        (Some(UsageHold::Stale), _) => "stale",
+        (Some(hold), _) => hold.name(),
         (None, None) => "free",
         (None, Some(PaceMode::Slow)) => "slow",
         (None, Some(PaceMode::Hold)) => "hold",

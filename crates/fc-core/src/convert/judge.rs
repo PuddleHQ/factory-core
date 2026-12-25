@@ -1,8 +1,8 @@
 //! The judge of a draft (flow 2 §5): its result schema, its prompt and the files
 //! beside its checkout.
 
-use super::drafter::{CLASSES, GRADES, Order, about_the_question, entry_text, what_is_beside};
-use super::files::{add, beside_the_branch, whose};
+use super::drafter::{CLASSES, GRADES, Order, about_the_question, entry_text};
+use super::files::{what_is_beside, whose};
 use super::schema::{object, text};
 use super::wire_name;
 use fc_domain::decision::{DraftSubject, Entry, Rating};
@@ -67,8 +67,9 @@ pub(super) fn run(
         whose("text of the run that wrote it"),
         entry_text(entry, *draft_no)
     );
-    add(&mut files, DRAFT, "the draft that you judge", text);
-    let (list, worktree) = beside_the_branch(job_id, order.wait, files, base_branch);
+    files.add_cut(DRAFT, "the draft that you judge", text);
+    let last_failure = order.wait.last_failure.as_ref();
+    let (list, worktree) = files.beside_the_branch(job_id, last_failure, base_branch);
     (render_prompt(order, &list), worktree)
 }
 
@@ -95,7 +96,9 @@ fn render_prompt(order: Order<'_>, list: &str) -> String {
          and Grep. You have no shell and no network.\n\n\
          {beside}\
          In `{DRAFT}`, `recommended` is the `id` of the option that you judge. The options come \
-         first there, and after them the `rows` of each: the tasks that carry it out. `undo_plan` \
+         first there, and after them the `rows` of each: the tasks that carry it out. A row of the `kind` \
+         `worker` changes the repo. One of the kind `research` only reads it and writes down what it \
+         found, for the rows that name it in `deps`. It changes nothing by itself. `undo_plan` \
          says how to undo the recommended one.{waiting}\n\n\
          ## What you judge\n\n\
          Look in the code for what the draft rests on, before you believe it. Then answer three \

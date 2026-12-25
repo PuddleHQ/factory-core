@@ -57,6 +57,20 @@ pub(super) fn usage(board: &Board<'_>, choice: &RuntimeChoice) -> Result<(), Bin
         })
 }
 
+/// Gate 3: the choice's pool is in `judge`. It holds only the tier `frontier`
+/// (F4-J12), which is for the caller.
+pub(super) fn frontier(board: &Board<'_>, choice: &RuntimeChoice) -> Result<(), Binding> {
+    let pool = choice.pool.as_ref();
+    pool.and_then(|pool| {
+        let hold = board.frontier_holds.get(pool).copied()?;
+        Some(Binding::Usage {
+            pool: pool.clone(),
+            hold,
+        })
+    })
+    .map_or(Ok(()), Err)
+}
+
 /// Gate 4: the choice's pool is at its pacing line, or close to it with no
 /// start left. Whether the pace may hold the candidate is for the caller.
 pub(super) fn pace(board: &Board<'_>, choice: &RuntimeChoice) -> Result<(), Binding> {

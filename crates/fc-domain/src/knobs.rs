@@ -200,6 +200,12 @@ pub const BRIEF_FINAL_TEXT_MAX: usize = 32_000;
 /// The result schema id and version of a worker job (flow 5 §5).
 pub const WORKER_SCHEMA: &str = "worker/1";
 pub const FIXER_SCHEMA: &str = "fixer/1";
+pub const RESEARCH_SCHEMA: &str = "research/1";
+
+/// The most characters (Unicode code points, as JSON Schema counts them) of the
+/// findings of a `research` row (F5-J151). They go into the prompt of each row that
+/// waits for it, and `ROW_DEPS_MAX` of them at the limit are 200,000.
+pub const FINDINGS_MAX: usize = 20_000;
 
 /// The default reservation of a job that only reads. It has a checkout of the repo
 /// and runs nothing, since it has no shell. It takes the worker's until its class is

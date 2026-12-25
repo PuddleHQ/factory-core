@@ -74,6 +74,10 @@ pub struct Brief {
     pub next_step: String,
     pub finished: Option<String>,
     pub last_failure: Option<LastFailure>,
+    /// What a `research` row found out, which the rows that wait for it read. Only
+    /// its applied result sets it. A brief without it is stored as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<String>,
 }
 
 /// One op with its field resolved and its value typed.

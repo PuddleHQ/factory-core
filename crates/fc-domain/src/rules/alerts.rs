@@ -717,10 +717,20 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(investigator::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
+    // An older config has no such tier, and nothing else says why the work waits
+    // (F5-J153).
+    let no_frontier = state.config.choices(Tier::Frontier).is_empty();
     let board = Board::of(state);
     for candidate in board.candidates() {
         if any_registered && !board.could_ever_fit(&candidate) {
             out.push(unfittable(&candidate));
+        }
+        if no_frontier && candidate.tier() == Tier::Frontier {
+            out.push(Alert {
+                kind: AlertKind::Unfittable,
+                subject: candidate.waiter().into(),
+                detail: "`tiers.frontier` names no runtime".to_owned(),
+            });
         }
     }
 

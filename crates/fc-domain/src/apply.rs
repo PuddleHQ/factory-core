@@ -18,7 +18,7 @@ use crate::payload::{
     AttemptCreated, AttemptRejected, AttemptStarted, BriefUpdated, DeathClassified, DeathsExcused,
     EffectFailed, JobCreated, ResultApplied, TaskCreated, TaskPrLinked,
 };
-use crate::result::{Outcome, parse_fixer_result, parse_worker_result};
+use crate::result::{Outcome, parse_fixer_result, parse_research_result, parse_worker_result};
 use crate::rules::{BRIEF_MAX_BYTES_SINCE, ahead};
 use crate::state::{
     ApiErrors, Attempt, AttemptState, AutoMerge, Boot, BranchRun, BriefRefusal, ClassStats,
@@ -1021,13 +1021,12 @@ impl State {
         }
     }
 
-    /// The cleanups of a task, or of a job without one.
+    /// The cleanups of a task, or of a job with directories of its own.
     fn cleanups_mut(&mut self, of: CleanupOf) -> Option<&mut Vec<Cleanup>> {
         match of {
             CleanupOf::Task(task_id) => Some(&mut self.tasks.get_mut(&task_id)?.cleanups),
             CleanupOf::Job(job_id) => match &mut self.jobs.get_mut(&job_id)?.owner {
-                Owner::Own { cleanups, .. } => Some(cleanups),
-                Owner::Task { .. } => None,
+                Owner::Own { cleanups, .. } | Owner::Task { cleanups, .. } => Some(cleanups),
             },
         }
     }
@@ -1067,6 +1066,7 @@ impl State {
                 Owner::Task {
                     kind: *kind,
                     task_id: *task_id,
+                    cleanups: Vec::new(),
                 }
             }
             Work::Taskless(job) => Owner::Own {
@@ -1523,16 +1523,28 @@ impl State {
             .as_ref()
             .map(|a| a.remote_head_sha.clone());
         let payload = &received.payload;
-        let parsed = if let Applied::Fixer { .. } = e.outcome {
-            // One that finishes always names its branch.
-            let result = parse_fixer_result(payload).ok();
-            result.map(|result| (true, result.brief_final))
-        } else {
-            let result = parse_worker_result(payload).ok();
-            result.map(|result| {
-                let named = matches!(result.outcome, Outcome::Finish { branch: Some(_) });
-                (named, result.brief_final)
-            })
+        let mut findings = None;
+        let parsed = match e.outcome {
+            Applied::Fixer { .. } => {
+                // One that finishes always names its branch.
+                let result = parse_fixer_result(payload).ok();
+                result.map(|result| (true, result.brief_final))
+            }
+            Applied::Research => parse_research_result(payload).ok().map(|result| {
+                findings = Some(result.findings);
+                (false, result.brief_final)
+            }),
+            Applied::Worker { .. }
+            | Applied::Review { .. }
+            | Applied::DecisionDrafter
+            | Applied::Judge { .. }
+            | Applied::Investigator => {
+                let result = parse_worker_result(payload).ok();
+                result.map(|result| {
+                    let named = matches!(result.outcome, Outcome::Finish { branch: Some(_) });
+                    (named, result.brief_final)
+                })
+            }
         };
         // The fence of §3.7 lands the head that the attempt speaks for: the
         // one it named, or the one it started from and left in place. Any
@@ -1548,6 +1560,9 @@ impl State {
         if let Some(task) = self.task_of_mut(e.at.job_id) {
             if let Some(last) = last {
                 task.brief.merge_final(&last, max);
+            }
+            if findings.is_some() {
+                task.brief.findings = findings;
             }
             if let Some(head) = head {
                 task.brief.state.head_sha = Some(head);
@@ -1644,6 +1659,10 @@ impl State {
         job.counted_deaths = u32::try_from(job.counted().count()).unwrap_or(u32::MAX);
         job.state = JobState::Active;
         job.finished_at = None;
+        // Its next run makes a new directory, also on a host that removed the old ones.
+        if let Owner::Task { cleanups, .. } = &mut job.owner {
+            cleanups.clear();
+        }
         // As after a death that the core itself put down to the network.
         let is_network = e.excused.iter().any(|death| death.cause == Cause::Network);
         if let Some(task) = self.tasks.get_mut(&e.task_id).filter(|_| is_network) {

@@ -194,10 +194,7 @@ impl Pool {
     /// `now` when nothing holds it. `None` when no end is known.
     #[must_use]
     pub fn next_start(&self, now: Timestamp) -> Option<Timestamp> {
-        let usage = self.hold(now).map(|hold| match hold {
-            UsageHold::Stop { reset_at } => reset_at,
-            UsageHold::Stale => None,
-        });
+        let usage = self.hold(now).map(UsageHold::ends_at);
         let pace = self.pace_hold(now).map(|hold| hold.until);
         last(usage.into_iter().chain(pace), now)
     }
