@@ -11,6 +11,7 @@ To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 --- the driver reads
 If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
 
@@ -19,6 +20,7 @@ To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 === the user's
 [elsewhere] Not in this list: decision D-1 (the user's).
 [whose] D-1 is the user's decision, because it sets the direction (fundamental).
@@ -34,6 +36,7 @@ To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 --- the driver reads
 If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
 
@@ -42,6 +45,7 @@ Only the user can choose these. With the user's own token, run one of these. An 
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft. It keeps every option of this draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 === the judge of the newest draft runs
 [elsewhere] Not in this list: decision D-1 (draft 1 is not judged yet).
 [whose] D-1 is not rated yet: the judge of draft 1 has not finished, and what it finds can still make this the user's decision.
@@ -55,6 +59,7 @@ To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 --- the driver reads
 If nobody answers: the recommended option can apply by itself if the judge of draft 1 agrees. Otherwise D-1 stays open.
 
@@ -63,6 +68,7 @@ Wait for the judge of draft 1. Until it has finished, only the user can answer, 
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 === the judge runs, and B is fundamental
 [elsewhere] Not in this list: decision D-1 (draft 1 is not judged yet).
 [whose] D-1 is not rated yet: the judge of draft 1 has not finished, and what it finds can still make this the user's decision.
@@ -76,6 +82,7 @@ To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 --- the driver reads
 If nobody answers: the recommended option can apply by itself if the judge of draft 1 agrees. Otherwise D-1 stays open.
 
@@ -85,6 +92,7 @@ Only the user can choose this one. With the user's own token, run this. An answe
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 === the judge of an old draft runs
 [elsewhere] Not in this list: decision D-1 (draft 1 is not judged yet).
 [whose] D-1 is not rated yet: the judge of draft 1 has not finished, and what it finds can still make this the user's decision.
@@ -100,6 +108,7 @@ To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 2 --option A
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 --- the driver reads
 If nobody answers: nothing is chosen before the judge of draft 1 has finished.
 
@@ -108,6 +117,7 @@ Wait for the judge of draft 1. Until it has finished, only the user can answer, 
     core decision answer D-1 --draft 2 --option A
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 === draft 2 is being written
 [elsewhere] Not in this list: decision D-1 (draft 2 is not written yet).
 [whose] D-1 is not rated yet: the drafter of draft 2 has not finished, and what it finds can still make this the user's decision.
@@ -165,6 +175,7 @@ To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 Draft 2 failed. If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 --- the driver reads
 If nobody answers: nothing happens until somebody orders a new draft: `core decision redraft D-1`.
 
@@ -187,6 +198,7 @@ To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 Draft 2 failed. If no option fits, `core decision redraft D-1` orders a new draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 --- the driver reads
 If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.
 
@@ -195,6 +207,7 @@ Only the user can choose these. With the user's own token, run one of these. An 
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.
 Draft 2 failed. If no option fits, `core decision redraft D-1` orders a new draft. It keeps every option of this draft.
+To have another idea looked into first, run `core decision steer D-1 "<proposal>"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.
 === the user's, and held
 [elsewhere] Not in this list: decision D-1 (the user's, held until T-9 ends).
 [whose] D-1 is the user's decision, because it sets the direction (fundamental).
@@ -205,9 +218,11 @@ Option A, which is recommended:
 Option B:
 --- the user reads
 If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The driver put it off, at +1m.
 The task that it waits for:
   T-9 (queued):
 | task 9
+  `core queue` prints why T-9 has not started, if something holds it.
 
 To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option A
@@ -215,9 +230,11 @@ To answer, run one of these. An answer is final:
   Add `--note <text>` to tell something to the tasks that carry it out.
 --- the driver reads
 If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The driver put it off, at +1m.
 The task that it waits for:
   T-9 (queued):
 | task 9
+  `core queue` prints why T-9 has not started, if something holds it.
 
 Only the user can choose these. With the user's own token, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option A
@@ -231,9 +248,11 @@ Option A, which is recommended:
 Option B:
 --- the user reads
 If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The driver put it off, at +1m.
 The task that it waits for:
   T-9 (queued):
 | task 9
+  `core queue` prints why T-9 has not started, if something holds it.
 
 To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option A
@@ -241,9 +260,11 @@ To answer, run one of these. An answer is final:
   Add `--note <text>` to tell something to the tasks that carry it out.
 --- the driver reads
 If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The driver put it off, at +1m.
 The task that it waits for:
   T-9 (queued):
 | task 9
+  `core queue` prints why T-9 has not started, if something holds it.
 
 Wait for the judge of draft 1. Until it has finished, only the user can answer, with the user's own token:
     core decision answer D-1 --draft 1 --option A
@@ -257,9 +278,11 @@ Option A, which is recommended:
 Option B:
 --- the user reads
 If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The driver put it off, at +1m.
 The task that it waits for:
   T-9 (queued):
 | task 9
+  `core queue` prints why T-9 has not started, if something holds it.
 
 To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option A
@@ -267,9 +290,11 @@ To answer, run one of these. An answer is final:
   Add `--note <text>` to tell something to the tasks that carry it out.
 --- the driver reads
 If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The driver put it off, at +1m.
 The task that it waits for:
   T-9 (queued):
 | task 9
+  `core queue` prints why T-9 has not started, if something holds it.
 
 Wait for the drafter of draft 2. Until it is rated, only the user can answer, with the user's own token:
     core decision answer D-1 --draft 1 --option A
@@ -283,9 +308,11 @@ Option A, which is recommended:
 Option B:
 --- the user reads
 If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The driver put it off, at +1m.
 The task that it waits for:
   T-9 (queued):
 | task 9
+  `core queue` prints why T-9 has not started, if something holds it.
 
 To answer, run one of these. An answer is final:
     core decision answer D-1 --draft 1 --option A
@@ -293,9 +320,11 @@ To answer, run one of these. An answer is final:
   Add `--note <text>` to tell something to the tasks that carry it out.
 --- the driver reads
 If nobody answers: it is held until T-9 has ended. A new draft is ordered when T-9 is done. Nothing is chosen before that.
+The driver put it off, at +1m.
 The task that it waits for:
   T-9 (queued):
 | task 9
+  `core queue` prints why T-9 has not started, if something holds it.
 
 A new draft is ordered when T-9 is done. Until it is rated, only the user can answer, with the user's own token:
     core decision answer D-1 --draft 1 --option A

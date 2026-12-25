@@ -33,6 +33,9 @@ pub(super) fn questions_schema() -> Value {
                     cannot settle it. {limit}")},
             "options_seen": {"type": "array", "items": text(),
                 "description": format!("The answers that you see, one text for each. {limit}")},
+            "held_until": {"type": "string",
+                "description": "The id of a task, such as T-12, when the question makes no sense \
+                    before that task has ended. Leave it out otherwise."},
         }),
     );
     json!({"type": "array", "items": question, "maxItems": MAX_QUESTIONS,
@@ -84,6 +87,10 @@ pub(super) fn questions(state: &State, task: &Task) -> String {
              - Nothing is of use without the answer: `outcome` is `finish-needs-decision`, and \
              `needs_decision` is the `key`. A new run then takes this task up again with the answer, \
              and is told of your branch, which does not land before that.\n\n\
+             Sometimes the answer depends on what another task finds out or builds first. Then \
+             `held_until` of the question is the id of that task. The question waits for its end, and \
+             the options are then written with what it left. A task that waits for the question \
+             itself cannot be the one.\n\n\
              Ask one thing in one question. This result can ask {most} at most. All the work that began \
              with {origin} can ask {left} more.\n"
         )

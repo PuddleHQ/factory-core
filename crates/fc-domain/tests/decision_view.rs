@@ -150,6 +150,38 @@ fn fundamental(id: &str) -> EventBody {
     EventBody::DecisionMarkedFundamental(marked(id, "it sets the direction", Person::Driver))
 }
 
+fn steered(by: Person) -> EventBody {
+    EventBody::DecisionSteered(DecisionSteered {
+        decision_id: "D-1".into(),
+        proposal: words("why not a database?"),
+        by,
+    })
+}
+
+fn deferred(until: u64) -> EventBody {
+    EventBody::DecisionDeferred(DecisionDeferred {
+        decision_id: "D-1".into(),
+        until: TaskId(until),
+        by: Person::Driver,
+    })
+}
+
+fn held(until: u64, cause: HoldCause) -> EventBody {
+    EventBody::DecisionHeld(DecisionHeld {
+        decision_id: "D-1".into(),
+        until: TaskId(until),
+        cause,
+    })
+}
+
+fn released(trigger: u64, outcome: ReleaseOutcome) -> EventBody {
+    EventBody::DecisionReleased(DecisionReleased {
+        decision_id: "D-1".into(),
+        trigger: TaskId(trigger),
+        outcome,
+    })
+}
+
 // ---------- which ones, and in which order ----------
 
 #[test]
@@ -728,15 +760,15 @@ fn scenes() -> Vec<Scene> {
 #[test]
 fn each_state_tells_each_person_what_to_do_now() {
     let mut said = Vec::new();
-    for (name, options, events, held) in scenes() {
+    for (name, options, events, until) in scenes() {
         let mut sim = with_draft(&options);
         for event in events {
             fold(&mut sim, event);
         }
-        if let Some(n) = held {
+        if let Some(n) = until {
             fold(&mut sim, row(n, &[], &[]));
-            let decision = sim.state.decisions.get_mut(&"D-1".into()).expect("D-1");
-            decision.state = DecisionState::Held { until: TaskId(n) };
+            fold(&mut sim, deferred(n));
+            fold(&mut sim, held(n, HoldCause::Deferred));
         }
         let turn = sim.state.decision_list(
             View {
@@ -1688,5 +1720,360 @@ fn a_page_with_many_long_drafts_ends_before_a_message_is_full() {
             " bytes are left out. `core decision show <id> --draft <number>` prints one draft."
         ),
         "{last}"
+    );
+}
+
+// ---------- a decision that waits for a task first ----------
+
+/// The row T-`n` that looks into a proposal for D-1.
+fn research(n: u64) -> EventBody {
+    EventBody::TaskCreated(TaskCreated {
+        kind: TaskKind::Research,
+        source: TaskSource::Steer {
+            decision_id: "D-1".into(),
+        },
+        ..without_area(n)
+    })
+}
+
+/// D-1 with a draft, and the user's proposal for it, which T-2 looks into.
+fn steered_once() -> Sim {
+    let mut sim = with_draft(&easy());
+    wait_minutes(&mut sim, 1);
+    for event in [
+        steered(Person::User),
+        research(2),
+        held(2, HoldCause::Steered),
+    ] {
+        fold(&mut sim, event);
+    }
+    sim
+}
+
+fn put(sim: &mut Sim, n: u64, to: TaskState) {
+    let from = sim.task_state(n);
+    fold(sim, changed(n, from, to, TransitionCause::Hold));
+}
+
+/// What the page says between two of its lines, without them.
+fn between(page: &str, from: &str, to: &str) -> String {
+    let (_, rest) = page.split_once(from).expect("the start");
+    rest.split_once(to).expect("the end").0.to_owned()
+}
+
+/// A person reads what is looked into, why nothing goes on and how to go on without.
+#[test]
+fn the_page_of_a_steered_decision_says_what_is_looked_into_and_how_to_end_that() {
+    let mut sim = steered_once();
+    let waits = |sim: &Sim| {
+        let page = page(sim, "D-1", Person::Driver);
+        between(&page, "The user proposed something else", "To answer, run")
+    };
+    let to_drop = "  To go on without it, run `core task drop T-2 --reason <why>`. D-1 is then open \
+                   again, with no new draft.\n\n";
+    let head = |state: &str| {
+        format!(
+            ", at +2m:\n| why not a database?\nThe task that it waits for:\n  T-2 ({state}):\n| \
+             task 2\n"
+        )
+    };
+
+    assert_eq!(
+        waits(&sim),
+        format!(
+            "{}  `core queue` prints why T-2 has not started, if something holds it.\n{to_drop}",
+            head("queued")
+        )
+    );
+    put(&mut sim, 2, TaskState::Running);
+    assert_eq!(waits(&sim), format!("{}\n", head("running")));
+    let blocked = TaskState::Blocked {
+        reason: BlockedReason::RelaunchCap,
+    };
+    put(&mut sim, 2, blocked);
+    let page = page(&sim, "D-1", Person::Driver);
+    assert_has(
+        &page,
+        &format!("  `core status` prints why T-2 does not go on.\n{to_drop}"),
+    );
+    // No default comes while it waits, and that stands before the task.
+    assert_has(&page, "\nIf nobody answers: ");
+}
+
+/// Other work can wait for any other task, so the page does not say to drop it.
+#[test]
+fn the_page_of_a_deferred_decision_names_no_way_to_drop_the_task() {
+    let mut sim = with_draft(&easy());
+    fold(&mut sim, row(9, &[], &[]));
+    fold(&mut sim, deferred(9));
+    fold(&mut sim, held(9, HoldCause::Deferred));
+
+    let of_a_person = page(&sim, "D-1", Person::User);
+
+    assert_has(
+        &of_a_person,
+        "The driver put it off, at +1m.\nThe task that it waits for:\n  T-9 (queued):\n| task 9\n  \
+         `core queue` prints why T-9 has not started, if something holds it.\n\nTo answer",
+    );
+    assert!(!of_a_person.contains("core task drop"), "{of_a_person}");
+
+    let mut asked = with_draft(&easy());
+    fold(&mut asked, row(9, &[], &[]));
+    fold(&mut asked, held(9, HoldCause::Posted));
+    assert_has(
+        &page(&asked, "D-1", Person::User),
+        "The run that asked said that a task has to end first.\nThe task that it waits for:\n  T-9 \
+         (queued):\n",
+    );
+}
+
+/// The findings of T-2 are the whole reason of the new draft, so a person can read them.
+#[test]
+fn the_page_prints_what_was_found_and_what_became_of_each_hold() {
+    let mut sim = steered_once();
+    put(&mut sim, 2, TaskState::Done { finished_by: None });
+    let found = "It can be done.\n".repeat(400);
+    let task = sim.state.tasks.get_mut(&TaskId(2)).expect("T-2");
+    task.brief.findings = Some(found);
+    task.brief.finished = Some("looked".into());
+    wait_minutes(&mut sim, 1);
+    fold(&mut sim, released(2, ReleaseOutcome::Done));
+
+    let whole = page(&sim, "D-1", Person::User);
+
+    let is_told = |sim: &Sim, draft_2: &str| {
+        assert_has(
+            &page(sim, "D-1", Person::User),
+            &format!(
+                "\nT-2 looked into a proposal first. {draft_2}. What it left stands further down.\n"
+            ),
+        );
+        let next = text(&sim.state.next_decision(BLOCKING, USER()));
+        assert_has(
+            &next,
+            &format!(
+                "\nT-2 looked into a proposal first. {draft_2}. `core decision show D-1` prints \
+                 what it left.\n"
+            ),
+        );
+        assert!(!next.contains("What T-2 found"), "{next}");
+    };
+    is_told(
+        &sim,
+        "Draft 2 is to be made from that, and is not written yet",
+    );
+    let quoted = "| It can be done.\n".repeat(400);
+    assert_has(
+        &whole,
+        &format!(
+            "\nThe user proposed something else, at +2m:\n| why not a database?\nWhat T-2 \
+             found:\n{quoted}"
+        ),
+    );
+    assert_has(
+        &whole,
+        "  +2m the user proposed something else, and T-2 looks into it\n  +3m T-2 was done, and \
+         draft 2 was ordered\n",
+    );
+    assert!(!whole.contains("the user ordered draft 2"), "{whole}");
+
+    fold(&mut sim, drafted("D-1", 2, &easy()));
+    is_told(&sim, "Draft 2 is made from that");
+    // The findings are in draft 2 as long as that is the newest one.
+    fold(&mut sim, redraft("D-1"));
+    is_told(&sim, "Draft 2 is made from that");
+    fold(&mut sim, drafted("D-1", 3, &easy()));
+    let outdated = page(&sim, "D-1", Person::User);
+    assert!(
+        !outdated.contains("looked into a proposal first"),
+        "{outdated}"
+    );
+    assert_has(&outdated, "What T-2 found:\n| It can be done.\n");
+}
+
+/// The findings come after the answer, and a person can still read them.
+#[test]
+fn the_page_of_an_answered_decision_prints_what_was_found_later() {
+    let mut sim = steered_once();
+    fold(&mut sim, answered("D-1", 1, "A", Person::User));
+    let proposed = "The user proposed something else, at";
+    let before = page(&sim, "D-1", Person::User);
+    assert!(!before.contains(proposed), "{before}");
+
+    let task = sim.state.tasks.get_mut(&TaskId(2)).expect("T-2");
+    task.brief.findings = Some("It takes a server.\nD-1 is closed.".into());
+    put(&mut sim, 2, TaskState::Done { finished_by: None });
+
+    assert_has(
+        &page(&sim, "D-1", Person::User),
+        "\nThe user proposed something else, at +2m:\n| why not a database?\nWhat T-2 found:\n| It \
+         takes a server.\n| D-1 is closed.\n",
+    );
+
+    let mut dropped = steered_once();
+    fold(&mut dropped, answered("D-1", 1, "A", Person::User));
+    let task = dropped.state.tasks.get_mut(&TaskId(2)).expect("T-2");
+    task.brief.findings = Some("half of it".into());
+    let reason = DropReason::User;
+    put(&mut dropped, 2, TaskState::Dropped { reason });
+    let nothing = page(&dropped, "D-1", Person::User);
+    assert!(
+        !nothing.contains(proposed) && !nothing.contains("half of it"),
+        "{nothing}"
+    );
+
+    let mut deferred_once = with_draft(&easy());
+    fold(&mut deferred_once, row(9, &[], &[]));
+    fold(&mut deferred_once, deferred(9));
+    fold(&mut deferred_once, held(9, HoldCause::Deferred));
+    fold(&mut deferred_once, answered("D-1", 1, "A", Person::User));
+    let task = deferred_once.state.tasks.get_mut(&TaskId(9)).expect("T-9");
+    task.brief.finished = Some("x".repeat(knobs::DECISION_TEXT_MAX + 1));
+    put(&mut deferred_once, 9, TaskState::Done { finished_by: None });
+    assert_has(
+        &page(&deferred_once, "D-1", Person::User),
+        "x\n  1 more byte is left out.\n",
+    );
+}
+
+/// A task that is no research says in its brief what it did.
+#[test]
+fn the_page_prints_what_another_task_says_of_its_work() {
+    let on_hold = |finished: Option<&str>| {
+        let mut sim = with_draft(&easy());
+        fold(&mut sim, row(8, &[], &[]));
+        fold(&mut sim, row(9, &[], &[]));
+        fold(&mut sim, deferred(8));
+        fold(&mut sim, held(8, HoldCause::Deferred));
+        wait_minutes(&mut sim, 1);
+        fold(&mut sim, held(9, HoldCause::TriggerMoved));
+        let task = sim.state.tasks.get_mut(&TaskId(9)).expect("T-9");
+        task.brief.finished = finished.map(str::to_owned);
+        wait_minutes(&mut sim, 1);
+        fold(&mut sim, released(9, ReleaseOutcome::Done));
+        page(&sim, "D-1", Person::Driver)
+    };
+
+    let page = on_hold(Some("the store is built"));
+    assert_has(
+        &page,
+        "\nD-1 waited for T-9 first, and that is done. Draft 2 is to be made from that, and is not \
+         written yet. What it left stands further down.\n",
+    );
+    assert_has(
+        &page,
+        "\nThe driver put it off, at +1m.\nWhat T-9 says of its work:\n| the store is built\n",
+    );
+    assert_has(
+        &page,
+        "  +1m the driver put it off until T-8 ends\n  +2m T-9 went on with that work, and it \
+         was held until T-9 ends\n  +3m T-9 was done, and draft 2 was ordered\n",
+    );
+    assert_has(
+        &on_hold(Some(&"x".repeat(knobs::DECISION_TEXT_MAX + 1))),
+        "x\n  1 more byte is left out. The drafter got all of it.\n",
+    );
+    assert_has(&on_hold(None), "\nT-9 left nothing for D-1.\n");
+}
+
+#[test]
+fn the_page_says_when_a_hold_ended_with_nothing() {
+    let mut steer = steered_once();
+    fold(&mut steer, released(2, ReleaseOutcome::Dropped));
+    let ended = |outcome| {
+        let mut sim = with_draft(&easy());
+        fold(&mut sim, row(9, &[], &[]));
+        fold(&mut sim, held(9, HoldCause::Posted));
+        fold(&mut sim, released(9, outcome));
+        page(&sim, "D-1", Person::User)
+    };
+    // Nobody reads the brief of a task that did not do its work.
+    let task = steer.state.tasks.get_mut(&TaskId(2)).expect("T-2");
+    task.brief.findings = Some("half of it".into());
+
+    let steer = page(&steer, "D-1", Person::User);
+    assert_has(
+        &steer,
+        "\nD-1 waited for T-2 first, which ended without its work. So D-1 is open again, with no new \
+         draft. Nobody looked into the proposal.\n",
+    );
+    assert_has(&steer, "| why not a database?\nT-2 left nothing for D-1.\n");
+    assert_has(
+        &steer,
+        "  +2m T-2 ended without its work, so the wait ended\n",
+    );
+    let cycle = ended(ReleaseOutcome::Cycle);
+    assert_has(
+        &cycle,
+        "\nD-1 waited for T-9 first, and T-9 came to wait for D-1 itself. So D-1 is open again, with \
+         no new draft.\n",
+    );
+    assert_has(
+        &cycle,
+        "  +1m it was held until T-9 ends, as the run that asked said\n  +1m T-9 came to wait \
+         for this decision itself, so the wait ended\n",
+    );
+    assert_has(
+        &ended(ReleaseOutcome::Dropped),
+        "\nD-1 waited for T-9 first, which ended without its work. So D-1 is open again, with no new \
+         draft.\n",
+    );
+}
+
+/// "No new draft" is true until somebody orders one, and "open" until somebody answers.
+#[test]
+fn the_page_forgets_a_hold_that_brought_nothing_once_something_newer_happened() {
+    let is_told = |sim: &Sim| page(sim, "D-1", Person::User).contains("is open again");
+    let mut sim = steered_once();
+    fold(&mut sim, released(2, ReleaseOutcome::Dropped));
+    assert!(is_told(&sim));
+    let mut closed = steered_once();
+    fold(&mut closed, released(2, ReleaseOutcome::Dropped));
+    fold(&mut closed, answered("D-1", 1, "A", Person::User));
+    assert!(!is_told(&closed));
+
+    wait_minutes(&mut sim, 1);
+    fold(&mut sim, redraft("D-1"));
+    assert!(!is_told(&sim));
+    fold(&mut sim, drafted("D-1", 2, &easy()));
+    assert!(!is_told(&sim));
+    assert_has(
+        &page(&sim, "D-1", Person::User),
+        "T-2 left nothing for D-1.\n",
+    );
+}
+
+/// A page names so many holds, the newest first.
+#[test]
+fn the_page_leaves_out_the_oldest_of_many_holds() {
+    let mut sim = with_draft(&easy());
+    for n in 1..=12 {
+        fold(&mut sim, row(n, &[], &[]));
+        fold(&mut sim, deferred(n));
+        fold(&mut sim, held(n, HoldCause::Deferred));
+        fold(&mut sim, released(n, ReleaseOutcome::Done));
+    }
+
+    let page = page(&sim, "D-1", Person::User);
+
+    let left: Vec<&str> = page
+        .lines()
+        .filter_map(|line| line.strip_suffix(" left nothing for D-1."))
+        .collect();
+    assert_eq!(left.first(), Some(&"T-12"));
+    assert_has(&page, "  and 2 more");
+    assert_eq!(left.len(), 10);
+}
+
+/// The work of a steer goes on after the answer, and the page says how to end it.
+#[test]
+fn the_page_of_an_answered_decision_names_the_task_that_still_looks_into_it() {
+    let mut sim = steered_once();
+    fold(&mut sim, answered("D-1", 1, "A", Person::User));
+
+    assert_has(
+        &page(&sim, "D-1", Person::User),
+        "T-2 still looks into the proposal for D-1, and nobody waits for that any more. To end it, \
+         run `core task drop T-2 --reason <why>`.\n",
     );
 }

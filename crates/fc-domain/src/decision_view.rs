@@ -9,6 +9,7 @@ use page::Page;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod held;
 mod page;
 mod parts;
 
@@ -213,6 +214,7 @@ impl State {
         let mut page = Page::new(self, reader);
         page.say(format!("Decision {id} asks:"));
         page.body(decision, true);
+        page.looked_into(decision);
         page.history(decision);
         let mut newer = None;
         for (&draft_no, draft) in decision.drafts.iter().rev() {

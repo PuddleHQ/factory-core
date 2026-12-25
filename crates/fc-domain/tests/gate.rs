@@ -72,9 +72,27 @@ fn irreversible(id: &str) -> EventBody {
     EventBody::DecisionMarkedIrreversible(marked(id, "x", Person::Driver))
 }
 
-fn hold(state: &mut State, id: &str) {
-    let decision = state.decisions.get_mut(&id.into()).unwrap();
-    decision.state = DecisionState::Held { until: TaskId(9) };
+/// D-1 waits for T-9, which is there.
+fn hold(state: &mut State) {
+    let until = TaskId(9);
+    fold_in(state, common::add_task(9, Priority::P2));
+    fold_in(state, deferred("D-1", until));
+    fold_in(
+        state,
+        EventBody::DecisionHeld(DecisionHeld {
+            decision_id: "D-1".into(),
+            until,
+            cause: HoldCause::Deferred,
+        }),
+    );
+}
+
+fn deferred(id: &str, until: TaskId) -> EventBody {
+    EventBody::DecisionDeferred(DecisionDeferred {
+        decision_id: id.into(),
+        until,
+        by: Person::Driver,
+    })
 }
 
 fn d1(state: &State) -> &Decision {
@@ -125,7 +143,7 @@ fn only_three_ways_lead_to_a_default() {
                             fold_in(&mut state, redraft("D-1"));
                         }
                         if is_held {
-                            hold(&mut state, "D-1");
+                            hold(&mut state);
                         }
 
                         let defaults = defaults(&state);
@@ -360,21 +378,6 @@ fn a_record_that_is_missing_or_names_another_draft_gives_no_default() {
         entry: serde_json::from_value(unknown).unwrap(),
     })]);
     assert_eq!(defaults(&state), []);
-}
-
-/// F2-J95: nothing starts a hold yet, so the core has to read that one was asked for.
-#[test]
-fn a_decision_that_was_raised_with_a_hold_does_not_default() {
-    let mut state = Sim::ready().state;
-    let held = DecisionRaised {
-        held_until: Some(TaskId(9)),
-        ..question("D-1")
-    };
-    fold_in(&mut state, EventBody::DecisionRaised(held));
-    fold_in(&mut state, draft_of(1, "easy", "easy"));
-
-    assert_eq!(defaults(&state), []);
-    assert_eq!(d1(&state).state, DecisionState::Open);
 }
 
 /// F2-J95: the core cannot know how such a default is taken back.
@@ -845,7 +848,15 @@ impl Seen {
             | "decision.closed" => {
                 self.in_the_way.insert("end");
             }
-            "decision.carried" => {}
+            "decision.held" => {
+                self.in_the_way.insert("hold");
+            }
+            "decision.released" => {
+                self.in_the_way.remove("hold");
+                // The task did its work, and a new draft is made from that.
+                self.ordered += u32::from(payload["outcome"] == "done");
+            }
+            "decision.carried" | "decision.deferred" => {}
             other => panic!("the model does not know {other}"),
         }
     }
@@ -935,6 +946,7 @@ struct Walk {
     /// The defaults that needed no judge, and those that did.
     applied: [u32; 2],
     waited_for_an_id: BTreeSet<String>,
+    held: u32,
 }
 
 impl Walk {
@@ -971,6 +983,7 @@ impl Walk {
             seen,
             applied: [0, 0],
             waited_for_an_id: BTreeSet::new(),
+            held: 0,
         }
     }
 
@@ -1134,23 +1147,32 @@ impl Walk {
         }
     }
 
-    /// No rule holds a decision yet. A hold begins on an open one, and the pass
-    /// after its end reads the decision again.
+    /// Puts a decision off until a new task ends, or ends the one that it waits for.
     fn turn_the_hold(&mut self, id: &str) {
-        let decision = self.sim.state.decisions.get_mut(&id.into()).unwrap();
-        let of_it = self.seen.get_mut(id).unwrap();
-        if decision.state == DecisionState::Open {
-            decision.state = DecisionState::Held { until: TaskId(9) };
-            of_it.in_the_way.insert("hold");
-        } else if of_it.in_the_way.contains("hold") && !decision.is_closed() {
-            decision.state = DecisionState::Open;
-            of_it.in_the_way.remove("hold");
-            let state = &self.sim.state;
-            self.input(common::tick(
-                state.tick_no + 1,
-                state.now,
-                TickTrigger::Periodic,
-            ));
+        let state = &self.sim.state;
+        if let DecisionState::Held { until } = state.decisions[&id.into()].state {
+            let to = if self.dice.below(2) == 0 {
+                TaskState::Done { finished_by: None }
+            } else {
+                TaskState::Dropped {
+                    reason: DropReason::User,
+                }
+            };
+            let from = state.tasks[&until].state.clone();
+            self.input(common::changed(until.0, from, to, TransitionCause::Hold));
+            return;
+        }
+        let until = state.next_task_id();
+        let defer = deferred(id, until);
+        let decision = &state.decisions[&id.into()];
+        if decision.state == DecisionState::Open && decision.ruling.is_none() {
+            self.input(EventBody::TaskCreated(TaskCreated {
+                needs: vec!["D-9".into()],
+                ..task(until.0, Priority::P2)
+            }));
+            assert_eq!(self.sim.state.admit(&defer), Ok(()));
+            self.input(defer);
+            self.held += 1;
         }
     }
 }
@@ -1178,6 +1200,7 @@ fn every_default_of_a_random_run_has_its_reason() {
     let mut applied = [0, 0];
     let mut judged = 0;
     let mut waited_for_an_id = 0;
+    let mut held = 0;
     for seed in 0..80 {
         let mut walk = Walk::of(Dice(seed));
         for _ in 0..60 {
@@ -1189,8 +1212,10 @@ fn every_default_of_a_random_run_has_its_reason() {
         let of_it = walk.seen.values();
         judged += of_it.map(|of_it| of_it.verdicts.len()).sum::<usize>();
         waited_for_an_id += walk.waited_for_an_id.len();
+        held += walk.held;
     }
     assert!(waited_for_an_id >= 5, "{waited_for_an_id}");
+    assert!(held >= 50, "{held}");
     assert!(applied.iter().all(|count| *count >= 30), "{applied:?}");
     assert!(judged >= 100, "{judged}");
 }

@@ -1,7 +1,8 @@
 //! The edges between tasks (flow 4 §2): what one waits for, and what becomes
 //! of it when the task behind it ends without doing the work.
 
-use crate::ids::TaskId;
+use crate::decision::{Decision, DecisionState};
+use crate::ids::{DecisionId, TaskId};
 use crate::model::{DepCause, DropReason, TaskState, Until};
 use crate::state::{LandingRecord, Refused, State, Task};
 use std::collections::BTreeSet;
@@ -156,6 +157,38 @@ impl State {
             None => format!("{task_id} has no dep on {dep}"),
         };
         Err(Refused(why))
+    }
+
+    /// Whether the task waits for the decision (flow 2 §2): it needs the decision, or
+    /// it waits for a task that does, over any number of edges, needs and holds. A
+    /// need on a decision that is in force is met, and no wait goes on behind it.
+    pub(crate) fn waits_for_decision(&self, task_id: TaskId, id: &DecisionId) -> bool {
+        let mut seen = BTreeSet::from([task_id]);
+        let mut open = vec![task_id];
+        while let Some(at) = open.pop() {
+            let live = self.tasks.get(&at).filter(|task| !task.state.is_terminal());
+            let Some(row) = live else {
+                continue;
+            };
+            let needed = row
+                .needs
+                .iter()
+                .filter_map(|need| self.needed_decision(need));
+            let unmet: Vec<&Decision> = needed.filter(|it| it.in_force().is_none()).collect();
+            if unmet.iter().any(|it| it.asked.decision_id == *id) {
+                return true;
+            }
+            let held_on = unmet.iter().filter_map(|it| match it.state {
+                DecisionState::Held { until } => Some(until),
+                DecisionState::Raised
+                | DecisionState::Open
+                | DecisionState::Defaulted
+                | DecisionState::Answered { .. } => None,
+            });
+            let next = row.deps.keys().copied().chain(held_on);
+            open.extend(next.filter(|task| seen.insert(*task)));
+        }
+        false
     }
 
     /// `task_id`, and every task that it waits for, over any number of edges.

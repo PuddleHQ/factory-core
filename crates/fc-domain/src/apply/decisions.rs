@@ -3,15 +3,15 @@
 //! id that no decision has.
 
 use crate::decision::{
-    ClosedAs, Dates, Decision, DecisionState, Draft, Flag, Mark, MarkedBy, NoOption, Person,
-    Rating, RulingSource,
+    ClosedAs, Dates, Decision, DecisionState, Draft, Flag, HeldFor, Hold, HoldCause, Mark,
+    MarkedBy, NoOption, Person, Rating, RulingSource,
 };
 use crate::ids::{DecisionId, JobId};
 use crate::model::RulingRef;
 use crate::payload::{
-    DecisionAnswered, DecisionCarried, DecisionClosed, DecisionDefaulted, DecisionMarked,
-    DecisionPosted, DecisionRaised, DecisionRedraft, DecisionWithdrawn, Judged, JudgmentFlagged,
-    JudgmentRecorded,
+    DecisionAnswered, DecisionCarried, DecisionClosed, DecisionDefaulted, DecisionHeld,
+    DecisionMarked, DecisionPosted, DecisionRaised, DecisionRedraft, DecisionReleased,
+    DecisionWithdrawn, Judged, JudgmentFlagged, JudgmentRecorded,
 };
 use crate::state::State;
 
@@ -33,6 +33,7 @@ impl State {
             fundamental: None,
             irreversible: None,
             ruling: None,
+            holds: vec![],
             dates: Dates {
                 raised: now,
                 ordered: [].into(),
@@ -52,9 +53,61 @@ impl State {
         if let Some(decision) = self.unclosed(&e.decision_id)
             && matches!(decision.state, DecisionState::Raised | DecisionState::Open)
         {
-            decision.drafts_ordered += 1;
-            decision.ordered_by.insert(decision.drafts_ordered, e.by);
-            decision.dates.ordered.insert(decision.drafts_ordered, now);
+            decision.order_a_draft(Some(e.by), now);
+        }
+    }
+
+    /// A person asked for a hold. The rules begin it, with the task that it waits
+    /// for.
+    pub(super) fn hold_asked(&mut self, id: &DecisionId, why: HeldFor) {
+        let at = self.now;
+        if let Some(decision) = self.unclosed(id)
+            && decision.state == DecisionState::Open
+        {
+            decision.holds.push(Hold {
+                why,
+                at,
+                on: vec![],
+                released: None,
+            });
+        }
+    }
+
+    pub(super) fn decision_held(&mut self, e: &DecisionHeld) {
+        let now = self.now;
+        let Some(decision) = self.unclosed(&e.decision_id) else {
+            return;
+        };
+        let is_held = matches!(decision.state, DecisionState::Held { .. });
+        let fits = match e.cause {
+            HoldCause::Posted => decision.state == DecisionState::Open,
+            HoldCause::Steered | HoldCause::Deferred => decision.hold_to_begin().is_some(),
+            HoldCause::TriggerMoved => is_held,
+        };
+        if !fits {
+            return;
+        }
+        if e.cause == HoldCause::Posted {
+            decision.holds.push(Hold {
+                why: HeldFor::Question,
+                at: now,
+                on: vec![],
+                released: None,
+            });
+        }
+        decision.state = DecisionState::Held { until: e.until };
+        if let Some(hold) = decision.holds.last_mut() {
+            hold.on.push((e.until, now));
+        }
+    }
+
+    pub(super) fn decision_released(&mut self, e: &DecisionReleased) {
+        let now = self.now;
+        let held = DecisionState::Held { until: e.trigger };
+        if let Some(decision) = self.unclosed(&e.decision_id)
+            && decision.state == held
+        {
+            decision.release(e.outcome, now);
         }
     }
 

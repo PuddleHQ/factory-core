@@ -1,14 +1,14 @@
 //! A drafter (flow 2 §4): its result schema, its prompt and the files beside its
 //! checkout.
 
-use super::files::{FILE_MAX, Files, brief_file, what_is_beside, whose};
+use super::files::{FILE_MAX, Files, brief_file, brief_text, what_is_beside, whose};
 use super::prompt::quote;
 use super::schema::{list, object, text};
 use super::wire_name;
 use fc_domain::brief::Brief;
 use fc_domain::decision::{
     Decision, DecisionOption, DecisionSource, DecisionState, DecisionSubject, DraftSubject, Entry,
-    Grade, IrreversibleClass, Mark, MarkedBy, NoDuplicate, Whose,
+    Grade, HeldFor, Hold, IrreversibleClass, Mark, MarkedBy, NoDuplicate, Whose,
 };
 use fc_domain::model::{Priority, TaskKind, TaskState};
 use fc_domain::state::{State, Task, Wait};
@@ -23,6 +23,7 @@ const QUESTION: &str = "question.txt";
 const TASK: &str = "task.txt";
 const TASK_BRIEF: &str = "task-brief.txt";
 const WAITING_TASKS: &str = "waiting-tasks.txt";
+const FINDINGS: &str = "findings.txt";
 const EARLIER_DRAFT: &str = "earlier-draft.txt";
 const OTHER_DECISIONS: &str = "other-decisions.txt";
 
@@ -30,6 +31,9 @@ const OTHER_DECISIONS: &str = "other-decisions.txt";
 /// list has room for many.
 const LISTED_QUESTION_MAX: usize = 1_000;
 const LISTED_TASK_MAX: usize = 8_000;
+/// The most bytes of the brief of a task that the decision waited for. With what the
+/// task found and what a person proposed, the newest one always has room in the file.
+const FOUND_BRIEF_MAX: usize = 128 * 1024;
 /// What the head of a list can take.
 const LIST_HEAD_MAX: usize = 1_000;
 
@@ -352,7 +356,70 @@ pub(super) fn about_the_question(order: Order<'_>) -> Files {
             waiting_file(&order.draft.decision_id, &needed_by),
         );
     }
+    if let Some(text) = findings_file(order) {
+        files.add_cut(
+            FINDINGS,
+            "what this decision waited for since it was asked: what a person proposed, and what \
+             the runs of other tasks found or did",
+            text,
+        );
+    }
     files
+}
+
+/// Each task that the decision waited for with what it left, and each proposal, the
+/// newest first. `None` when no wait brought anything to read.
+fn findings_file(order: Order<'_>) -> Option<String> {
+    let id = &order.draft.decision_id;
+    let ended = order.decision.holds.iter().rev();
+    let entries: Vec<String> = ended
+        .filter_map(|hold| found(order.state, id, hold))
+        .collect();
+    (!entries.is_empty()).then(|| {
+        list_file(
+            &format!("What {id} waited for."),
+            "text of a person or of a run",
+            entries,
+        )
+    })
+}
+
+/// `None` for a wait that lasts, and for one that brought nothing to read.
+fn found(state: &State, id: &DecisionId, hold: &Hold) -> Option<String> {
+    hold.released.as_ref()?;
+    let task_id = hold.trigger()?;
+    let proposal = match &hold.why {
+        HeldFor::Steer { by, proposal } => {
+            Some(format!("the {} proposed:\n{}", by.name(), quote(proposal)))
+        }
+        HeldFor::Question | HeldFor::Defer { .. } => None,
+    };
+    let Some((task, _)) = state.tasks.get(&task_id).zip(hold.done()) else {
+        let proposal = proposal?;
+        return Some(format!(
+            "\n{proposal}{task_id} ended without its work, or waited for {id} itself. So nobody \
+             looked into this.\n"
+        ));
+    };
+    let findings = task
+        .brief
+        .findings
+        .as_ref()
+        .map(|findings| format!("what the run of {task_id} found:\n{}", quote(findings)));
+    let mut title = task.title.clone();
+    link::cut(&mut title, LISTED_QUESTION_MAX);
+    // They stand above in words, and not once more as JSON.
+    let brief = Brief {
+        findings: None,
+        ..task.brief.clone()
+    };
+    Some(format!(
+        "\n{}{task_id} is done. Its title:\n{}{}the brief of {task_id}:\n{}",
+        proposal.unwrap_or_default(),
+        quote(&title),
+        findings.unwrap_or_default(),
+        quote(&brief_text(&brief, FOUND_BRIEF_MAX)),
+    ))
 }
 
 fn render_prompt(order: Order<'_>, list: &str, has_others: bool) -> String {
@@ -393,6 +460,18 @@ fn render_prompt(order: Order<'_>, list: &str, has_others: bool) -> String {
              that draft {no} does not have. Each of them may come back, under the id that it had.\n\n"
         )
     });
+    let found = if findings_file(order).is_some() {
+        format!(
+            "## What {id} waited for\n\n\
+             `{FINDINGS}` says what a person proposed after an earlier draft, and what other tasks \
+             found or did since. Rest your draft on it, and check it against the code. A proposal \
+             that can be done is an option of your list, unless one of the options is the same \
+             already. When you leave a proposal out, say in `recommendation_why` why it cannot be \
+             done.\n\n"
+        )
+    } else {
+        String::new()
+    };
     let duplicate_or_not = if duplicates.is_empty() {
         "Return the structured result with `entry`. `duplicate_of` is not possible here."
     } else {
@@ -408,7 +487,7 @@ fn render_prompt(order: Order<'_>, list: &str, has_others: bool) -> String {
          The directory `{checkout}` holds the newest state of {repo}. Read it with Read, \
          Glob and Grep. You have no shell and no network.\n\n\
          {beside}\
-         {duplicates}{earlier}{happens}\
+         {duplicates}{earlier}{found}{happens}\
          ## Write for a person\n\n\
          A person reads `question`, each `title`, `summary` and `why`, and `recommendation_why`, and \
          often nothing else. That person knows what the product is for. They have not read the \

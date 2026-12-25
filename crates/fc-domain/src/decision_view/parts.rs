@@ -1,6 +1,7 @@
 //! The parts of the page of one decision, and the words for people in them.
 
 use super::TASKS_NAMED;
+use super::held::{drafts_after_holds, holds_in_words};
 use super::page::{IN_STATUS, Page, TEXT_MAX, TITLE_MAX};
 use crate::decision::{
     CarriedBy, Decision, DecisionOption, DecisionSource, DecisionState, DecisionSubject, Draft,
@@ -14,6 +15,7 @@ use crate::payload::{Agreement, Judged};
 use crate::rules::gate;
 use crate::state::{Job, State};
 use serde_json::Number;
+use std::collections::BTreeSet;
 
 impl Page<'_> {
     /// The question and all that a person needs to answer it, the command last.
@@ -40,6 +42,7 @@ impl Page<'_> {
             self.quote(&decision.asked.question);
         }
         self.context(decision);
+        self.last_hold(decision, in_full);
         if let Some((&draft_no, draft)) = decision.drafts.last_key_value() {
             self.draft(decision, draft_no, draft, in_full);
         }
@@ -417,8 +420,7 @@ impl Page<'_> {
         self.blank();
         self.say(format!("If nobody answers: {nothing}."));
         if let DecisionState::Held { until } = decision.state {
-            self.say("The task that it waits for:");
-            self.task(until);
+            self.held_on(decision, until);
         }
     }
 
@@ -597,6 +599,11 @@ impl Page<'_> {
         self.say(format!(
             "{failed}If no option fits, `core decision redraft {id}` orders a new draft.{keeps}"
         ));
+        self.say(format!(
+            "To have another idea looked into first, run `core decision steer {id} \
+             \"<proposal>\"`. To let a task end first, run `core decision defer {id} --until \
+             <task>`. A new draft is then made from what that task left."
+        ));
     }
 
     // ---------- what happened ----------
@@ -624,12 +631,18 @@ impl Page<'_> {
             self.say("The note with the answer:");
             self.quote(note);
         }
+        if let Some(goes_on) = self.state.still_looking_into(&decision.asked.decision_id) {
+            self.say(format!("{goes_on}."));
+        }
     }
 
     pub(super) fn history(&mut self, decision: &Decision) {
         let dates = &decision.dates;
         let mut happened = vec![(dates.raised, raised(self.state, decision))];
-        for (draft_no, by) in &decision.ordered_by {
+        // The end of the hold says so in its own words.
+        let after_a_hold: BTreeSet<u32> = drafts_after_holds(decision).collect();
+        let ordered_by = decision.ordered_by.iter();
+        for (draft_no, by) in ordered_by.filter(|(no, _)| !after_a_hold.contains(no)) {
             let at = dates.ordered.get(draft_no).copied();
             let ordered = format!("the {} ordered draft {draft_no}", by.name());
             happened.extend(at.map(|at| (at, ordered)));
@@ -643,6 +656,7 @@ impl Page<'_> {
         for (what, mark, at) in marks(decision) {
             happened.push((at, format!("{} marked it as {what}", mark.by.in_words())));
         }
+        happened.extend(holds_in_words(decision));
         if let Some(at) = dates.defaulted {
             happened.push((at, "the recommended option applied by default".to_owned()));
         }

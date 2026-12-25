@@ -4,6 +4,7 @@
 
 use crate::binding::{BindingKind, Waiter};
 use crate::brief::Brief;
+use crate::decision::HeldFor;
 use crate::event::{Event, EventBody};
 use crate::ids::{AttemptRef, HostId, JobId, PoolId, PrRef, Size, TaskId, Timestamp};
 use crate::knobs;
@@ -636,6 +637,19 @@ impl State {
             EventBody::DecisionDefaulted(e) => self.decision_defaulted(e),
             EventBody::DecisionAnswered(e) => self.decision_answered(e),
             EventBody::DecisionCarried(e) => self.decision_carried(e),
+            EventBody::DecisionSteered(e) => {
+                let why = HeldFor::Steer {
+                    by: e.by,
+                    proposal: e.proposal.clone(),
+                };
+                self.hold_asked(&e.decision_id, why);
+            }
+            EventBody::DecisionDeferred(e) => {
+                let (by, until) = (e.by, e.until);
+                self.hold_asked(&e.decision_id, HeldFor::Defer { by, until });
+            }
+            EventBody::DecisionHeld(e) => self.decision_held(e),
+            EventBody::DecisionReleased(e) => self.decision_released(e),
             EventBody::DecisionMarkedFundamental(e) => self.marked_fundamental(e),
             EventBody::DecisionMarkedIrreversible(e) => self.marked_irreversible(e),
             EventBody::DecisionWithdrawn(e) => self.decision_withdrawn(e),

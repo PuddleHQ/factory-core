@@ -128,8 +128,8 @@ the first row, and raises `RULES_VERSION`. F4 was the switch of unit 9. D9 is th
 
 - **D10** (#150) and **D5** land, as above. **D11** is in work: the kind `research`, which only reads, and the
   gate `judge`, which holds work of the tier `frontier` when the pool says `judge`.
-- **D12, the holds.** `core decision steer` and `core decision defer`, and the end of a hold when the task that
-  it waits for ends.
+- **D12, the holds**, is built: `core decision steer`, `core decision defer`, `held_until` in a question, and the end of a hold when
+  the task that it waits for ends. RULES 36, STATE 56. It replaces the notes for D12 that stood below.
 - **D13, the proof.** A fault run from question to launch and from `block` to merge, a random walk over the
   commands, and one live run with a small question. The live run uses the user's subscription, so ask
   when it is due.
@@ -150,7 +150,8 @@ Since D9 a worker's result can ask a person a question, and the rules for decisi
   alert `unfittable` names the tier. `tools/dev-live.sh postgres` writes both into a new `core.toml` and prints them for an old one.
 
 **The start with the real `claude` is done** (2.1.355, 2026-12-25) with the schemas of now: it took those of the worker, the
-drafter and the judge with their patterns, and gave valid results over a whole made-up scene. A
+drafter and the judge with their patterns, and gave valid results over a whole made-up scene. That was repeated for
+D12, and the worker used its new field `held_until`. A
 schema that `claude` refuses ends every run at its start, so do it again when a schema gets a new
 word or pattern. The way out is to drop the patterns `LINE`, `NAME` and `TRIMMED` in `convert/drafter.rs`. The core checks
 the same things. This writes the schemas and the pages to `target/tmp/claude-start/`:
@@ -161,12 +162,10 @@ cargo nextest run -p fc-core --test drafter --run-ignored only --no-capture
 
 What the parts beside D9 have to do:
 
-- **D12** replaces the `held_until` check in `rules/gate.rs` (comes with D5), applies a hold when a draft is
-  posted, and keeps the refusal of a redraft while a decision is held (built with D8, `decision/commands.rs`).
-- **D12** clears the alert `decision-draft-failed`, or raises it again, when a hold starts or ends, because its text
-  is fixed when it is raised.
-- **D12** also makes a draft that the core orders after a hold keep every option when the driver started the
-  hold. Else the driver gets around F2-J86.
+- **D13** runs a steer from the command to the new draft with a `kill -9` at each step.
+- **F8** makes `finished_by` name the first of several rows. A hold follows that one and no other.
+- **Unit 11** opens `core decision steer` on a default (`can_hold` in `decision/commands.rs`), adds the outcome
+  `ruling-replaced`, and drops the hold of a trigger that belongs to a replaced ruling (`rules/holds.rs`).
 
 An unrated decision whose task ended stays open today, and nothing closes it.
 

@@ -150,7 +150,7 @@ pub(crate) fn invalid(why: impl Into<String>) -> Status {
 /// An id as the core writes it. The parser of the domain also takes `T-01` and
 /// `T-+1`. It stays so, because the log keeps the text of a result, and a
 /// replay reads the `deps` in it again.
-fn id<T>(text: &str) -> Result<T, Status>
+pub(crate) fn id<T>(text: &str) -> Result<T, Status>
 where
     T: std::str::FromStr<Err = ParseIdError> + std::fmt::Display,
 {
@@ -704,6 +704,20 @@ impl Operator for OperatorService {
         request: Request<pb::DecisionRedraftRequest>,
     ) -> Result<Response<pb::DecisionRedraftReply>, Status> {
         decisions::redraft(self, request).await.map(Response::new)
+    }
+
+    async fn decision_steer(
+        &self,
+        request: Request<pb::DecisionSteerRequest>,
+    ) -> Result<Response<pb::DecisionSteerReply>, Status> {
+        decisions::steer(self, request).await.map(Response::new)
+    }
+
+    async fn decision_defer(
+        &self,
+        request: Request<pb::DecisionDeferRequest>,
+    ) -> Result<Response<pb::DecisionDeferReply>, Status> {
+        decisions::defer(self, request).await.map(Response::new)
     }
 
     async fn decision_withdraw(

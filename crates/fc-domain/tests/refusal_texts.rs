@@ -129,8 +129,7 @@ fn the_texts_of_refused_questions_name_every_fault() {
     };
     let no_word = "is not a word of at most 40 letters, digits, `.`, `_` and `-` that begins with a \
                    letter or a digit";
-    let held = "`held_until` is not possible yet, so leave it out: when a part of the work has to \
-                wait for another task first, name that task in the `deps` of its follow-up";
+    let no_task = "is not the id of a task, such as T-12";
     // A text of `n` characters has two quotes more as JSON, and a list four.
     let long = |n: usize| json!("x".repeat(n));
 
@@ -142,7 +141,9 @@ fn the_texts_of_refused_questions_name_every_fault() {
             questions(&json!([{}])),
             one(json!({"key": "a b", "question": 7, "context": null, "options_seen": "x"})),
             one(json!({"key": "D-7", "question": " \u{200b}\n"})),
-            one(json!({"held_until": "T-12"})),
+            one(json!({"held_until": "the store"})),
+            one(json!({"held_until": "D-1\n", "context": 7})),
+            one(json!({"held_until": 12})),
             one(json!({"question": long(7_999), "context": long(8_000)})),
             one(json!({"options_seen": [long(7_997)]})),
         ],
@@ -158,7 +159,11 @@ fn the_texts_of_refused_questions_name_every_fault() {
                  missing, `options_seen` is not a list of texts"
             ),
             "question 1: `key` \"D-7\" is the id of a decision, `question` is empty".to_owned(),
-            format!("question 1: {held}"),
+            format!("question 1: `held_until` \"the store\" {no_task}"),
+            format!(
+                "question 1: `context` is not a text, `held_until` \"D-1\\n\" {no_task}"
+            ),
+            "question 1: `held_until` is not a text".to_owned(),
             "question 1: `question` is too long: 8001 bytes as JSON, at most 8000, `context` is too \
              long: 8002 bytes as JSON, at most 8000"
                 .to_owned(),
@@ -269,6 +274,8 @@ fn a_question_at_the_limit_is_taken_and_only_three_fields_have_to_be_there() {
         {"key": "q1", "question": "x".repeat(7_998), "context": ""},
         {"key": "Q.2_b-c", "question": "which?", "context": "x", "options_seen": null,
          "held_until": null},
+        {"key": "q3", "question": "which?", "context": "", "held_until": " "},
+        {"key": "q4", "question": "which?", "context": "", "held_until": " T-12\n"},
     ]);
 
     let result = parse_worker_result(&payload).unwrap();
@@ -280,10 +287,19 @@ fn a_question_at_the_limit_is_taken_and_only_three_fields_have_to_be_there() {
                 asked.key.as_str(),
                 asked.question.len(),
                 asked.options_seen.len(),
+                asked.held_until,
             )
         })
         .collect();
-    assert_eq!(read, [("q1", 7_998, 0), ("Q.2_b-c", 6, 0)]);
+    assert_eq!(
+        read,
+        [
+            ("q1", 7_998, 0, None),
+            ("Q.2_b-c", 6, 0, None),
+            ("q3", 6, 0, None),
+            ("q4", 6, 0, Some(TaskId(12))),
+        ]
+    );
     payload["questions"] = Value::Null;
     assert_eq!(parse_worker_result(&payload).unwrap().questions, []);
 }

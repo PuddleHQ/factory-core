@@ -784,7 +784,8 @@ decision never defaults (confirmed 2026-12-22, F2-Q2 A); `open → held` (the dr
 naming the trigger task — there is no `parked` decision state; confirmed 2026-12-19 (defaults review), J17, settled with flow 2); a steer of the form
 "could we do X instead?" moves the decision to `held` in the same event that
 queues the research row. A default that is steered stays in force meanwhile
-(confirmed 2026-12-22, F2-Q3 A).
+(confirmed 2026-12-22, F2-Q3 A; not built, **judgment**, F2-J151). The commands are `core decision steer` and
+`core decision defer`. A question can name its trigger itself, with `held_until` (**judgment**, F2-J144).
 
 **Detection:** release is the trigger row's `done` transition, never a re-read of
 prose. "Blocked on you" lists the `open` decisions and the defaults that the decay

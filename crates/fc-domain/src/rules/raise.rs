@@ -78,6 +78,14 @@ impl Asked<'_> {
                  finish the work with that option, or ask a new question"
             ));
         }
+        for (question, n) in self.questions.iter().zip(1..) {
+            let unknown = question
+                .held_until
+                .filter(|id| !state.tasks.contains_key(id));
+            faults.extend(unknown.map(|id| {
+                format!("`held_until` of question {n} names {id}, and no task has this id")
+            }));
+        }
         let over = over_the_cap(state, task, self.questions.len());
         if over.is_some() || !faults.is_empty() {
             return Err(Unasked {
@@ -102,7 +110,7 @@ impl Asked<'_> {
                 context: asked.context.clone(),
                 options_seen: asked.options_seen.clone(),
                 raised_by: Some(at),
-                held_until: None,
+                held_until: asked.held_until,
             }))
         });
         Ok(Raised {

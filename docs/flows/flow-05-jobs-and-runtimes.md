@@ -1524,8 +1524,8 @@ as the last update (§6).
 ([flow 2 §3](flow-02-decisions.md#3-raising-a-question); **judgment**, F2-J2). It
 differs from `brief_final.open_questions`, which is display text that no rule
 reads. Built for the kind `worker`: only its schema has the field, and a result of another kind with a
-question is refused (F2-J141). A `held_until` is refused until holds are built (F2-J137), and so is a
-`questions` inside `payload`.
+question is refused (F2-J141). So is a `questions` inside `payload`, and a `held_until` that names no task
+(F2-J144).
 
 ### 5.2 `worker` and `fixer` payload
 
@@ -1936,7 +1936,7 @@ words. A row that serves an ingest item has a `verdict` too
   that are missing, empty or too long, and a result that comes with a pushed head. That is one whose
   payload names a `branch`, or for which the daemon read a branch. Its `refusal` is `pushed-head`.
 - **What the run is told.** The prompt holds the core's words alone, as for a drafter. The task, the
-  question of the steer that it serves, the options that it follows, the findings that it
+  question of the steer that it serves with its newest draft (`draft.txt`), the options that it follows, the findings that it
   waited for and the reason of an `unstick` are files beside the checkout (F2-J43).
 - **It cannot reach the web** (**judgment**, F5-J150). The prompt asks it to name the page that would
   answer what the repo does not.
@@ -1946,7 +1946,8 @@ words. A row that serves an ingest item has a `verdict` too
 - **Its directories** are named after its job, so they are cleaned up when the job finishes, as those of a job
   without a task ([flow 6 §8](flow-06-landing.md#8-cleanup), **judgment**, F5-J152). The token only reads
   (§3.9).
-- **Who makes such a row.** An option of a decision can have one ([flow 2 §4](flow-02-decisions.md#4-drafting)).
+- **Who makes such a row.** An option of a decision can have one ([flow 2 §4](flow-02-decisions.md#4-drafting)), and
+  `core decision steer` makes one ([flow 2 §8](flow-02-decisions.md#8-what-the-driver-can-do)).
   `core task add` refuses the kind, and a follow-up is always a `worker`.
 
 ## 6. The brief API

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 const BRIEF_FILE_MAX: usize = 384 * 1024;
 
 /// The most bytes of one file of a run that reads a branch. Such a run has at most
-/// six, so they always stay below `fc_proto::checkout::FILES_BYTES_MAX`, whatever
+/// seven, so they always stay below `fc_proto::checkout::FILES_BYTES_MAX`, whatever
 /// the state holds.
 pub(super) const FILE_MAX: usize = 512 * 1024;
 

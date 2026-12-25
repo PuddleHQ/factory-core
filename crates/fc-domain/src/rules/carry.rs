@@ -101,7 +101,7 @@ fn rows(state: &State, decision: &Decision, ruling: &Ruling) -> Vec<TaskCreated>
 
 /// The highest among the rows that wait for the decision, else that of the row
 /// that raised it, else P2.
-fn priority(state: &State, decision: &Decision, subject: Option<&Task>) -> Priority {
+pub(super) fn priority(state: &State, decision: &Decision, subject: Option<&Task>) -> Priority {
     let waiting = state.rows_that_need(&decision.asked.decision_id);
     let unstarted = waiting.filter(|row| row.state.is_unstarted());
     let highest = unstarted.map(|row| row.priority).min();

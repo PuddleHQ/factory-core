@@ -52,6 +52,11 @@ impl Scripted {
         }
         Ok(())
     }
+
+    fn goes_on(&self) -> String {
+        let goes_on = if self.duplicate { "T-9 goes on" } else { "" };
+        goes_on.to_owned()
+    }
 }
 
 #[tonic::async_trait]
@@ -179,6 +184,32 @@ impl Operator for Scripted {
             event_seq: 17,
             duplicate: self.duplicate,
             option: "\"keep the files\"".into(),
+            goes_on: self.goes_on(),
+        }))
+    }
+
+    async fn decision_steer(
+        &self,
+        request: Request<pb::DecisionSteerRequest>,
+    ) -> Result<Response<pb::DecisionSteerReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::DecisionSteerReply {
+            event_seq: 23,
+            duplicate: self.duplicate,
+            task_id: "T-9".into(),
+            standing: "It is held until T-9 has ended".into(),
+        }))
+    }
+
+    async fn decision_defer(
+        &self,
+        request: Request<pb::DecisionDeferRequest>,
+    ) -> Result<Response<pb::DecisionDeferReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::DecisionDeferReply {
+            event_seq: 24,
+            duplicate: self.duplicate,
+            standing: "It is held until T-7 has ended".into(),
         }))
     }
 
@@ -239,6 +270,7 @@ impl Operator for Scripted {
         Ok(Response::new(pb::DecisionWithdrawReply {
             event_seq: 18,
             duplicate: self.duplicate,
+            goes_on: self.goes_on(),
         }))
     }
 
@@ -880,6 +912,49 @@ async fn decision_redraft_prints_the_draft_and_the_job_that_writes_it() {
 }
 
 #[tokio::test]
+async fn decision_steer_sends_the_proposal_and_prints_the_task_that_looks_into_it() {
+    let core = serve().await;
+    let line = ["--idem-key", "k9", "decision", "steer", "D-3"];
+
+    let out = core.cli(&[&line[..], &["why not X?"]].concat()).await;
+    let with_a_hyphen = core.cli(&[&line[..], &["--", "-x"]].concat()).await;
+
+    let steered = "steered D-3 as event 23: T-9 looks into the proposal. It is held until T-9 has \
+                   ended\n";
+    assert_eq!([out.unwrap(), with_a_hyphen.unwrap()], [steered; 2]);
+    let without = core.cli(&line).await.unwrap_err();
+    assert!(without.contains("<PROPOSAL>"), "{without}");
+    let request = |proposal: &str| pb::DecisionSteerRequest {
+        idempotency_key: "k9".into(),
+        decision_id: "D-3".into(),
+        proposal: proposal.into(),
+    };
+    let sent = ["why not X?", "-x"].map(|proposal| format!("{:?}", request(proposal)));
+    assert_eq!(core.requests(), sent);
+}
+
+#[tokio::test]
+async fn decision_defer_sends_the_task_and_prints_where_the_decision_stands() {
+    let core = serve().await;
+    let line = ["--idem-key", "k9", "decision", "defer", "D-3"];
+
+    let out = core.cli(&[&line[..], &["--until", "T-7"]].concat()).await;
+
+    assert_eq!(
+        out.unwrap(),
+        "deferred D-3 until T-7 as event 24. It is held until T-7 has ended\n"
+    );
+    let without = core.cli(&line).await.unwrap_err();
+    assert!(without.contains("--until <UNTIL>"), "{without}");
+    let request = pb::DecisionDeferRequest {
+        idempotency_key: "k9".into(),
+        decision_id: "D-3".into(),
+        until: "T-7".into(),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+}
+
+#[tokio::test]
 async fn judgment_flag_sends_the_reason_and_prints_its_event() {
     let core = serve().await;
     let line = ["--idem-key", "k9", "judgment", "flag", "V-3"];
@@ -1022,6 +1097,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
             retried(&["decision", "mark-irreversible", "D-3", "--reason", "r"]).await,
             retried(&["decision", "redraft", "D-3"]).await,
             retried(&["judgment", "flag", "V-3", "--reason", "r"]).await,
+            retried(&["decision", "steer", "D-3", "why not X?"]).await,
+            retried(&["decision", "defer", "D-3", "--until", "T-7"]).await,
         ],
         [
             "enrolled acme/widgets as event 7 (already recorded under this key)\n",
@@ -1038,13 +1115,18 @@ async fn a_retried_command_says_it_was_recorded_before() {
              nothing new starts\n",
             "cleared the hard STOP as event 15 (already recorded under this key): a newer hard STOP is on\n",
             "answered D-3 as event 17 (already recorded under this key): option B applies, \"keep the \
-             files\". The decision is closed\n",
-            "withdrew D-3 as event 18 (already recorded under this key): it is closed with no answer\n",
+             files\". The decision is closed. T-9 goes on\n",
+            "withdrew D-3 as event 18 (already recorded under this key): it is closed with no answer. \
+             T-9 goes on\n",
             "marked D-3 fundamental as event 19 (already recorded under this key). It is open\n",
             "marked D-3 irreversible as event 20 (already recorded under this key). It is raised\n",
             "ordered draft 2 of D-3 as event 21 (already recorded under this key): J-41 writes it. \
              It is open\n",
             "flagged V-3 as event 22 (already recorded under this key): nothing else changes\n",
+            "steered D-3 as event 23 (already recorded under this key): T-9 looks into the proposal. \
+             It is held until T-9 has ended\n",
+            "deferred D-3 until T-7 as event 24 (already recorded under this key). It is held until \
+             T-7 has ended\n",
         ]
     );
 }

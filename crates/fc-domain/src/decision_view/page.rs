@@ -81,6 +81,8 @@ impl<'a> Page<'a> {
         self.quote_up_to(TEXT_MAX, text, &rest);
     }
 
+    /// `rest` says where a person reads what is left out. It is empty when no command
+    /// prints that.
     pub(super) fn quote_up_to(&mut self, most: usize, text: &str, rest: &str) {
         let most = if self.whole { text.len() } else { most };
         let (shown, left_out) = text.split_at(text.floor_char_boundary(most));
@@ -92,7 +94,12 @@ impl<'a> Page<'a> {
                 1 => "1 more byte is".to_owned(),
                 n => format!("{n} more bytes are"),
             };
-            self.say(format!("  {bytes} left out. {rest}."));
+            let rest = if rest.is_empty() {
+                String::new()
+            } else {
+                format!(" {rest}.")
+            };
+            self.say(format!("  {bytes} left out.{rest}"));
         }
     }
 

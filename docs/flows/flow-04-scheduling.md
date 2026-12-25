@@ -217,7 +217,7 @@ The first line that fits applies, and again if it fits the new task too:
 - The hold of a decision on its trigger, an ingest item on its research row and the subject
   of a redesign decision follow the table too, each with its own limit. A hold follows to
   one row, so after a redesign it takes the row that `finished_by` names and not all rows
-  of the ruling
+  of the ruling. The hold is built
   ([flow 2 §2](flow-02-decisions.md#2-states-and-transitions) has the one table of these
   limits).
 - **Each edge has one reading.** The filter and this table are one rule: an edge that the
@@ -229,7 +229,7 @@ while the default stays in force (confirmed, F2-Q3 A). Such a decision still cou
 settled here, or the steer would stop work that the answer says keeps moving. If the
 decision turns out `fundamental` or irreversible, the default is suspended and the row
 waits again, for the user's answer. This flow reads flow 2's rule and adds none (**judgment**,
-F4-J4). An attempt that is live when the default is suspended finishes. A handover or a relaunch of
+F4-J4). A steer on a default is refused until a ruling can be replaced (F2-J151). An attempt that is live when the default is suspended finishes. A handover or a relaunch of
 its row waits for the answer. `core task unstick` passes, because no filter holds it (F4-J33).
 
 **Whose turn it is** (**judgment**, F4-J91). `core queue`, `core status` and the answer to

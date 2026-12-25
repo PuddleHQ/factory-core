@@ -70,6 +70,29 @@ pub enum DecisionCommand {
         /// Its id, such as D-3.
         decision: String,
     },
+    /// Propose something else: "could we do X instead?". A task looks into it, and
+    /// the decision waits for what it finds. Then a new draft is made from that.
+    /// Until then nothing is chosen by itself, and a person can still answer. A
+    /// decision stays with the person whose it is.
+    Steer {
+        /// Its id, such as D-3.
+        decision: String,
+        /// What to look into, in your own words. Write a text that starts with a
+        /// hyphen after `--`.
+        proposal: String,
+    },
+    /// Let a task end first. The decision waits for it, and then a new draft is
+    /// made from what the task left. When the task is dropped, the decision is
+    /// open again as it was. Until then nothing is chosen by itself, and a
+    /// person can still answer.
+    Defer {
+        /// Its id, such as D-3.
+        decision: String,
+        /// The task, such as T-7. It has not ended, and it does not wait for this
+        /// decision itself.
+        #[arg(long)]
+        until: String,
+    },
     /// Close a decision with no answer, because nobody needs one any more. This
     /// is final. It is refused while a task waits for the answer, and when an
     /// option applies already.
@@ -232,6 +255,15 @@ impl MarkArgs {
     }
 }
 
+/// One more sentence, if the core has one.
+fn then(sentence: &str) -> String {
+    if sentence.is_empty() {
+        String::new()
+    } else {
+        format!(". {sentence}")
+    }
+}
+
 pub(crate) async fn run(
     client: &mut Client,
     key: String,
@@ -277,10 +309,11 @@ pub(crate) async fn run(
             let reply = client.decision_answer(request).await?.into_inner();
             Ok(vec![format!(
                 "answered {decision} as event {}{}: option {option} applies, {}. The decision is \
-                 closed",
+                 closed{}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate),
-                reply.option
+                reply.option,
+                then(&reply.goes_on)
             )])
         }
         DecisionCommand::MarkFundamental(args) => {
@@ -314,10 +347,56 @@ pub(crate) async fn run(
             };
             let reply = client.decision_withdraw(request).await?.into_inner();
             Ok(vec![format!(
-                "withdrew {decision} as event {}{}: it is closed with no answer",
+                "withdrew {decision} as event {}{}: it is closed with no answer{}",
                 reply.event_seq,
-                duplicate_note(reply.duplicate)
+                duplicate_note(reply.duplicate),
+                then(&reply.goes_on)
             )])
         }
+        DecisionCommand::Steer { decision, proposal } => {
+            steer(client, key, decision, proposal).await
+        }
+        DecisionCommand::Defer { decision, until } => defer(client, key, decision, until).await,
     }
+}
+
+async fn steer(
+    client: &mut Client,
+    key: String,
+    decision: String,
+    proposal: String,
+) -> Result<Vec<String>, Error> {
+    let request = pb::DecisionSteerRequest {
+        idempotency_key: key,
+        decision_id: decision.clone(),
+        proposal,
+    };
+    let reply = client.decision_steer(request).await?.into_inner();
+    Ok(vec![format!(
+        "steered {decision} as event {}{}: {} looks into the proposal. {}",
+        reply.event_seq,
+        duplicate_note(reply.duplicate),
+        reply.task_id,
+        reply.standing
+    )])
+}
+
+async fn defer(
+    client: &mut Client,
+    key: String,
+    decision: String,
+    until: String,
+) -> Result<Vec<String>, Error> {
+    let request = pb::DecisionDeferRequest {
+        idempotency_key: key,
+        decision_id: decision.clone(),
+        until: until.clone(),
+    };
+    let reply = client.decision_defer(request).await?.into_inner();
+    Ok(vec![format!(
+        "deferred {decision} until {until} as event {}{}. {}",
+        reply.event_seq,
+        duplicate_note(reply.duplicate),
+        reply.standing
+    )])
 }

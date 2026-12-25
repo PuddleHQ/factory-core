@@ -1,0 +1,77 @@
+Decision D-2 asks:
+  | After how many days may an upload that nobody opened go to the archive?
+
+D-2 is the driver's decision.
+It is held until T-8 has ended.
+Nobody found that it sets the direction or that it cannot be undone. So the
+driver can answer it, and the user can too.
+
+The question came up in this task:
+  T-4 (queued):
+  | Clean up old uploads
+No task waits for the answer.
+
+The run that asked put the question so:
+  | How long do we keep uploads?
+
+Option 30-days, which is recommended:
+  | After 30 days
+  | The archive gets 80 percent of the files.
+  It takes the factory about 1 day.
+  New tasks that it starts:
+  | Move old uploads to the archive
+  It is some work to undo later: it takes several changes, or work that was
+  built on it has to be done again.
+  The reason:
+  | The files have to be moved back.
+
+Option never:
+  | Never
+  | Nothing changes, and the disk is full in about a year.
+  It takes no work.
+  It starts no new task.
+  It is easy to undo later: one small change takes it back.
+  The reason:
+  | Nothing is done.
+
+Why draft 1 recommends option 30-days:
+  | It frees most of the space, and nobody asked for an older one so far.
+
+The judge of draft 1 does not agree with the recommendation (judgment V-1). The
+reason:
+  | Three support requests this year asked for an upload of 60 days old.
+  It rates the recommended option as some work to undo later: it takes several
+  changes, or work that was built on it has to be done again.
+  What it looked at:
+  | src/a.rs
+
+How option 30-days would be undone:
+  files to change back:
+  | src/export.rs
+
+Details for a programmer:
+  | ## Where
+  | The writer is in `src/export.rs`.
+
+If nobody answers: it is held until T-8 has ended. A new draft is ordered when
+T-8 is done. Nothing is chosen before that.
+The driver proposed something else, at 2026-12-24T10:35:00Z:
+  | Could we pack the old uploads instead, and delete nothing?
+The task that it waits for:
+  T-8 (queued):
+  | Look into a proposal for decision D-2
+  `core queue` prints why T-8 has not started, if something holds it.
+  To go on without it, run `core task drop T-8 --reason <why>`. D-2 is then
+  open again, with no new draft.
+
+To answer, run one of these. An answer is final:
+    core decision answer D-2 --draft 1 --option 30-days
+    core decision answer D-2 --draft 1 --option never
+  Add `--note <text>` to tell something to the tasks that carry it out.
+
+What happened:
+  2026-12-24T09:20:00Z a run asked the question (job J-12)
+  2026-12-24T09:31:00Z draft 1 was written by job J-21
+  2026-12-24T09:40:00Z the judge of draft 1 ended
+  2026-12-24T10:35:00Z the driver proposed something else, and T-8 looks into
+  it

@@ -47,5 +47,9 @@ To answer, run one of these. An answer is final:
     core decision answer D-2 --draft 1 --option never
   Add `--note <text>` to tell something to the tasks that carry it out.
 If no option fits, `core decision redraft D-2` orders a new draft.
+To have another idea looked into first, run
+`core decision steer D-2 "<proposal>"`. To let a task end first, run
+`core decision defer D-2 --until <task>`. A new draft is then made from what
+that task left.
 `core decision show D-2` also prints how the recommended option would be
 undone, the details for a programmer, and what happened so far.

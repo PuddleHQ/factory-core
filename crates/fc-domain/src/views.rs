@@ -580,6 +580,8 @@ impl State {
             EventBody::DecisionMarkedFundamental(e) => self.can_mark_fundamental(e),
             EventBody::DecisionMarkedIrreversible(e) => self.can_mark_irreversible(e),
             EventBody::DecisionRedraftRequested(e) => self.can_redraft(e),
+            EventBody::DecisionSteered(e) => self.can_steer(e),
+            EventBody::DecisionDeferred(e) => self.can_defer(e),
             EventBody::DecisionWithdrawn(e) => self.can_withdraw(e),
             EventBody::JudgmentFlagged(e) => self.can_flag(e),
             EventBody::CoreBooted(_)
@@ -638,6 +640,8 @@ impl State {
             | EventBody::DecisionPosted(_)
             | EventBody::DecisionDefaulted(_)
             | EventBody::DecisionCarried(_)
+            | EventBody::DecisionHeld(_)
+            | EventBody::DecisionReleased(_)
             | EventBody::DecisionClosed(_)
             | EventBody::DeathReported(_)
             | EventBody::AttemptKillOrdered(_)
