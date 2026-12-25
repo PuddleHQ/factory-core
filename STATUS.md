@@ -228,7 +228,6 @@ Known, with no issue yet:
 
 - A fix round does not wait for checks that still run, and no alert names a required check that never reports.
 - Repairs that end `blocked` with an unmoved head do not slow the others down. 20 red pull requests can cost 60 runs.
-- The mutants gate has no memory limit, so a mutant that eats the memory counts as a dead runner and not as caught.
 
 ## How the driver works
 
@@ -264,6 +263,7 @@ Known, with no issue yet:
 - **"The runner has received a shutdown signal" can be your own mutant.** A mutant that loops without end took all
   the memory of a CI runner, and four jobs of #150 and #151 died that way on 2026-12-25. It looked like a fault of GitHub.
   Bound the loop, so that no changed operator makes it endless.
+  Since then each test process of the gate has a memory limit (`mutants_memory_mib` in `scripts/check.sh`).
 - **The mutants gate runs only the tests of the changed crate** (`test_workspace = false`). A test in `fc-core` does not
   catch a mutant in `fc-domain`. #147 lost a round to that.
 - **Push only a head whose local checks have finished.** #141 went red on clippy, because the push came before the local
