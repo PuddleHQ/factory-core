@@ -1739,6 +1739,7 @@ ask GitHub for this.
   | the investigator failed at a cap of its own | the task stays `blocked`, with the alert `subject-job-failed`, which names the task | the same |
   | the job had 2 investigators (`INVESTIGATORS_MAX`), and is at its cap again | no other one starts. The alert `relaunch-cap` says so at once, with the reason when the last result was refused | the same. The job of an `unstick` starts the count again |
   | every pull request of the task merged | the task is `done`, and its investigator is cancelled (F5-J147) | nothing is needed |
+  | somebody closed its last pull request unmerged, and an earlier one merged | as at any cap: the task stays `blocked` ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J194) | `unstick` or `drop` |
   | somebody merged its pull request into another branch, and the task did not run again since | no investigator starts, and one at work is cancelled. The alert `pr-merged-elsewhere` stands alone ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J186) | `unstick` or `drop` |
   | a fix row repairs its pull request | no investigator starts, and one at work is cancelled: a verdict could start a second run on that branch. After that run the cap gets a new one | nothing is needed |
 
@@ -3504,8 +3505,8 @@ The next eight are of 2026-12-23, for the `review` job.
   see its last output.
 - **F5-J147** (2026-12-25): a task at its relaunch cap whose pull requests all merged is `done` by the
   computed path (flow 6 §7), and its investigator is cancelled. A verdict or an `unstick` would start a
-  run for work that has landed. Rejected: every `blocked` row, because the other reasons have an exit of
-  their own.
+  run for work that has landed. The last pull request counts also when the task lost it (F6-J194). Rejected: every
+  `blocked` row, because the other reasons have an exit of their own.
 - **F5-J150** (2026-12-25): a `research` run has the tools of a review and a drafter, `Read Glob Grep`, and
   no web. No flow says that it may reach it. A page is text of a stranger, and the address of a page that a run
   asks for can carry the repo out. The findings go into prompts of workers, which can push. Rejected:

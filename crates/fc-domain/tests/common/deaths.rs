@@ -29,13 +29,15 @@ pub fn cap(task: u64, job: u64, attempt: u32) -> DeathsSubject {
 }
 
 /// Lets the runs of T-`n` end without a result until it is at its cap. Each
-/// death counts, and the next run starts in the same pass.
+/// death counts, and the next run starts in the same pass. A task that ends before that
+/// has no next run.
 pub fn reach_the_cap(sim: &mut Sim, n: u64) -> Vec<EventBody> {
     loop {
         let run = sim.current(n);
         sim.start(run);
         let decisions = sim.input(super::death(run, Cause::InvalidResult));
-        if matches!(sim.task_state(n), model::TaskState::Blocked { .. }) {
+        let state = sim.task_state(n);
+        if state.is_terminal() || matches!(state, model::TaskState::Blocked { .. }) {
             return decisions;
         }
     }

@@ -1141,6 +1141,11 @@ point fails the start of the core and of the daemon.
 3. GitHub shows a conflict while the queue holds the head by the core's arm, and `unstick` starts a run: the
    head goes out of the queue in that pass, and is not armed while the run lives.
 4. A required check of an armed head runs again, and a landing STOP starts and ends: no arm before the check passes.
+5. The first PR of a row merges, and somebody closes the second one unmerged, before the row is at its relaunch cap or
+   after (F6-J194): it stays there with the alert `relaunch-cap`, and what depends on it waits. It is `done` by a run that
+   finds nothing left on the branch, by the merge of a later PR, or by that of the closed one after somebody opened it again,
+   also when it is the only one of the row. A drop ends it. A closed PR that is linked again is the last one. A PR of another
+   row says nothing.
 
 **18. The investigator of a red pull request** (§9, F6-J190 to F6-J192):
 
@@ -1865,8 +1870,8 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   "computed: every PR in `prs` merged and no land process"; brief, T-3029). A
   worker's `finish` result alone never closes a row that has a PR (refusal 6).
   A row that is `blocked` at its relaunch cap closes the same way (F5-J147).
-  It stays `blocked` when it lost a PR that was merged into another branch and no later PR brought that
-  work (F6-J186).
+  It stays `blocked` when its last PR is not merged there, also when the row lost that PR: somebody merged it into
+  another branch (F6-J186), or closed it unmerged (**judgment**, F6-J194).
 - **[MWE] A fix counts only when the integration branch is green.** After the merge a fix row
   closes `done` at the first completed run that is news on the integration branch, when no workflow
   with such a run fails (**judgment**, F6-J10, F6-J165). A run is news when its commit
@@ -1880,7 +1885,8 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   principle 2026-12-20, decision B: the factory clears stuck tasks itself;
   the rule **judgment**, J80): `task.pr_unlinked` removes it from `prs`, and the
   task requeues fresh from its brief, so its next attempt opens a new PR. The
-  requeue does not count toward RELAUNCH_MAX and has no backoff. A close is this
+  requeue does not count toward RELAUNCH_MAX and has no backoff. A row at its relaunch cap loses the PR too, and stays
+  `blocked` (F6-J194). A close is this
   case unless the core requested it (next item). If somebody opens the PR again and
   the row links it again, a fresh landing record replaces the closed one (F6-J53).
   If no row links it again, the old record stands, and no task has the PR. The core
@@ -2248,7 +2254,8 @@ The release run's events, `release.run_requested`, `gh.release_run_observed` and
    only where the queue is not available, J84).
 6. **`done` for a row with a PR before GitHub reports the PR merged** — refused;
    done is computed from recorded observations (confirmed, G9; flow 1 §2). A merge into
-   another branch than the integration branch does not count (F6-J186). A
+   another branch than the integration branch does not count (F6-J186), and neither does the merge of
+   an earlier PR for a row at its relaunch cap (F6-J194). A
    `finished_by` close is the exception, and the core then closes the PR (F6-J14).
 7. **A fix row `done` before the next integration-branch run is green** — refused
    (verified, `ci-fix` trap; flow 1 refusal 14).
@@ -3229,6 +3236,20 @@ it.
   (§6.1).
   **Old logs.** Without the time, a removal that shows beside the entry does not count, and one that GitHub first names
   after its end does. That one can be older than the entry. If GitHub had said nothing of removals before, neither counts.
+- **F6-J194** (2026-12-25, issue 162, narrows F5-J147): a row at its relaunch cap is `done` only when its last PR
+  merged into the integration branch. The last PR is the one that was linked last, also when the row lost it. Before, a row that had landed one PR and whose next one
+  somebody closed unmerged was `done` at its cap, because the closed one had left `prs`. No alert said that the work was
+  missing, and rows that depend on this one started without it. Now the row stays `blocked: relaunch-cap`. It gets its investigator and
+  then the alert, as at any cap, and the two ways on are those of the alert. `core task unstick` starts a run, which
+  brings the work with a new PR. `core task drop` ends the row, and a row that waits until it is `done` gets `dep-dropped`.
+  A person who closed the PR on purpose gets that alert as well, because a close does not say why. That person drops the row, or
+  deletes its branch on GitHub and runs `unstick`: a run that finds nothing to do then ends the row as `done`. GitHub keeps the
+  branch after a close. While it has commits that the integration branch lacks, a run that names no branch makes the core
+  open a pull request at that head again (F5-J83). If somebody opens the closed PR again and merges it, the row is `done` too, also
+  when it has no other PR. Rejected: an alert of its own for the close. A row below its cap runs again after a close (J80), and one at
+  the cap has an alert already. Rejected: a new run at the cap, because three have just died. Open: a row whose log says `done` by the old rule
+  stays `done`. Open: when an earlier PR merged and the branch is gone, a run that says that nothing is left still ends the row. It can have started
+  after the close, or be at work at that moment. The core does not check that word against the closed PR.
 - **F6-J188** (2026-12-25, narrows F6-J7): after `lander.disarmed` the state is computed from the last observation, as after
   every other input. Before, an `armed` head became `green` without a look at its checks. When a required check ran again,
   the core armed the head at the end of a landing STOP, and `core status` called it `green`. GitHub waits for the check, so nothing merged too

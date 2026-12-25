@@ -291,10 +291,11 @@ pub(crate) fn lander(state: &State) -> Batch {
 /// The computed path to `done`: every PR in `prs` merged into the integration
 /// branch, by GitHub's word, and nothing of the task still in flight (flow 6 §7). A
 /// row at its relaunch cap ends too: a new run would start work that has landed
-/// (F5-J147). It stays when it lost a pull request that was merged into another
-/// branch, because no run has brought that work (F6-J186). A row whose pull request
-/// the core gave up opening ends only by a run that found nothing left on the
-/// branch: the head of that request is on no pull request (F6-J189).
+/// (F5-J147). It stays when it lost its last pull request, because no run has brought
+/// that work: somebody merged it into another branch (F6-J186), or closed it unmerged
+/// (F6-J194). A row whose pull request the core gave up opening ends only by a run that
+/// found nothing left on the branch: the head of that request is on no pull request
+/// (F6-J189).
 pub(crate) fn done(state: &State) -> Batch {
     let merged = |pr: &PrRef| {
         state
@@ -303,9 +304,17 @@ pub(crate) fn done(state: &State) -> Batch {
     };
     let reason = BlockedReason::RelaunchCap;
     let capped = TaskState::Blocked { reason };
+    let has_pr = |task: &Task| !task.prs.is_empty();
+    // The one that was linked last. It counts also when the row lost it, and it can be
+    // the only one. A fix row has the pull request of its owner, and no record.
+    let last_merged = |task: &Task| {
+        let mut landings = state.landings.iter();
+        let last = landings.rfind(|l| l.task_id == task.task_id);
+        last.map_or_else(|| has_pr(task), |l| l.state == LandingState::Merged)
+    };
     let may_end = |task: &Task| {
-        task.state == TaskState::Running
-            || (task.state == capped && state.merged_elsewhere(task).next().is_none())
+        (task.state == TaskState::Running && has_pr(task))
+            || (task.state == capped && last_merged(task))
     };
     let found_nothing_left = |task: &Task| {
         let last = state.current_attempt(task).map(|(_, attempt)| attempt);
@@ -322,7 +331,6 @@ pub(crate) fn done(state: &State) -> Batch {
         .values()
         .find(|task| {
             may_end(task)
-                && !task.prs.is_empty()
                 && task.prs.iter().all(merged)
                 && leaves_no_open(task)
                 && task.unstick.is_none()
