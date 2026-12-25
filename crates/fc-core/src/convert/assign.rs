@@ -7,7 +7,7 @@ use fc_domain::decision::{BoundedEntry, DraftSubject};
 use fc_domain::model::{FixReason, JobKind, ReviewSubject, TaskKind, TasklessWork};
 use fc_domain::payload::JudgmentRecorded;
 use fc_domain::state::{Attempt, Job, Owner, State, Task, Wait};
-use fc_domain::{AttemptRef, RepoName};
+use fc_domain::{AttemptRef, RepoName, knobs};
 use fc_proto::hostlink::v1 as pb;
 
 /// The daemon's scripted runtime (`fc-fake-runtime`).
@@ -21,6 +21,7 @@ pub enum Assigned<'a> {
     Fix(fixer::Round<'a>),
     Research(research::Order<'a>),
     Review {
+        state: &'a State,
         subject: &'a ReviewSubject,
         wait: &'a Wait,
         /// The row that the PR belongs to.
@@ -70,10 +71,12 @@ impl<'a> Assigned<'a> {
                         repo,
                         priority: state.priority_of(job),
                         wait,
+                        defaults_apply: knobs::DEFAULTS_APPLY,
                     })
                 };
                 Some(match &job.work {
                     TasklessWork::Review { subject } => Self::Review {
+                        state,
                         subject,
                         wait,
                         row: state.row_of(&subject.pr_ref()),
@@ -164,12 +167,14 @@ pub fn assign(
             (JobKind::Research, prompt, worktree)
         }
         Assigned::Review {
+            state,
             subject,
             wait,
             row,
             last_verdict,
         } => {
-            let (prompt, worktree) = review::run(at.job_id, subject, wait, row, last_verdict);
+            let (prompt, worktree) =
+                review::run(at.job_id, state, subject, wait, row, last_verdict);
             (JobKind::Review, prompt, worktree)
         }
         Assigned::Draft(order) => {

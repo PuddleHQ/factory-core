@@ -1,6 +1,5 @@
 //! Flow 2 §8: what a mark does to the tasks that need the decision, and the
-//! alert on those that run on. Nothing raises a decision yet, so each test
-//! records one itself.
+//! alert on those that run on. Each test records the question itself.
 
 mod common;
 use common::decisions::*;

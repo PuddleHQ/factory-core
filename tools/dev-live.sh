@@ -60,6 +60,12 @@ token_entry() {
   printf '[[operator_tokens]]\nactor = "%s"\nhash = "%s"\n' "$1" "$("$bin/factory-core" token-hash <"$live/$2")"
 }
 
+# The [[tiers.$1]] entry. `complex` is the tier of the reviews, the drafters, the
+# judges and the investigators, and `frontier` that of the research rows.
+tier() {
+  printf '[[tiers.%s]]\nruntime = "claude-cli"\nmodel = "opus"\npool = "subscription"\n' "$1"
+}
+
 write_configs() {
   umask 077
   local name
@@ -91,11 +97,21 @@ $(token_entry user user.token)
 runtime = "claude-cli"
 model = "sonnet"
 pool = "subscription"
+
+$(tier complex)
+
+$(tier frontier)
 EOF
   elif ! grep -q '^actor = "user"' "$live/core.toml"; then
     echo "core.toml has no token of the user, so nobody can set a STOP. Add this and restart the core:"
     token_entry user user.token
   fi
+  for name in complex frontier; do
+    if ! grep -q "^\[\[tiers\.$name\]\]" "$live/core.toml"; then
+      echo "core.toml names no runtime for \`tiers.$name\`, so work of that tier waits. Add this and restart the core:"
+      tier "$name"
+    fi
+  done
   if [[ ! -f $live/daemon.toml ]]; then
     cat >"$live/daemon.toml" <<EOF
 core_url = "https://127.0.0.1:$port"

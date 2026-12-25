@@ -126,8 +126,6 @@ the first row, and raises `RULES_VERSION`. F4 was the switch of unit 9. D9 is th
 
 - **D10** (#150) and **D5** land, as above. **D11** is in work: the kind `research`, which only reads, and the
   gate `judge`, which holds work of the tier `frontier` when the pool says `judge`.
-- **D9, the raise.** A worker's result gets `questions[]` (at most 5) and `follow_ups[].needs`. The core then
-  raises a decision, and a follow-up inherits the needs and rulings of its row.
 - **D12, the holds.** `core decision steer` and `core decision defer`, and the end of a hold when the task that
   it waits for ends.
 - **D13, the proof.** A fault run from question to launch and from `block` to merge, a random walk over the
@@ -136,36 +134,31 @@ the first row, and raises `RULES_VERSION`. F4 was the switch of unit 9. D9 is th
 
 **The order.** #150, #151, then D5. F7, D11 and the landing leftovers follow in the order in which their
 reviews end. F6 can start as soon as a slot is free, on the head of F7, whose investigator files it extends. D12 needs
-D11. Both F6 and D12 are best before D9, and each must raise `RULES_VERSION` if it comes after. D9 comes after D5 and
-its conditions below. Then F8, and D13 last. Unit 11 (replacing a
+D11. F6 and D12 each raise `RULES_VERSION`, because they come after D9. Then F8, and D13 last. Unit 11 (replacing a
 ruling) goes directly after unit 10, because until then nobody can swap an answer for another one.
 
-### Before D9 lands
+### Questions of workers
 
-D9 lets the factory ask questions, so the dark rules start to decide. Each of these comes first:
+Since D9 a worker's result can ask a person a question, and the rules for decisions are live.
 
-1. D5 and D10 are on `master`.
-2. **`DEFAULTS_APPLY` is settled.** See [question 1](#open). The branch of D5 has it `true`.
-3. **A fix row takes over the `needs` of its owner.** Today `rules/rounds.rs` creates it with none, so a
-   repair could build on an option that waits for the user.
-4. **One start of the real `claude` with the exact schema of the drafter, and one with that of the judge.** A schema
-   that it refuses ends every run at its start, and no `pattern` of this repo has been in a live run. The
-   way out is to drop the patterns `LINE`, `NAME` and `TRIMMED` in `convert/drafter.rs`. The core checks the
-   same things.
-5. **D9 itself** has to do these:
-   - give a new decision a number above every `D-<n>` in the state, the `needs` of old rows included, and
-     compare the numbers and not the text;
-   - ask `State::needed_decision` before it creates a row that needs a decision, and refuse one that closed
-     with no option;
-   - refuse a question with `held_until` until D12 is there, because posting a draft does not apply it;
-   - refuse a result over the limits, with a test, because nothing else shows a missing check;
-   - close decisions only through `Decision::close`, which comes with D10;
-   - add its scenes, a judge and a default included, to `every_run()` in the replay tests, raise
-     `RULES_VERSION` and record the log again.
+- **Nothing notifies anybody.** `core status` has a line such as "2 questions wait for a person". `core decision
+  next` prints the first one with its options, and `core decision answer` answers it. Look at it at each check.
+- **The config of an instance needs `[[tiers.complex]]`** for the drafter and the judge, **and
+  `[[tiers.frontier]]`** for a research row. A config from before has neither. The work then waits, and the
+  alert `unfittable` names the tier. `tools/dev-live.sh postgres` writes both into a new `core.toml` and prints them for an old one.
+
+**The start with the real `claude` is done** (2.1.355, 2026-12-25) with the schemas of now: it took those of the worker, the
+drafter and the judge with their patterns, and gave valid results over a whole made-up scene. A
+schema that `claude` refuses ends every run at its start, so do it again when a schema gets a new
+word or pattern. The way out is to drop the patterns `LINE`, `NAME` and `TRIMMED` in `convert/drafter.rs`. The core checks
+the same things. This writes the schemas and the pages to `target/tmp/claude-start/`:
+
+```sh
+cargo nextest run -p fc-core --test drafter --run-ignored only --no-capture
+```
 
 What the parts beside D9 have to do:
 
-- **D11** adds `research` to `carries_out` in `entry.rs` and to the drafter's schema.
 - **D12** replaces the `held_until` check in `rules/gate.rs` (comes with D5), applies a hold when a draft is
   posted, and keeps the refusal of a redraft while a decision is held (built with D8, `decision/commands.rs`).
 - **D12** clears the alert `decision-draft-failed`, or raises it again, when a hold starts or ends, because its text
@@ -197,7 +190,7 @@ run has to look at:
   pull request (#126).
 - **J110 and J112**: a run reads no `CLAUDE.md` from above its worktree, and `brief_update` works from a real run.
 - **More than one slot, and a host that is lost.**
-- **The schemas of the drafter and the judge**, as in the list above, and the investigator (F7).
+- **A question from end to end**, and the investigator (F7). The schemas have had their [start](#questions-of-workers).
 - The leftovers of the [skeleton setup](#leftovers-of-the-skeleton-setup). The usage-limit hit (J90) needs the user's yes.
 
 To run one: `tools/dev-live.sh` starts a local instance. Give each its own worktree, and set `FC_PORT`,
@@ -285,7 +278,7 @@ says "keep", the driver recommends the default.
 
 | # | question | the default in use | recommendation |
 |---|---|---|---|
-| 1 | May the factory act on its own decisions that are easy to undo, before an answer can be replaced (unit 11)? Until then a person can stop such a default, and the user can only keep it, not swap it | nothing on `master` raises a decision. In the branch of D5 `DEFAULTS_APPLY` is `true`, so from D9 on the answer would be yes | **not until unit 11.** Set `DEFAULTS_APPLY` in `knobs.rs` to `false` before D9 lands. Drafts and judges go on, and each decision waits for a person. A later change raises `RULES_VERSION` |
+| 1 | May the factory act on its own decisions that are easy to undo, before an answer can be replaced (unit 11)? Until then a person can stop such a default, and the user can only keep it, not swap it | no. `DEFAULTS_APPLY` in `knobs.rs` is `false` since D9. Drafts and judges go on, and each decision waits for a person | **not until unit 11.** To allow it, set the constant to `true`, raise `RULES_VERSION` and record the log of the rules again |
 | 2 | Does a STOP on a host tag also hold repairs? A hard one does since 2026-12-25 | a repair avoids a stopped host while another can take it, and else runs there (F4-J80) | **yes, hold them.** The purpose of that STOP is to free the host |
 | 3 | May the factory repair a rejected pull request by itself, at most 3 times, ahead of other work and past the pacing? Asked on 2026-12-24. The driver's log has no answer | yes, since #147. `core stop set --scope repairs` stops it | keep |
 | 4 | Does a task stop by itself after many handovers? ([flow 5](docs/flows/flow-05-jobs-and-runtimes.md#12-open-questions)) | no. An alert comes at the fifth | keep |

@@ -246,6 +246,9 @@ pub struct Order<'a> {
     /// That of the job: P1 while a task waits for the decision (F2-J3).
     pub priority: Priority,
     pub wait: &'a Wait,
+    /// Whether the core can follow a recommendation that no person chose
+    /// ([`knobs::DEFAULTS_APPLY`]).
+    pub defaults_apply: bool,
 }
 
 impl<'a> Order<'a> {
@@ -436,6 +439,19 @@ fn what_happens(order: Order<'_>) -> String {
     } else {
         String::new()
     };
+    if !order.defaults_apply {
+        return format!(
+            "## What happens with your draft\n\n\
+             The factory checks the entry. Then somebody chooses one of its options, and no work \
+             starts before that. The grade of the option that you recommend says who that is:\n\n\
+             - `easy`: the driver, who runs the factory for the user.\n\
+             - `moderate`: the driver too, once another run has judged the draft.\n\
+             - `fundamental`: only the user. The user also decides when any option, recommended or \
+             not, has an `irreversible_class`.\n\n\
+             So grade what is true. A wrong `easy` keeps a choice from the user that is the user's to \
+             make. When you doubt between two grades, take the harder one.{is_the_users}\n\n"
+        );
+    }
     format!(
         "## What happens with your draft\n\n\
          The factory checks the entry. The grade of the option that you recommend then says who \
@@ -516,7 +532,9 @@ fn the_entry(order: Order<'_>) -> String {
          - `id`: a short name, such as `A`.\n  \
          - `title`: the option in a few words.\n  \
          - `summary`: what is done, and what follows from it for the user.\n  \
-         - `effort_days`: the days of work to carry it out, such as 0.5. It goes from 0 to {effort_max}.\n  \
+         - `effort_days`: how long the runs of the factory need to carry it out, and not a person, in days \
+         of 24 hours. A run works without a break. So a small change of one file with its test is about \
+         0.02, which is half an hour. It goes from 0 to {effort_max}.\n  \
          - `reversibility`: how much work it is to undo the option later, once other work was built \
          on it. {GRADES}\n  \
          - `why`: the reason of that grade, in at most {text_max} bytes as JSON.\n  \

@@ -713,24 +713,6 @@ fn an_unstick_past_a_suspended_ruling_records_none() {
     assert_eq!(row(&sim, 1).ran_with, []);
 }
 
-/// No result makes a decision yet, so in a real log nothing is carried out. The
-/// change that raises questions takes this test out.
-#[test]
-fn no_result_makes_a_row_that_a_ruling_carries() {
-    let outcomes = [
-        json!({"outcome": "finish", "questions": [{"key": "q1", "question": "which?"}]}),
-        json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"}),
-    ];
-    for outcome in outcomes {
-        let (mut sim, at) = Sim::running();
-
-        sim.input(result(at, worker_payload(&outcome), None));
-
-        assert_eq!(sim.state.decisions.len(), 0);
-        assert!(sim.state.tasks.values().all(|row| row.rulings.is_empty()));
-    }
-}
-
 // ---------- random orders ----------
 
 /// Three decisions move in any order beside rows that wait for them, runs that

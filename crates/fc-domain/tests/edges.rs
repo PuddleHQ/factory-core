@@ -68,7 +68,7 @@ fn finish(sim: &mut Sim, n: u64) -> Vec<EventBody> {
 /// The work of row `n` goes on in a follow-up that waits for a decision.
 fn finish_undecided(sim: &mut Sim, n: u64) -> Vec<EventBody> {
     let payload =
-        worker_payload(&json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"}));
+        worker_payload(&json!({"outcome": "finish-needs-decision", "needs_decision": "q1"}));
     sim.input(result(sim.current(n), payload, None))
 }
 
@@ -122,12 +122,18 @@ fn one_waits() -> Sim {
 fn an_edge_follows_the_row_that_finishes_the_work() {
     let mut sim = one_waits();
     let payload =
-        worker_payload(&json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"}));
+        worker_payload(&json!({"outcome": "finish-needs-decision", "needs_decision": "q1"}));
 
     let decisions = sim.input(result(sim.current(1), payload, None));
 
     let undecided = Binding::Needs {
         decisions: ["D-1".into()].into(),
+    };
+    // No tier has a runtime for the drafter of the decision.
+    let drafter = *sim.state.jobs.keys().next_back().unwrap();
+    let no_tier = Binding::Runtime {
+        runtime: None,
+        tags: Tags::default(),
     };
     assert_eq!(
         on_edges(decisions),
@@ -135,6 +141,7 @@ fn an_edge_follows_the_row_that_finishes_the_work() {
             moved(2, 1, &[3], DepCause::FinishedBy),
             row_held(2, deps(&[3])),
             row_held(3, undecided),
+            job_held(drafter.0, no_tier),
         ]
     );
     assert_eq!(sim.task_state(2), queued(None));
@@ -770,7 +777,10 @@ fn every_edge_of_a_random_graph_ends_where_the_model_puts_it() {
             assert_eq!(edges, walk.model.edges, "{at}");
             assert!(!walk.model.has_cycle(&edges), "{at}");
             assert_eq!(decide(&walk.state), Ok(vec![]), "{at}");
-            let raised: BTreeSet<Alert> = walk.state.alerts.iter().cloned().collect();
+            // No tier has a runtime here, so each row also has an alert for that.
+            let raised = walk.state.alerts.iter();
+            let raised = raised.filter(|alert| alert.kind != AlertKind::Unfittable);
+            let raised: BTreeSet<Alert> = raised.cloned().collect();
             assert_eq!(raised, walk.model.lost(), "{at}");
             for row in walk.state.tasks.values() {
                 if row.state == TaskState::QUEUED {

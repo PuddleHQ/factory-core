@@ -734,13 +734,24 @@ pub(super) fn state_in_words(state: &TaskState) -> String {
     }
 }
 
+/// A day of a run of the factory has 24 hours (F2-J143).
 fn effort_in_words(days: &Number) -> String {
-    let days = days.as_f64().unwrap_or_default().to_string();
-    match days.as_str() {
-        "0" => "It takes no work".to_owned(),
-        "1" => "It takes about 1 day of work".to_owned(),
-        _ => format!("It takes about {days} days of work"),
+    let days = days.as_f64().unwrap_or_default();
+    if days <= 0.0 {
+        return "It takes no work".to_owned();
     }
+    let minutes = (days * 24.0 * 60.0).round();
+    let hours = (minutes / 60.0).round();
+    let (count, unit) = if minutes < 60.0 {
+        (minutes.max(1.0), "minute")
+    } else if hours < 24.0 {
+        (hours, "hour")
+    } else {
+        (days.max(1.0), "day")
+    };
+    let count = count.to_string();
+    let plural = if count == "1" { "" } else { "s" };
+    format!("It takes the factory about {count} {unit}{plural}")
 }
 
 fn grade_in_words(grade: Grade) -> &'static str {

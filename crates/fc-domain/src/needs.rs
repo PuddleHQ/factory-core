@@ -38,7 +38,8 @@ impl State {
     /// The decisions that the row waits for. One that closed as a duplicate has
     /// the name of the one that replaced it. An id that no decision has is
     /// never in force.
-    pub(crate) fn unmet_needs(&self, row: &Task) -> BTreeSet<DecisionId> {
+    #[must_use]
+    pub fn unmet_needs(&self, row: &Task) -> BTreeSet<DecisionId> {
         let unmet = row
             .needs
             .iter()

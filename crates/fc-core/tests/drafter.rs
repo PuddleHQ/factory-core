@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "drafter/judge.rs"]
 mod judge;
+#[path = "drafter/worker.rs"]
+mod worker;
 
 const REPO: &str = "acme/widgets";
 const DRAFTER: JobId = JobId(20);
@@ -195,8 +197,17 @@ impl Core {
     }
 
     fn assign(&self, job_id: JobId) -> pb::Assign {
-        let work = Assigned::of(&self.0, &self.0.jobs[&job_id]).expect("work to assign");
+        self.assign_with(job_id, knobs::DEFAULTS_APPLY)
+    }
+
+    /// With the default gate open or shut, whatever `DEFAULTS_APPLY` says.
+    fn assign_with(&self, job_id: JobId, defaults_apply: bool) -> pb::Assign {
+        let mut work = Assigned::of(&self.0, &self.0.jobs[&job_id]).expect("work to assign");
         assert_eq!(work.repo(), Some(&REPO.into()));
+        if let Assigned::Draft(order) | Assigned::Judge(order, _) = &mut work {
+            assert_eq!(order.defaults_apply, knobs::DEFAULTS_APPLY);
+            order.defaults_apply = defaults_apply;
+        }
         let attempt = &self.0.jobs[&JobId(5)].attempts[0];
         let at = AttemptRef { job_id, attempt: 1 };
         let remote = "/srv/remote.git".into();
@@ -387,11 +398,58 @@ fn full() -> Core {
 
 #[test]
 fn the_prompt_of_a_first_draft_is_the_golden_one() {
-    let sent = full().draft(1);
+    let mut core = full();
+    core.taskless(DRAFTER, drafter(1));
+    let page = core.assign_with(DRAFTER, false).rendered_prompt;
 
-    assert_eq!(sent.prompt, PROMPT);
+    assert_eq!(page, PROMPT);
     // F5-J33: a branch can be named like a file that the runtime would read.
-    assert!(!sent.prompt.contains("branch"));
+    assert!(!page.contains("branch"));
+}
+
+/// F2-J135: the page says who chooses, whether or not the core can follow a
+/// recommendation by itself.
+#[test]
+fn a_drafter_is_told_whether_the_core_can_follow_its_recommendation() {
+    let mut core = full();
+    core.taskless(DRAFTER, drafter(1));
+    let page = |defaults_apply| core.assign_with(DRAFTER, defaults_apply).rendered_prompt;
+    let (shut, open) = (page(false), page(true));
+
+    let part = |page: &str| {
+        let (_, rest) = page
+            .split_once("## What happens with your draft\n\n")
+            .expect("the part");
+        rest.split_once("\n\n## ")
+            .expect("a next part")
+            .0
+            .to_owned()
+    };
+    assert_eq!(
+        part(&shut),
+        "The factory checks the entry. Then somebody chooses one of its options, and no work starts \
+         before that. The grade of the option that you recommend says who that is:\n\n\
+         - `easy`: the driver, who runs the factory for the user.\n\
+         - `moderate`: the driver too, once another run has judged the draft.\n\
+         - `fundamental`: only the user. The user also decides when any option, recommended or not, \
+         has an `irreversible_class`.\n\n\
+         So grade what is true. A wrong `easy` keeps a choice from the user that is the user's to \
+         make. When you doubt between two grades, take the harder one."
+    );
+    assert_eq!(
+        part(&open),
+        "The factory checks the entry. The grade of the option that you recommend then says who \
+         decides:\n\n\
+         - `easy`: nobody has to. The factory can follow your recommendation with nobody asked, and \
+         start work on it.\n\
+         - `moderate`: another run judges it. If that run agrees, the factory can follow it in the \
+         same way. If not, it waits until somebody decides.\n\
+         - `fundamental`: the user decides. The user also decides when any option, recommended or \
+         not, has an `irreversible_class`.\n\n\
+         So grade what is true, and not what gets the decision through. A wrong `easy` can start work \
+         that nobody has looked at. When you doubt between two grades, take the harder one."
+    );
+    assert_eq!(shut.replace(&part(&shut), &part(&open)), open);
 }
 
 /// F2-J43: a text that a run or a person wrote stands in no prompt.

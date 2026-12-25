@@ -339,8 +339,11 @@ async fn a_worker_is_assigned_the_tools_and_the_result_schema_of_flow_5() {
     let parsed = parse_worker_result(&smallest).expect("the core accepts the smallest result");
     assert_eq!(parsed.outcome, Outcome::Finish { branch: None });
 
-    let fullest = parse_worker_result(&instance(&schema, true))
-        .expect("the core accepts a result that fills every field");
+    let mut fullest = instance(&schema, true);
+    fullest["questions"][0]["key"] = json!("q1");
+    fullest["questions"][0]["question"] = json!("which store?");
+    let fullest =
+        parse_worker_result(&fullest).expect("the core accepts a result that fills every field");
     assert_eq!(
         fullest.outcome,
         Outcome::Finish {
@@ -351,6 +354,7 @@ async fn a_worker_is_assigned_the_tools_and_the_result_schema_of_flow_5() {
         }
     );
     assert_eq!(fullest.follow_ups.len(), 1);
+    assert_eq!(fullest.questions.len(), 1);
     assert_eq!(
         fullest.brief_final.verified,
         [Claim {
@@ -712,7 +716,7 @@ async fn a_row_waits_for_the_task_that_does_the_work_of_the_one_it_named() {
     add_row(&h, "undecided", None).await;
     add_row(&h, "after the undecided", Some("T-4")).await;
     let duplicate = json!({"outcome": "hold", "hold": {"reason": "duplicate", "of_task": "T-2"}});
-    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"});
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
 
     let _daemon = enrol_host(&mut h, &[("T-1", duplicate), ("T-4", undecided)]).await;
     let ended = |n: u64| move |e: &fc_domain::Event| matches!(&e.body, EventBody::TaskStateChanged(c) if c.task_id == TaskId(n) && c.to.is_terminal());
@@ -740,7 +744,7 @@ async fn a_row_waits_for_the_task_that_does_the_work_of_the_one_it_named() {
     let status = h.cli(&["status"]).await.unwrap();
     for line in [
         "task T-5 [P2] queued held: \"waits for T-6\" \"after the undecided\"\n",
-        "task T-6 [P2] queued held: \"waits for decision D-1 (no decision has this id)\" \"undecided\"\n",
+        "task T-6 [P2] queued held: \"waits for decision D-1 (draft 1 is not written yet)\" \"undecided\"\n",
     ] {
         assert!(status.contains(line), "{status}");
     }
@@ -1334,10 +1338,9 @@ async fn the_queue_says_in_its_order_why_each_task_waits() {
     );
 }
 
-/// Flow 2 §8, through the CLI. Nothing raises a decision yet, so a real core
-/// has none to answer.
+/// Flow 2 §8, through the CLI: nobody asked anything, so there is nothing to answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_real_core_knows_no_decision_yet() {
+async fn a_core_that_was_asked_nothing_has_no_decision_to_answer() {
     let mut h = Harness::new().await;
     h.start(None).await;
     let before = h.events().await.len();

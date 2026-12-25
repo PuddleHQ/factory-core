@@ -32,6 +32,7 @@ pub(crate) mod hosts;
 pub(crate) mod investigator;
 pub(crate) mod judges;
 pub(crate) mod landing;
+mod raise;
 pub(crate) mod repair_holds;
 mod research;
 pub(crate) mod reviews;
@@ -57,7 +58,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 32;
+pub const RULES_VERSION: u32 = 33;
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another
@@ -140,7 +141,7 @@ fn at(job: &Job, attempt: &Attempt) -> AttemptRef {
 }
 
 /// The wire name of a closed-set value, for an alert's detail.
-fn name<T: Serialize>(value: T) -> String {
+pub(crate) fn name<T: Serialize>(value: T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         _ => String::new(),
@@ -279,6 +280,27 @@ fn death(
     usage_reset: Option<Timestamp>,
 ) -> Batch {
     let counted = cause.counts();
+    death_that(
+        counted,
+        state,
+        job,
+        attempt,
+        cause,
+        attested_by,
+        usage_reset,
+    )
+}
+
+/// [`death`], for a caller that knows better than the cause whether it counts.
+fn death_that(
+    counted: bool,
+    state: &State,
+    job: &Job,
+    attempt: &Attempt,
+    cause: Cause,
+    attested_by: AttestedBy,
+    usage_reset: Option<Timestamp>,
+) -> Batch {
     let classified = |next_attempt_at| {
         EventBody::DeathClassified(DeathClassified {
             at: at(job, attempt),
@@ -295,7 +317,7 @@ fn death(
         out.push(finished(job, JobOutcome::Cancelled));
         return out;
     }
-    let capped = cap_reached(job, attempt, cause);
+    let capped = cap_reached(job, attempt, cause, counted);
     let wait = match &job.owner {
         Owner::Task { .. } => {
             let mut out = vec![classified(None)];
@@ -335,9 +357,9 @@ fn death(
 /// Why the job gets no further attempt after this death, if it gets none: the
 /// third counted death, when two relaunches are spent (§7.3), or, for a job
 /// without a task, the fifth start in a row that its hosts missed (F5-J62).
-fn cap_reached(job: &Job, attempt: &Attempt, cause: Cause) -> Option<String> {
+fn cap_reached(job: &Job, attempt: &Attempt, cause: Cause, counted: bool) -> Option<String> {
     let deaths = job.counted_deaths + 1;
-    if cause.counts() && deaths > knobs::RELAUNCH_MAX {
+    if counted && deaths > knobs::RELAUNCH_MAX {
         return Some(format!("{deaths} counted deaths"));
     }
     let Owner::Own { .. } = job.owner else {

@@ -1027,7 +1027,10 @@ a plain directory, and the runtime starts in it. The directory holds:
   verdict, and each finding with its id (**judgment**, F5-J44);
 - `task.txt`, for a `review`: `Worktree.task_text`. It holds the title and
   the text of the row that owns the PR, between words of the core that say what
-  they are (**judgment**, F5-J45). Without it the reviewer cannot say that a
+  they are (**judgment**, F5-J45). When there is more to know, four parts follow the text: the options that
+  hold for the task, those of other tasks of the same work, its questions with no answer, and the parts that other tasks have
+  (**judgment**, F2-J142). Each has at most 30 KiB. When options are longer than that together, each of
+  them is cut, and none is left out. Without the file the reviewer cannot say that a
   change does the wrong thing well. The text is not always the operator's: a
   follow-up's comes from a worker's result, and a planned row's from the
   planner. So it is a file for the same reason as the others.
@@ -1180,7 +1183,7 @@ branch from the owner's on the same host (F5-J110, above).
 | `queue-removal.txt` | GitHub's word for the removal | the reason is `queue-removal` and GitHub gave one |
 | `queue-checks.txt` | the name and the run id of each check that did not pass on the commit of the queue | the reason is `queue-removal` and GitHub named one |
 | `checks.txt` | the name and the run id of each required check that fails on the head when the run starts | a check failed, whatever the reason |
-| `task.txt` | the title and the text of the row in `fix_of` | always |
+| `task.txt` | the title and the text of the row in `fix_of`, and the same four parts as for a `review` | always |
 | `task-brief.txt` | the brief of that row | always |
 | `own-brief.txt` | the brief of the fix row, with its `last_failure` | an attempt before this one left one |
 
@@ -1519,7 +1522,9 @@ as the last update (§6).
 **`questions[]`** [MWE] raises decisions
 ([flow 2 §3](flow-02-decisions.md#3-raising-a-question); **judgment**, F2-J2). It
 differs from `brief_final.open_questions`, which is display text that no rule
-reads.
+reads. Built for the kind `worker`: only its schema has the field, and a result of another kind with a
+question is refused (F2-J141). A `held_until` is refused until holds are built (F2-J137), and so is a
+`questions` inside `payload`.
 
 ### 5.2 `worker` and `fixer` payload
 
@@ -1562,7 +1567,7 @@ reads.
 ```
 
 The payload of a `fixer` (schema `fixer/1`) has fewer fields (**judgment**, F5-J120). `branch` and
-`follow_ups` are the ones of a worker:
+`follow_ups` are the ones of a worker, but the follow-ups have no `needs`, because a fixer cannot ask:
 
 ```json
 {
@@ -1583,7 +1588,8 @@ typed field):
 | `finish` | if `branch` is set and the attested remote head equals `branch.head_sha`: open or update the PR (flow 6); `task.pr_linked` adds it to `prs`; the task stays `running` (`waiting-on-pr`) and closes `done` by the computed path when its PRs merge. With no branch: `done` if the brief validates, the row has no PR and no PR intent, and its branch holds no work that is not merged. A row with an open PR stays `running`. Both by the rules below the table | confirmed (flow 1 transitions; core opens PRs, walking-skeleton points); the sha match **judgment** (F5-J13); the `finish` with no branch **judgment** (F5-J60, F5-J83) |
 | `checkpoint` | a planned death: fresh relaunch from the brief, not counted ([§1.11](../05-glossary.md#111-turn_budget)). The typed `outcome: checkpoint` is the only checkpoint signal; there is no text marker | verified + confirmed (D-180); the typed field **judgment** (F5-J21) |
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
-| `finish-needs-decision` | follow-up carrying the context with `needs` on the decision, and where the pushed work is; original `done` with `finished_by` | confirmed (Q1, 2026-12-13) |
+| `finish-needs-decision` | follow-up carrying the context with `needs` on the decision, and where the pushed work is; original `done` with `finished_by`. A name that stands for no decision, or for one that closed with no option, is refused as `unusable-decision` | confirmed (Q1, 2026-12-13); the refusal **judgment** (F2-J131) |
+| `questions[]` | one decision per entry, and its id in place of the key. A result that asks more than the work of its task has left is refused as `question-cap`, which does not count when only the questions of other runs since the launch used them up (F2-J140) | **judgment** (F2-J2, F2-J132) |
 | `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone, and its `needs` and `rulings[]`, with the rulings that the parent ran with added [MWE] ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)). If the parent's goal is no longer `open`, the row goes to the maintenance lane instead of being refused ([flow 11 §6.1](flow-11-generators-goals.md#61-states)). At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; `needs` and `rulings[]` **judgment** (F2-J16, F2-J17); the maintenance lane **judgment** (F11-J28); the cap **judgment** (J123) |
 | fixer | `finish` and `checkpoint` only. The attested branch must be the one of the task in `fix_of`, at `branch.head_sha`, or the result is refused as `unattested-head`. The head must differ from `fix_of.head_sha`, the head the round started on (T-2072), or it is refused as `unmoved-head` (F5-J121). Both refusals count. The row stays `running`, and no PR is opened. The core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
 
@@ -1909,12 +1915,12 @@ words. A row that serves an ingest item has a `verdict` too
   answer what the repo does not.
 - **It needs a model for `tiers.frontier`** in the config. A config from before this kind names none. Such a row then waits
   with the binding `runtime`, and the alert `unfittable` says "`tiers.frontier` names no runtime"
-  (**judgment**, F5-J153).
+  (**judgment**, F5-J153). The same holds for the work of any other tier.
 - **Its directories** are named after its job, so they are cleaned up when the job finishes, as those of a job
   without a task ([flow 6 §8](flow-06-landing.md#8-cleanup), **judgment**, F5-J152). The token only reads
   (§3.9).
 - **Who makes such a row.** An option of a decision can have one ([flow 2 §4](flow-02-decisions.md#4-drafting)).
-  Nothing raises a decision yet, `core task add` refuses the kind, and a follow-up is always a `worker`.
+  `core task add` refuses the kind, and a follow-up is always a `worker`.
 
 ## 6. The brief API
 
@@ -3491,8 +3497,11 @@ The next eight are of 2026-12-23, for the `review` job.
   nothing. The answers are stored with the job. When the verdict of an investigator makes the job go on (§5.3), the
   core forgets them, and asks each host again once the job has ended. Rejected: the id of the task as the key, because a placement
   deletes what is in its directory, and that of a task can hold uncommitted work.
-- **F5-J153** (2026-12-25): a candidate of the tier `frontier` raises `unfittable` while the config names no
-  runtime for that tier, as a repo without a reviewer does (F6-J35). Rejected: a refusal to start, because the
+- **F5-J153** (2026-12-25): a candidate raises `unfittable` while the config names no runtime for its tier, as a
+  repo without a reviewer does (F6-J35). It was first for `frontier` alone. A question waited for ever with no word
+  when `complex` had no runtime, so it holds for each tier. A tier that nothing waits for raises
+  nothing. An investigator raises nothing here, because the alert `relaunch-cap` says it (§5.3). Nor does a review
+  of a repo that requires one, because the alert of the repo says it. Rejected: a refusal to start, because the
   factory can do all other work. Rejected: to run it on `complex`, because the tier is the user's choice of
   model.
 

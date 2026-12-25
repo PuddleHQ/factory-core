@@ -13,7 +13,7 @@ use fc_domain::payload::{
     BranchRead, EffectFailed, EntryAtDisarm, LanderArm, LanderDisarm, LanderDisarmed, PrClose,
     PrClosed, PrReadBack, RepoSettingsApplied, ReviewStatus, TokenMinted, TokenRevoked,
 };
-use fc_domain::result::parse_worker_result;
+use fc_domain::result::Taken;
 use fc_domain::state::{Close, FailingEffect, State};
 use fc_domain::{Actor, AttemptRef, EventBody, Intent, PrRef, RepoName, TaskId};
 use fc_github::{ArmState, ClosedPr, GitHub, GitHubError, NewPr};
@@ -516,7 +516,7 @@ fn pr_text(state: &State, task_id: TaskId) -> (String, String) {
     };
     let pr = state.current_attempt(task).and_then(|(_, attempt)| {
         let received = attempt.result.as_ref()?;
-        parse_worker_result(&received.payload).ok()?.pr
+        Taken(&received.payload).pr()
     });
     let mut body = pr.map(|p| p.body_md).unwrap_or_default();
     let verified = serde_json::to_value(&task.brief)

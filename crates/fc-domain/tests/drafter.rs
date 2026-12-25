@@ -1,5 +1,5 @@
-//! Flow 2 §4: the job that writes a draft of a decision. Nothing raises a
-//! decision yet, so each test records one itself.
+//! Flow 2 §4: the job that writes a draft of a decision. Each test records the
+//! question itself. `raise.rs` has the ones that a run asks.
 
 #![expect(
     clippy::panic,
@@ -181,8 +181,8 @@ fn a_draft_never_gets_a_second_job() {
     assert_eq!(drafters(&failed), [of(J, "D-1", 1, JobState::Failed)]);
 }
 
-/// No rule raises a decision yet, so another version of the rules left it in this
-/// log. The boot of this version orders the drafter. From there on a replay
+/// The question has no result that asked it, so another version of the rules left it
+/// in this log. The boot of this version orders the drafter. From there on a replay
 /// decides all of it again, and makes the same jobs.
 #[test]
 fn a_replay_makes_the_same_drafters() {
@@ -751,34 +751,4 @@ fn the_alerts_on_a_drafter_end_with_its_decision() {
 
         assert!(!told(sim, kind), "{kind:?}");
     }
-}
-
-/// D3 is dark: until a result can ask a question, none raises a decision, and
-/// so nothing makes a drafter.
-#[test]
-fn no_result_raises_a_decision() {
-    let mut sim = ready();
-    let question = json!([{"key": "q1", "question": "which store?", "context": "both work"}]);
-    let follow_up = json!([{"name": "a", "text": "b", "footprint": {"files": [], "area": ""},
-        "required_tags": [], "needs": ["q1"]}]);
-    for (n, payload) in [
-        json!({"outcome": "finish", "questions": question, "follow_ups": follow_up}),
-        json!({"outcome": "checkpoint", "questions": question}),
-        json!({"outcome": "finish-needs-decision", "needs_decision": "q1", "questions": question}),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let row = sim.start_row(without_area(n as u64 * 100 + 1));
-        sim.input(result(row, worker_payload(payload), None));
-    }
-    let review = start_placed_review(&mut sim, head(7, HEAD));
-    let payload = json!({"verdict": "pass", "summary": "", "questions": question});
-    sim.input(result(review, review_result(&payload), None));
-
-    let of_decisions = sim.log.iter().map(|event| event.body.type_name());
-    let of_decisions = of_decisions.filter(|name| name.starts_with("decision."));
-    assert_eq!(of_decisions.count(), 0);
-    assert_eq!(sim.state.decisions.len(), 0);
-    assert_eq!(drafters(&sim), []);
 }

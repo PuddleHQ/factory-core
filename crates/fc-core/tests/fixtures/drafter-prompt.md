@@ -21,13 +21,13 @@ Look through `other-decisions.txt` before you write. When a decision in it asks 
 
 ## What happens with your draft
 
-The factory checks the entry. The grade of the option that you recommend then says who decides:
+The factory checks the entry. Then somebody chooses one of its options, and no work starts before that. The grade of the option that you recommend says who that is:
 
-- `easy`: nobody has to. The factory can follow your recommendation with nobody asked, and start work on it.
-- `moderate`: another run judges it. If that run agrees, the factory can follow it in the same way. If not, it waits until somebody decides.
-- `fundamental`: the user decides. The user also decides when any option, recommended or not, has an `irreversible_class`.
+- `easy`: the driver, who runs the factory for the user.
+- `moderate`: the driver too, once another run has judged the draft.
+- `fundamental`: only the user. The user also decides when any option, recommended or not, has an `irreversible_class`.
 
-So grade what is true, and not what gets the decision through. A wrong `easy` can start work that nobody has looked at. When you doubt between two grades, take the harder one.
+So grade what is true. A wrong `easy` keeps a choice from the user that is the user's to make. When you doubt between two grades, take the harder one.
 
 ## Write for a person
 
@@ -42,7 +42,7 @@ The factory refuses an entry that breaks a rule of this section, and another run
   - `id`: a short name, such as `A`.
   - `title`: the option in a few words.
   - `summary`: what is done, and what follows from it for the user.
-  - `effort_days`: the days of work to carry it out, such as 0.5. It goes from 0 to 365.
+  - `effort_days`: how long the runs of the factory need to carry it out, and not a person, in days of 24 hours. A run works without a break. So a small change of one file with its test is about 0.02, which is half an hour. It goes from 0 to 365.
   - `reversibility`: how much work it is to undo the option later, once other work was built on it. `easy`: one small change takes it back, and nothing is lost. `moderate`: it takes several changes, or work that was built on it has to be done again. `fundamental`: it sets the direction of the product or of its design, so to undo it is to start that part over. This holds also when the change itself is small.
   - `why`: the reason of that grade, in at most 8000 bytes as JSON.
   - `irreversible_class`: what the option does that no later work can undo. `outward`: it sends or publishes something to people outside the factory. `paid`: it spends money, or uses something that costs money. The runs and builds that carry the option out do not count. A dearer model, a larger machine, a higher limit on spending or a new paid service for the factory does count. `user-data`: it deletes data of users. `security-model`: it changes who may do or see what, or how that is guarded. `credentials`: it makes, changes or hands out a password, a key or a token. `null`: none of these. A new repo of the factory is none of them. This is another question than the grade, so fill in both.

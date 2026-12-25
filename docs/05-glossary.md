@@ -806,7 +806,9 @@ Two levels. Per option, every non-simple decision states effort and
 it.
 
 **The grade of the recommended option gates the default** (confirmed 2026-12-22;
-[flow 2 §5](flows/flow-02-decisions.md#5-the-default-gate)):
+[flow 2 §5](flows/flow-02-decisions.md#5-the-default-gate)). **The gate is shut for now**: until the user
+allows it, no default applies, and each decision below waits for a person
+([F2-J135](flows/flow-02-decisions.md#13-judgments-introduced-by-this-flow)).
 
 | recommended option | what happens |
 |---|---|

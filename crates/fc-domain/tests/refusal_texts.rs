@@ -9,6 +9,7 @@
 //! person reads them, so they can become clearer, with the flow that has them.
 #![expect(
     clippy::unwrap_used,
+    clippy::indexing_slicing,
     reason = "test support: a panic is how a test fails"
 )]
 
@@ -17,9 +18,14 @@ use common::decisions::*;
 use common::drafts::*;
 use common::*;
 use fc_domain::decision::{ClosedAs, DecisionSource, DecisionState, Person, Rating};
-use fc_domain::model::{JobOutcome, Priority, TaskState, TransitionCause};
+use fc_domain::model::{
+    JobOutcome, Priority, ResultRefusal, TaskState, TransitionCause, WorkerOutcome,
+};
 use fc_domain::payload::*;
-use fc_domain::result::{parse_judge_result, parse_review_result, parse_worker_result};
+use fc_domain::result::{
+    FixerEnd, parse_drafter_result, parse_fixer_result, parse_judge_result, parse_research_result,
+    parse_review_result, parse_worker_result,
+};
 use fc_domain::*;
 use serde_json::{Value, json};
 
@@ -101,6 +107,238 @@ fn the_other_texts_of_a_refused_worker_result_are_the_skeletons() {
             "invalid type: null, expected struct BriefFinal",
             "schema \"worker/2\", expected \"worker/1\"",
         ]
+    );
+}
+
+/// Why the core refuses a worker's result with these questions.
+fn questions(questions: &Value) -> String {
+    let mut payload = worker_payload(&json!({"outcome": "finish"}));
+    payload["questions"] = questions.clone();
+    parse_worker_result(&payload).unwrap_err()
+}
+
+/// A run is told of every fault at once (F2-J131).
+#[test]
+fn the_texts_of_refused_questions_name_every_fault() {
+    let one = |changes: Value| {
+        let mut question = asked("q1");
+        for (name, value) in changes.as_object().unwrap() {
+            question[name] = value.clone();
+        }
+        questions(&json!([question]))
+    };
+    let no_word = "is not a word of at most 40 letters, digits, `.`, `_` and `-` that begins with a \
+                   letter or a digit";
+    let held = "`held_until` is not possible yet, so leave it out: when a part of the work has to \
+                wait for another task first, name that task in the `deps` of its follow-up";
+    // A text of `n` characters has two quotes more as JSON, and a list four.
+    let long = |n: usize| json!("x".repeat(n));
+
+    assert_eq!(
+        [
+            questions(&json!("q1")),
+            questions(&json!(vec![asked("q1"); 6])),
+            questions(&json!([asked("q1"), "which store?", asked("q1")])),
+            questions(&json!([{}])),
+            one(json!({"key": "a b", "question": 7, "context": null, "options_seen": "x"})),
+            one(json!({"key": "D-7", "question": " \u{200b}\n"})),
+            one(json!({"held_until": "T-12"})),
+            one(json!({"question": long(7_999), "context": long(8_000)})),
+            one(json!({"options_seen": [long(7_997)]})),
+        ],
+        [
+            "`questions` is not a list".to_owned(),
+            "questions has 6 entries, at most 5".to_owned(),
+            "question 2: it is not an object; question 3: `key` \"q1\" is the key of another \
+             question"
+                .to_owned(),
+            "question 1: `key` is missing, `question` is missing, `context` is missing".to_owned(),
+            format!(
+                "question 1: `key` \"a b\" {no_word}, `question` is not a text, `context` is \
+                 missing, `options_seen` is not a list of texts"
+            ),
+            "question 1: `key` \"D-7\" is the id of a decision, `question` is empty".to_owned(),
+            format!("question 1: {held}"),
+            "question 1: `question` is too long: 8001 bytes as JSON, at most 8000, `context` is too \
+             long: 8002 bytes as JSON, at most 8000"
+                .to_owned(),
+            "question 1: `options_seen` is too long: 8001 bytes as JSON, at most 8000".to_owned(),
+        ]
+    );
+}
+
+/// Each field that would be lost, in one text with the faults of the questions.
+#[test]
+fn the_text_of_a_worker_result_names_every_field_that_nobody_would_read() {
+    let misplaced = "`questions` is in `payload`, and its place is beside `payload`";
+    let nobody_waits = |name: &str, outcome: &str| {
+        format!(
+            "`needs_decision` names \"{name}\", and with the outcome `{outcome}` nothing would wait \
+             for it: take the outcome `finish-needs-decision`, or name it in the `needs` of a \
+             follow-up"
+        )
+    };
+    let text = |payload: Value| worker(&["payload"], payload);
+    let hold = json!({"reason": "duplicate", "of_task": "T-2"});
+    let mut all = worker_payload(&json!({
+        "outcome": "finish", "questions": [asked("q1")], "needs_decision": "q1\n",
+    }));
+    all["questions"] = json!([{"key": "q1", "question": "which?"}]);
+
+    assert_eq!(
+        [
+            text(json!({"outcome": "finish", "questions": [asked("q1")]})),
+            text(json!({"outcome": "finish", "needs_decision": "q1"})),
+            text(json!({"outcome": "checkpoint", "needs_decision": "D-1"})),
+            text(json!({"outcome": "hold", "hold": hold, "needs_decision": "D-1"})),
+            parse_worker_result(&all).unwrap_err(),
+        ],
+        [
+            misplaced.to_owned(),
+            nobody_waits("q1", "finish"),
+            nobody_waits("D-1", "checkpoint"),
+            nobody_waits("D-1", "hold"),
+            format!(
+                "{misplaced}; question 1: `context` is missing; {}",
+                nobody_waits("q1\\n", "finish")
+            ),
+        ]
+    );
+}
+
+/// An empty list and a blank name say nothing, so nothing is lost with them.
+#[test]
+fn a_result_with_an_empty_list_of_questions_or_a_blank_name_is_taken() {
+    let mut payload = worker_payload(&json!({
+        "outcome": "finish", "questions": [], "needs_decision": " \u{200b}",
+    }));
+    payload["questions"] = json!([]);
+    let taken = parse_worker_result(&payload).unwrap();
+    assert_eq!(
+        (taken.questions, taken.outcome.kind()),
+        (vec![], WorkerOutcome::Finish)
+    );
+
+    for nothing in [json!([]), Value::Null] {
+        let end = json!({"outcome": "checkpoint", "questions": nothing});
+        let mut repair = fixer_payload(&end);
+        repair["questions"] = nothing;
+        assert_eq!(
+            parse_fixer_result(&repair).map(|it| it.end),
+            Ok(FixerEnd::Checkpoint)
+        );
+    }
+}
+
+/// Only a worker can ask (F2-J141). What another run asked must not get lost.
+#[test]
+fn a_question_of_a_run_that_cannot_ask_is_refused_with_one_text() {
+    let research = json!({
+        "schema": "research/1", "kind": "research", "brief_final": brief_final(),
+        "payload": {"findings": "both are in use"},
+    });
+    let review = json!({
+        "schema": "review/1", "kind": "review", "brief_final": brief_final(),
+        "payload": {"verdict": "pass", "summary": "fine"},
+    });
+    let repair = fixer_payload(&json!({"outcome": "checkpoint"}));
+    let asks = |mut result: Value| {
+        result["questions"] = json!([asked("q1")]);
+        result
+    };
+    let mut in_payload = repair.clone();
+    in_payload["payload"]["questions"] = json!([asked("q1")]);
+
+    assert_eq!(
+        [
+            parse_fixer_result(&asks(repair)).unwrap_err(),
+            parse_fixer_result(&in_payload).unwrap_err(),
+            parse_research_result(&asks(research)).unwrap_err(),
+            parse_review_result(&asks(review)).unwrap_err(),
+            parse_drafter_result(&asks(drafter_answer(&json!({})))).unwrap_err(),
+        ],
+        ["`questions` is given, and only a worker can ask a person: leave it out, and say in the \
+          rest of the result what is open"; 5]
+    );
+}
+
+#[test]
+fn a_question_at_the_limit_is_taken_and_only_three_fields_have_to_be_there() {
+    let mut payload = worker_payload(&json!({"outcome": "finish"}));
+    payload["questions"] = json!([
+        {"key": "q1", "question": "x".repeat(7_998), "context": ""},
+        {"key": "Q.2_b-c", "question": "which?", "context": "x", "options_seen": null,
+         "held_until": null},
+    ]);
+
+    let result = parse_worker_result(&payload).unwrap();
+
+    let read = result.questions.iter();
+    let read: Vec<_> = read
+        .map(|asked| {
+            (
+                asked.key.as_str(),
+                asked.question.len(),
+                asked.options_seen.len(),
+            )
+        })
+        .collect();
+    assert_eq!(read, [("q1", 7_998, 0), ("Q.2_b-c", 6, 0)]);
+    payload["questions"] = Value::Null;
+    assert_eq!(parse_worker_result(&payload).unwrap().questions, []);
+}
+
+/// What the state says of the names in a result.
+#[test]
+fn the_texts_of_refused_names_say_which_name_and_what_is_wrong_with_it() {
+    let reason = |payload: Value| {
+        let (mut sim, at) = Sim::running();
+        for id in ["D-1", "D-2"] {
+            sim.input(raised(id));
+        }
+        sim.input(withdrawn("D-1"));
+        let refused_as = |body: &EventBody| {
+            let EventBody::ResultRefused(refused) = body else {
+                return None;
+            };
+            Some((refused.refusal, refused.reason.clone()))
+        };
+        let decisions = sim.input(result(at, worker_payload(&payload), None));
+        decisions.iter().find_map(refused_as).unwrap()
+    };
+    let part = |needs: Vec<String>| {
+        json!({"name": "x", "text": "", "required_tags": [], "needs": needs,
+            "footprint": {"files": [], "area": ""}})
+    };
+    let parts = json!([
+        part(vec!["D-2".into(), "q2".into()]),
+        part(vec!["D-1".into(), "x\n".into()])
+    ]);
+    let many: Vec<String> = (1..=22).map(|n| format!("n{n}")).collect();
+    let nobody = "and no question has this key and no decision this id";
+    let closed = "which closed with no option, so no answer to it can come: go on without it, or ask \
+                  a new question";
+    let of_many: Vec<String> = (1..=20)
+        .map(|n| format!("`needs` of follow-up 1 names \"n{n}\", {nobody}"))
+        .collect();
+
+    assert_eq!(
+        [
+            reason(json!({"outcome": "finish-needs-decision", "needs_decision": "D-9"})),
+            reason(json!({"outcome": "finish-needs-decision", "needs_decision": "D-1"})),
+            reason(json!({"outcome": "finish", "follow_ups": parts})),
+            reason(json!({"outcome": "finish", "follow_ups": [part(many)]})),
+        ],
+        [
+            format!("`needs_decision` names \"D-9\", {nobody}"),
+            format!("`needs_decision` names \"D-1\", {closed}"),
+            format!(
+                "`needs` of follow-up 1 names \"q2\", {nobody}; `needs` of follow-up 2 names \
+                 \"D-1\", {closed}; `needs` of follow-up 2 names \"x\\n\", {nobody}"
+            ),
+            format!("{}; and 2 more", of_many.join("; ")),
+        ]
+        .map(|text| (ResultRefusal::UnusableDecision, text))
     );
 }
 

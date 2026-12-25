@@ -659,7 +659,7 @@ fn a_run_that_is_being_killed_for_another_reason_gets_no_second_order() {
 fn a_review_ends_with_the_row_and_with_a_merge_that_leaves_the_row_running() {
     let decided = worker_payload(&json!({
         "outcome": "finish-needs-decision",
-        "needs_decision": "D-1"
+        "needs_decision": "q1"
     }));
     let by_the_merge = |_: AttemptRef| in_state(PrState::Merged);
     let by_the_row = |worker: AttemptRef| result(worker, decided.clone(), None);

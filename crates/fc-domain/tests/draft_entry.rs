@@ -1087,8 +1087,8 @@ fn the_same_result_twice_posts_one_draft() {
 }
 
 /// A refusal, a good draft, a duplicate and a late bad draft decide the same when
-/// the log is replayed. No rule raises a decision yet, so another version of the
-/// rules left the questions in this log.
+/// the log is replayed. The questions have no result that asked them, so another
+/// version of the rules left them in this log.
 #[test]
 fn a_replay_decides_the_same_about_each_draft() {
     let mut sim = ready();

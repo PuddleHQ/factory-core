@@ -2,12 +2,13 @@
 //! deaths, hung runs, limits and tokens (flow 5 §5, §7, §3.9).
 
 use super::dispatch::token_scope;
+use super::raise::Asked;
 use super::{
-    Batch, at, death, drafts, finished, fixer, investigator, judges, landing, name, release,
-    research, reviews, subject_job_failed,
+    Batch, at, death, death_that, drafts, finished, fixer, investigator, judges, landing, name,
+    release, research, reviews, subject_job_failed,
 };
 use crate::event::EventBody;
-use crate::ids::{PrRef, TaskId, Timestamp};
+use crate::ids::{DecisionId, PrRef, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{
     Alert, AlertKind, Applied, AttestedBy, BlockedReason, Cause, CloseReason, DirectiveKind, Edge,
@@ -220,7 +221,20 @@ pub(super) fn refuse(
     refusal: ResultRefusal,
     reason: String,
 ) -> Batch {
-    let mut died = death(
+    let counts = Cause::InvalidResult.counts();
+    refuse_that(counts, state, job, attempt, refusal, reason)
+}
+
+fn refuse_that(
+    counts: bool,
+    state: &State,
+    job: &Job,
+    attempt: &Attempt,
+    refusal: ResultRefusal,
+    reason: String,
+) -> Batch {
+    let mut died = death_that(
+        counts,
         state,
         job,
         attempt,
@@ -405,6 +419,18 @@ fn apply_worker(
     if let Some(reason) = unknown_dep(state, &result.follow_ups) {
         return refuse(ResultRefusal::UnknownTask, reason);
     }
+    let asked = Asked {
+        questions: &result.questions,
+        needs_decision: match &result.outcome {
+            Outcome::FinishNeedsDecision { decision } => Some(decision),
+            Outcome::Finish { .. } | Outcome::Checkpoint | Outcome::Hold(_) => None,
+        },
+        follow_ups: &result.follow_ups,
+    };
+    let raised = match asked.raise(state, task, attempt, at) {
+        Ok(raised) => raised,
+        Err(why) => return refuse_that(why.counts, state, job, attempt, why.refusal, why.reason),
+    };
 
     let applied = EventBody::ResultApplied(ResultApplied {
         at,
@@ -420,7 +446,7 @@ fn apply_worker(
             cause,
         })
     };
-    let follow_ups = follow_up_rows(state, task, task, &result.follow_ups);
+    let follow_ups = follow_up_rows(state, task, task, &result.follow_ups, &raised.needs);
     let next_id = TaskId(state.next_task_id().0 + follow_ups.len() as u64);
 
     let mut out = vec![applied];
@@ -431,6 +457,7 @@ fn apply_worker(
             outcome: JobOutcome::Succeeded,
         }));
     }
+    out.extend(raised.events);
     let last = match &result.outcome {
         // A planned death: the job goes on with a fresh attempt from the brief.
         Outcome::Checkpoint => {
@@ -608,7 +635,7 @@ fn apply_worker(
                 TransitionCause::Hold,
             ))
         }
-        Outcome::FinishNeedsDecision { decision } => {
+        Outcome::FinishNeedsDecision { .. } => {
             // Q1: a follow-up carries the context and waits on the decision;
             // the original closes `done`, finished by it.
             out.extend(follow_ups.iter().cloned());
@@ -637,12 +664,12 @@ fn apply_worker(
                 footprint: task.footprint.clone(),
                 required_tags: task.required_tags.clone(),
                 deps: Vec::new(),
-                needs: vec![decision.clone()],
+                needs: once_each(task.needs.iter().chain(&raised.needs_decision)),
                 source: TaskSource::NeedsDecision {
                     parent: task.task_id,
                 },
                 fix_of: None,
-                rulings: Vec::new(),
+                rulings: once_each(task.rulings.iter().chain(&task.ran_with)),
             }));
             out.push(transition(
                 TaskState::Done {
@@ -702,12 +729,16 @@ pub(super) fn follow_up_rows(
     parent: &Task,
     inherited: &Task,
     entries: &[FollowUp],
+    needs: &[Vec<DecisionId>],
 ) -> Batch {
     let first = state.next_task_id().0;
+    let followed = inherited.rulings.iter().chain(&inherited.ran_with);
+    let rulings = once_each(followed.chain(&parent.ran_with));
     entries
         .iter()
+        .zip(needs)
         .zip(first..)
-        .map(|(entry, number)| {
+        .map(|((entry, needs), number)| {
             EventBody::TaskCreated(TaskCreated {
                 task_id: TaskId(number),
                 repo: parent.repo.clone(),
@@ -719,15 +750,25 @@ pub(super) fn follow_up_rows(
                 footprint: entry.footprint.normalised(),
                 required_tags: entry.required_tags.clone(),
                 deps: entry.deps.iter().copied().map(Edge::done).collect(),
-                needs: Vec::new(),
+                needs: once_each(inherited.needs.iter().chain(needs)),
                 source: TaskSource::FollowUp {
                     parent: parent.task_id,
                 },
                 fix_of: None,
-                rulings: Vec::new(),
+                rulings: rulings.clone(),
             })
         })
         .collect()
+}
+
+/// The items in their order, each of them once.
+fn once_each<'a, T: Clone + PartialEq + 'a>(items: impl Iterator<Item = &'a T>) -> Vec<T> {
+    items.fold(Vec::new(), |mut kept, item| {
+        if !kept.contains(item) {
+            kept.push(item.clone());
+        }
+        kept
+    })
 }
 
 /// Classifies a reported death (flow 5 §7.1–7.2). An `unknown` death of a

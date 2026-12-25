@@ -8,7 +8,7 @@
 
 use super::reviews::{self, NoReview};
 use super::rounds::{self, NoRound};
-use super::{Batch, drafts, edges, fill, gate, investigator, judges, name};
+use super::{Batch, drafts, edges, fill, gate, investigator, judges, name, raise};
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
@@ -744,21 +744,30 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(irreversible_in_force(state));
     out.extend(judges::alerts(state));
     out.extend(investigator::alerts(state));
+    out.extend(raise::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
-    // An older config has no such tier, and nothing else says why the work waits
-    // (F5-J153).
-    let no_frontier = state.config.choices(Tier::Frontier).is_empty();
     let board = Board::of(state);
     for candidate in board.candidates() {
         if any_registered && !board.could_ever_fit(&candidate) {
             out.push(unfittable(&candidate));
         }
-        if no_frontier && candidate.tier() == Tier::Frontier {
+        // Of an investigator the alert `relaunch-cap` says it, and of the reviews of a
+        // repo the one alert of that repo. Nothing else says why other work waits
+        // (F5-J153).
+        let tier = candidate.tier();
+        let is_told = match &candidate {
+            Candidate::Row(_) => false,
+            Candidate::Job(_, taskless) => {
+                let (dead, head) = (taskless.work.deaths(), taskless.work.review());
+                dead.is_some() || head.is_some_and(|head| requires_review(state, &head.repo))
+            }
+        };
+        if state.config.choices(tier).is_empty() && !is_told {
             out.push(Alert {
                 kind: AlertKind::Unfittable,
                 subject: candidate.waiter().into(),
-                detail: "`tiers.frontier` names no runtime".to_owned(),
+                detail: format!("`tiers.{}` names no runtime", name(tier)),
             });
         }
     }

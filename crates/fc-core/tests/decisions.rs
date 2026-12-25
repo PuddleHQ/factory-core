@@ -96,7 +96,7 @@ enum Of {
 }
 
 impl Core {
-    /// A core whose log holds `log`. Nothing raises a decision yet.
+    /// A core whose log holds `log`.
     /// The default gate is open, whatever `DEFAULTS_APPLY` says.
     async fn on(log: &[EventBody]) -> Self {
         Self::with(log, step_with_defaults).await

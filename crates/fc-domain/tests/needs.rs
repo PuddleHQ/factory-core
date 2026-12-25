@@ -153,7 +153,15 @@ fn a_row_launches_in_the_pass_that_brings_its_last_decision_into_force() {
     let drafter = job_finished(13, JobOutcome::Cancelled);
     let default = defaulted("D-1", 1, "A");
     let held = row_held(1, waits_for(&["D-2"]));
-    assert_eq!(first, [drafter, default, work_only("D-1"), held]);
+    let no_drafter = EventBody::AlertCleared(Alert {
+        kind: AlertKind::Unfittable,
+        subject: Subject::Job { job_id: JobId(13) },
+        detail: "`tiers.complex` names no runtime".into(),
+    });
+    assert_eq!(
+        first,
+        [drafter, default, work_only("D-1"), held, no_drafter]
+    );
     // The judge of D-2 has nothing to do any more.
     let after = second
         .iter()
@@ -321,9 +329,10 @@ fn idle(reason: &str) -> Vec<(AlertKind, String)> {
     vec![(AlertKind::Idle, detail)]
 }
 
-/// The only alert is `idle`: a row that waits for a person is no fault of the
-/// core. T-2 waits for a decision that no log has, and T-3 is behind T-1. The
-/// config has no runtime for the drafters, which is the `limit`.
+/// A row that waits for a person is no fault of the core, so `idle` is the only
+/// alert for the rows. T-2 waits for a decision that no log has, and T-3 is behind
+/// T-1. The config has no runtime for the drafters, which is the `limit` and has an
+/// alert for each of them.
 #[test]
 fn idle_names_each_decision_that_tasks_wait_for_and_whose_turn_it_is() {
     let mut sim = with_a_row(vec![raised("D-1"), draft("D-1", "fundamental")]);
@@ -342,13 +351,16 @@ fn idle_names_each_decision_that_tasks_wait_for_and_whose_turn_it_is() {
         sim.input(body);
     }
 
-    assert_eq!(early, []);
+    let no_model = "`tiers.complex` names no runtime";
+    let no_drafter = (AlertKind::Unfittable, no_model.to_owned());
+    assert_eq!(early, [no_drafter.clone(), no_drafter]);
+    assert_eq!(first[..2], early);
     assert_eq!(
-        first,
+        first[2..],
         idle("limit; tasks wait for decision D-1 (the user's), D-2 (draft 1 is not written yet)")
     );
     assert_eq!(
-        alerts(&sim),
+        idle_alerts(&sim),
         idle("limit; tasks wait for decision D-1 (the user's), D-2 (the driver's)")
     );
 }

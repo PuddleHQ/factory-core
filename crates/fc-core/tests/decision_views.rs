@@ -341,6 +341,18 @@ async fn a_person_reads_the_questions_that_wait_and_what_each_one_is_about() {
     assert_eq!(pages, [FOR_THE_USER, FOR_THE_DRIVER, SUSPENDED, LIST]);
 }
 
+#[tokio::test]
+async fn the_status_counts_the_questions_that_wait_for_a_person() {
+    let status = async |log: &[EventBody]| {
+        let core = core_on(log).await;
+        core.cli(&["status"]).await.unwrap()
+    };
+    let line = "3 questions wait for a person: `core decision next` shows the first";
+
+    assert_eq!(status(&three_questions()).await.lines().nth(1), Some(line));
+    assert!(!status(&[]).await.contains("for a person"));
+}
+
 /// The option that is recommended is not the one that can be answered.
 #[tokio::test]
 async fn a_person_reads_that_only_the_applied_option_can_be_chosen_now() {
@@ -446,7 +458,7 @@ async fn the_printed_command_of_the_first_question_answers_it() {
     assert_eq!(from_the_log, closed);
 }
 
-/// Nothing raises a decision yet, so this is what a person sees until then.
+/// What a person sees until a run asks something.
 #[tokio::test]
 async fn on_a_core_with_no_decision_both_tokens_read_that_no_question_waits() {
     let core = core_on(&[]).await;

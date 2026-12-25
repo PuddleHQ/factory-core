@@ -1,6 +1,5 @@
 //! Flow 2 §9: which questions a person sees, in which order, and what a page
-//! says. The whole pages are in `fc-core`, `tests/decision_views.rs`. Nothing
-//! raises a decision yet, so each test records one itself.
+//! says. The whole pages are in `fc-core`, `tests/decision_views.rs`.
 
 #![expect(
     clippy::expect_used,
@@ -319,6 +318,7 @@ fn each_person_gets_the_questions_that_are_theirs_and_hears_of_the_others() {
     let applies = "The recommended option applies already, and nobody has to answer: D-6.\n";
 
     assert_eq!(order(&sim, BLOCKING), ["D-1", "D-2", "D-3"]);
+    assert_eq!(sim.state.questions_to_answer(), 3);
     assert_eq!(order(&sim, of(Person::Driver)), ["D-2"]);
     assert_eq!(order(&sim, of(Person::User)), ["D-1", "D-4"]);
     assert_has(
@@ -854,9 +854,16 @@ fn an_option_says_how_much_work_it_takes() {
     for (days, words) in [
         (json!(0), "It takes no work."),
         (json!(0.0), "It takes no work."),
-        (json!(0.5), "It takes about 0.5 days of work."),
-        (json!(1.0), "It takes about 1 day of work."),
-        (json!(12), "It takes about 12 days of work."),
+        (json!(0.0001), "It takes the factory about 1 minute."),
+        (json!(0.01), "It takes the factory about 14 minutes."),
+        (json!(0.0413), "It takes the factory about 59 minutes."),
+        (json!(0.0415), "It takes the factory about 1 hour."),
+        (json!(0.5), "It takes the factory about 12 hours."),
+        (json!(0.97), "It takes the factory about 23 hours."),
+        (json!(0.99), "It takes the factory about 1 day."),
+        (json!(1.0), "It takes the factory about 1 day."),
+        (json!(1.5), "It takes the factory about 1.5 days."),
+        (json!(12), "It takes the factory about 12 days."),
     ] {
         let mut a = option("A", "easy");
         a["effort_days"] = days;
@@ -882,7 +889,7 @@ fn the_applied_option_has_the_grade_of_the_newest_draft() {
     assert_has(
         &page(&sim, "D-1", Person::User),
         "Option A, which is recommended and was applied before:\n| a title\n| a summary\n  It takes \
-         about 0.5 days of work.\n  It started no new task.\n  It is hard to undo later: it sets the \
+         the factory about 12 hours.\n  It started no new task.\n  It is hard to undo later: it sets the \
          direction, so to undo it is to start that part over.\n  The reason:\n| A is \
          fundamental\n",
     );
@@ -1245,7 +1252,7 @@ fn a_page_tells_what_happened_in_order_with_who_and_when() {
     assert_has(
         &page,
         "Option A, which is recommended and is the answer:\n| a title\n| a summary\n  It takes \
-         about 0.5 days of work.\n  Tasks that it started already:\n  T-1 (queued):\n| task 1\n  \
+         the factory about 12 hours.\n  Tasks that it started already:\n  T-1 (queued):\n| task 1\n  \
          T-5\n",
     );
     assert_has(

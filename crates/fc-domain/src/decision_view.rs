@@ -272,6 +272,14 @@ impl State {
         self.decisions.get(id).ok_or_else(unknown)
     }
 
+    /// How many questions somebody can answer now.
+    #[must_use]
+    pub fn questions_to_answer(&self) -> usize {
+        let sort = Sort::Blocking;
+        let which = Which::Open;
+        self.questions(View { which, sort }).len()
+    }
+
     fn questions(&self, view: View) -> Vec<Question<'_>> {
         let holds = self.holds();
         let decisions = self.decisions.values();

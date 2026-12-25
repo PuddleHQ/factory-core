@@ -4,6 +4,7 @@
 use super::files::{Files, brief_file, whose};
 use super::prompt::{QUOTE, quote};
 use super::schema::{list, object};
+use super::task::task_file;
 use super::wire_name;
 use crate::stops::utc;
 use fc_domain::brief::Brief;
@@ -98,7 +99,11 @@ pub(super) fn run(job_id: JobId, order: Order<'_>, base_branch: &str) -> (String
             text,
         );
     }
-    files.add_cut(TASK, "what the runs were told to do", task_file(row));
+    files.add_cut(
+        TASK,
+        "what the runs were told to do",
+        task_file(order.state, row, "as its runs were told"),
+    );
     if row.brief != Brief::default() {
         files.add_cut(
             TASK_BRIEF,
@@ -428,14 +433,4 @@ fn earlier_verdicts_file(order: Order<'_>) -> Option<String> {
             told.join("\n")
         )
     })
-}
-
-fn task_file(task: &Task) -> String {
-    format!(
-        "{}, as its runs were told. {}\n\ntitle:\n{}text:\n{}",
-        task.task_id,
-        whose("text of the task"),
-        quote(&task.title),
-        quote(&task.text),
-    )
 }

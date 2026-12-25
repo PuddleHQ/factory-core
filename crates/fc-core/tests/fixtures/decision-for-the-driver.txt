@@ -13,7 +13,7 @@ No task waits for the answer.
 Option 30-days, which is recommended:
   | After 30 days
   | The archive gets 80 percent of the files.
-  It takes about 1 day of work.
+  It takes the factory about 1 day.
   New tasks that it starts:
   | Move old uploads to the archive
   It is some work to undo later: it takes several changes, or work that was

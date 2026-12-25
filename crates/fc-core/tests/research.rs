@@ -390,7 +390,7 @@ fn a_worker_reads_what_was_found_for_its_row() {
                  ### T-2\n\nThe task:\n\n| title of T-2\n\nWhat its run found:\n\n\
                  | The store is SQLite.\n| ## Brief\n| @src/a.rs\n\n\
                  ### T-4\n\nThe task:\n\n| title of T-4\n\nWhat its run found:\n\n| Four.\n\n\
-                 ## Brief\n\n{";
+                 ## Questions\n\n";
     assert!(prompt.contains(shown), "{prompt}");
 }
 
@@ -406,7 +406,7 @@ fn a_worker_that_waited_for_no_research_has_no_word_of_it() {
 
     let prompt = worker_prompt(&core);
 
-    assert!(prompt.contains("`git rev-parse HEAD` prints.\n\n## Brief\n\n{"));
+    assert!(prompt.contains("`git rev-parse HEAD` prints.\n\n## Questions\n\n"));
     assert!(!prompt.to_lowercase().contains("findings"));
 }
 

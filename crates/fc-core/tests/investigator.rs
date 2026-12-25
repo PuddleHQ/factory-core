@@ -681,6 +681,23 @@ fn a_long_report_of_a_run_is_told_whole() {
     assert!(sent.told_of("J-5/1").contains(&long));
 }
 
+/// A run can die at a part that is no work of its task any more (F2-J142).
+#[test]
+fn an_investigator_reads_which_parts_other_tasks_got() {
+    let mut core = Core::new();
+    core.apply(EventBody::TaskCreated(TaskCreated {
+        title: "add the rest".into(),
+        text: "Do the rest.".into(),
+        source: TaskSource::FollowUp { parent: TaskId(1) },
+        ..task(30)
+    }));
+
+    let sent = core.sent();
+
+    let left = "\n- T-30 (queued):\n| add the rest\n| \n| Do the rest.\n";
+    assert!(sent.files["task.txt"].ends_with(left));
+}
+
 #[test]
 fn deaths_that_the_state_does_not_hold_have_nothing_to_assign() {
     let mut core = Core::new();

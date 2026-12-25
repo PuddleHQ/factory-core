@@ -201,8 +201,8 @@ mod tests {
     use crate::decide::step;
     use crate::ids::{JobId, TaskId, Timestamp};
     use crate::model::{
-        Footprint, JobOutcome, Priority, ReviewSubject, TaskKind, TaskSource, TaskState, Taskless,
-        TasklessWork, Tier, TransitionCause, Until, Work,
+        Footprint, JobOutcome, Priority, ReviewSubject, RuntimeChoice, TaskKind, TaskSource,
+        TaskState, Taskless, TasklessWork, Tier, TransitionCause, Until, Work,
     };
     use crate::payload::{
         JobCreated, JobFinished, TaskCreated, TaskStateChanged, TickClock, TickTrigger,
@@ -223,6 +223,13 @@ mod tests {
     /// Folds the events alone, as no pass does: nothing records a binding.
     fn folded(events: &[EventBody]) -> State {
         let mut state = State::default();
+        let choice = RuntimeChoice {
+            runtime: "claude".into(),
+            model: "a model".into(),
+            pool: None,
+        };
+        let tiers = [Tier::Standard, Tier::Complex];
+        state.config.tiers = tiers.map(|tier| (tier, vec![choice.clone()])).into();
         state.apply_next(&tick());
         for body in events {
             state.apply_next(body);

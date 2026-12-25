@@ -7,6 +7,7 @@
 )]
 
 mod common;
+use common::decisions::raised;
 use common::*;
 use fc_domain::binding::{Binding, IdleReason, UsageHold};
 use fc_domain::model::*;
@@ -332,9 +333,49 @@ fn a_tier_with_no_runtime_is_held_without_the_name_of_one() {
         decisions,
         [
             job_held(13, no_runtime.clone()),
-            fill_stopped(IdleReason::Limit, no_runtime, 0)
+            fill_stopped(IdleReason::Limit, no_runtime, 0),
+            EventBody::AlertRaised(Alert {
+                kind: AlertKind::Unfittable,
+                subject: Subject::Job { job_id: JobId(13) },
+                detail: "`tiers.complex` names no runtime".into(),
+            })
         ]
     );
+}
+
+/// F5-J153: work that waits for a tier says so, and nobody hears of a tier that
+/// nothing waits for.
+#[test]
+fn an_alert_names_each_tier_that_waiting_work_lacks_and_no_other() {
+    let no_model = |subject, tier: &str| Alert {
+        kind: AlertKind::Unfittable,
+        subject,
+        detail: format!("`tiers.{tier}` names no runtime"),
+    };
+    let mut no_tier = config(None);
+    no_tier.tiers.clear();
+    let mut sim = Sim::ready_with(no_tier);
+    assert_eq!(sim.state.alerts, []);
+
+    sim.input(add_task(1, Priority::P2));
+    let decisions = sim.input(raised("D-1"));
+
+    let drafter = decisions.iter().find_map(|body| {
+        let EventBody::JobCreated(job) = body else {
+            return None;
+        };
+        Some(Subject::Job { job_id: job.job_id })
+    });
+    let row = Subject::Task { task_id: TaskId(1) };
+    assert_eq!(
+        sim.state.alerts,
+        [
+            no_model(row, "standard"),
+            no_model(drafter.unwrap(), "complex")
+        ]
+    );
+    sim.boot(config_with_complex(None));
+    assert_eq!(sim.state.alerts, []);
 }
 
 #[test]

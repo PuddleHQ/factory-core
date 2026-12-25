@@ -199,7 +199,9 @@ pub(crate) fn start(state: &State) -> Batch {
         footprint: owner.footprint.clone(),
         required_tags: owner.required_tags.clone(),
         deps: Vec::new(),
-        needs: Vec::new(),
+        // A repair builds on the options that the work of the owner follows, so it
+        // waits while one of them is suspended (F2-J136).
+        needs: owner.needs.clone(),
         source: TaskSource::Fix,
         fix_of: Some(fix),
         rulings: Vec::new(),

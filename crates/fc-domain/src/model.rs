@@ -1116,6 +1116,10 @@ pub enum ResultRefusal {
     /// A run that changes no code names a branch, or the daemon read one for it.
     PushedHead,
     UnknownTask,
+    /// A name in it stands for no decision that a row can wait for (F2-J131).
+    UnusableDecision,
+    /// It asks more questions than the work of its task has left (F2-J132).
+    QuestionCap,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1688,6 +1692,8 @@ pub enum AlertKind {
     DecisionJudgeFailed,
     /// The tasks of a default are more than one pass can decide (F2-J94).
     DecisionDefaultTooLarge,
+    /// The work of a task asked all the questions that it can (F2-J132).
+    QuestionCap,
     /// An effect on GitHub keeps failing (F6-J36).
     EffectFailing,
     /// Auto-merge cannot be turned off, so GitHub may merge a head nobody
@@ -1741,6 +1747,7 @@ impl AlertKind {
             | Self::HostReconnects
             | Self::IrreversibleInForce
             | Self::DecisionJudgeFailed
+            | Self::QuestionCap
             | Self::EffectFailing
             | Self::DisarmFailing => true,
             Self::InfraRequeues

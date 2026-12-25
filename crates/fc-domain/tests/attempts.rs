@@ -421,16 +421,16 @@ fn a_duplicate_hold_of_an_unknown_task_is_refused() {
 fn a_finish_that_needs_a_decision_hands_over_to_a_follow_up() {
     let (mut sim, at) = Sim::running();
     let payload =
-        worker_payload(&json!({"outcome": "finish-needs-decision", "needs_decision": "D-12"}));
+        worker_payload(&json!({"outcome": "finish-needs-decision", "needs_decision": "q1"}));
 
     let decisions = sim.input(result(at, payload, None));
 
     let mut follow_up = task(2, Priority::P2);
     follow_up.title = "task 1".into();
-    follow_up.needs = vec!["D-12".into()];
+    follow_up.needs = vec!["D-1".into()];
     follow_up.source = TaskSource::NeedsDecision { parent: TaskId(1) };
     assert_eq!(
-        decisions[3..5],
+        decisions[4..6],
         [
             EventBody::TaskCreated(follow_up),
             changed(
@@ -443,7 +443,6 @@ fn a_finish_that_needs_a_decision_hands_over_to_a_follow_up() {
             ),
         ]
     );
-    // No decision has the id D-12, so the follow-up waits.
     assert_eq!(sim.task_state(2), queued(None));
 }
 
@@ -451,7 +450,7 @@ fn a_finish_that_needs_a_decision_hands_over_to_a_follow_up() {
 /// the work of the row before it is, as far as the core knows.
 #[test]
 fn a_follow_up_of_a_decision_says_where_the_work_so_far_is() {
-    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-12"});
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
     let text_after = |ending: fn(AttemptRef, Value) -> EventBody| {
         let (mut sim, at) = Sim::running();
         sim.input(ending(at, worker_payload(&undecided)));

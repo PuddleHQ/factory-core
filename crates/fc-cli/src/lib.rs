@@ -614,6 +614,12 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
             s.scope, s.since, s.until
         )
     }));
+    let waits = "for a person: `core decision next` shows";
+    match reply.questions {
+        0 => {}
+        1 => lines.push(format!("1 question waits {waits} it")),
+        n => lines.push(format!("{n} questions wait {waits} the first")),
+    }
     for t in &reply.tasks {
         let blocked = if t.blocked_reason.is_empty() {
             String::new()

@@ -84,11 +84,22 @@ fn render_prompt(order: Order<'_>, list: &str) -> String {
     } else {
         ""
     };
+    let (nobody, agreed) = if order.defaults_apply {
+        (
+            "no person has to decide",
+            "the factory can follow the option with nobody asked, and start work on it",
+        )
+    } else {
+        (
+            "the user does not have to decide",
+            "the driver, who runs the factory for the user, chooses an option and reads your `reason`",
+        )
+    };
     format!(
         "# Judge draft {draft_no} of decision {id}\n\n\
          A run of the factory met a question that it could not settle by itself. Another run wrote \
          draft {draft_no} of {id} for it: two or more options, and the one that it recommends. It \
-         says that this one takes some work to undo, and that no person has to decide. You are \
+         says that this one takes some work to undo, and that {nobody}. You are \
          the only check on that. Judge the recommendation. That is the whole job. You write no \
          options of your own, and you change nothing.\n\n\
          ## What you read\n\n\
@@ -115,8 +126,7 @@ fn render_prompt(order: Order<'_>, list: &str) -> String {
          The draft says that none does. Check every option, also those that it does not recommend, \
          because a person can still choose one. Read what its `summary` and its `rows` do.\n\n\
          ## What happens with your answer\n\n\
-         - `agree`, with `rated` `easy` or `moderate`: the factory can follow the option with \
-         nobody asked, and start work on it.\n\
+         - `agree`, with `rated` `easy` or `moderate`: {agreed}.\n\
          - `disagree` or `unsure`: {id} waits until a person decides, who reads your `reason`.\n\
          - `rated` `fundamental` or `irreversible`, or any `id` in `irreversible_options`: only the \
          user decides, whatever your `verdict` is. No later draft takes that back.\n\n\

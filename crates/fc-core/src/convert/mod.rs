@@ -9,9 +9,11 @@ mod fixer;
 mod investigator;
 mod judge;
 mod prompt;
+mod questions;
 mod research;
 mod review;
 mod schema;
+mod task;
 
 pub use assign::{Assigned, FAKE_RUNTIME, assign};
 pub use prompt::render_prompt;
@@ -631,6 +633,17 @@ pub fn wire_name<T: serde::Serialize>(value: T) -> String {
         Ok(Value::String(name)) => name,
         _ => String::new(),
     }
+}
+
+/// The tag of an internally tagged enum (`state` or `kind`).
+pub(crate) fn wire_tag<T: serde::Serialize>(value: &T) -> String {
+    let value = serde_json::to_value(value).unwrap_or_default();
+    value
+        .get("state")
+        .or_else(|| value.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 pub fn token_grant(at: AttemptRef, token: &str, expires_at: Option<Timestamp>) -> pb::TokenGrant {
