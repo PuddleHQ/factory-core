@@ -7,11 +7,13 @@ use super::{
     ClosedAs, Decision, DecisionState, Entry, Grade, Mark, MarkedBy, NoOption, Person, Ruling,
     Whose, is_word,
 };
+use crate::edges::EdgeState;
 use crate::ids::{DecisionId, OptionId, TaskId};
-use crate::model::TaskState;
+use crate::model::{TaskSource, TaskState, Until};
 use crate::needs::Awaited;
 use crate::payload::{
-    DecisionAnswered, DecisionMarked, DecisionRedraft, DecisionWithdrawn, JudgmentFlagged,
+    DecisionAnswered, DecisionDeferred, DecisionMarked, DecisionRedraft, DecisionSteered,
+    DecisionWithdrawn, JudgmentFlagged,
 };
 use crate::rules::drafts;
 use crate::state::{Refused, State};
@@ -210,6 +212,149 @@ impl State {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Everybody may propose something else, whoever's the decision is: it stays that
+    /// person's (§8.1).
+    pub(crate) fn can_steer(&self, e: &DecisionSteered) -> Result<(), Refused> {
+        let command = format!("core decision steer {} \"<proposal>\"", e.decision_id);
+        self.can_hold(&e.decision_id, e.by, &command)
+    }
+
+    /// The task has not ended and does not wait for the decision (§2, F2-J9). That is
+    /// told first: with another task than this one, the command never works.
+    pub(crate) fn can_defer(&self, e: &DecisionDeferred) -> Result<(), Refused> {
+        let (id, until) = (&e.decision_id, e.until);
+        self.undecided(id)?;
+        if let Some(why) = self.why_not_until(id, until) {
+            return refuse(format!("{why}. {}", self.standing(id, e.by)));
+        }
+        let command = format!("core decision defer {id} --until {until}");
+        self.can_hold(id, e.by, &command)
+    }
+
+    /// Why the decision cannot wait for the task. `None` when it can.
+    fn why_not_until(&self, id: &DecisionId, until: TaskId) -> Option<String> {
+        if !self.tasks.contains_key(&until) {
+            return Some(format!("{until} is not a task, so {id} cannot wait for it"));
+        }
+        let (last, it) = match self.edge_state(until, Until::Done) {
+            EdgeState::Moves { .. } => {
+                let last = self.last_successor(until);
+                (last, format!("{until} handed its work to {last}, which"))
+            }
+            EdgeState::Met | EdgeState::Lost | EdgeState::Waiting => (until, until.to_string()),
+        };
+        match self.edge_state(last, Until::Done) {
+            EdgeState::Met => Some(format!(
+                "{it} is done already, so {id} has nothing to wait for"
+            )),
+            EdgeState::Lost => Some(format!(
+                "{it} has ended, and no task does its work, so {id} cannot wait for it"
+            )),
+            EdgeState::Moves { .. } | EdgeState::Waiting if self.waits_for_decision(last, id) => {
+                Some(format!(
+                    "{it} waits for {id} itself, by its own needs or through other tasks, so \
+                     neither would ever go on. Name another task"
+                ))
+            }
+            EdgeState::Moves { .. } | EdgeState::Waiting => (last != until).then(|| {
+                format!("{until} has ended, and {last} goes on with its work. Name that one")
+            }),
+        }
+    }
+
+    /// Whether a person can hold the decision now. The end of a hold orders a draft,
+    /// which cancels the drafter before it. So the driver cannot hold one while a draft
+    /// that the user ordered is still to come (F2-J87, F2-J146).
+    fn can_hold(&self, id: &DecisionId, by: Person, command: &str) -> Result<(), Refused> {
+        let decision = self.undecided(id)?;
+        let whose = self.whose_in_words(decision);
+        let answer = decision.to_answer(by, None);
+        let draft_no = decision.drafts_ordered;
+        let has_failed = drafts::has_failed(self, id);
+        let is_the_users = decision.awaited_draft().is_some()
+            && decision.ordered_by.get(&draft_no) == Some(&Person::User);
+        match (&decision.state, &decision.ruling) {
+            (DecisionState::Held { until }, _) => refuse(format!(
+                "{id} waits for {until} already, and it can wait for one task at a time. {whose}. \
+                 {}. To answer it before that, {answer}",
+                decision.to_get_a_draft()
+            )),
+            (DecisionState::Raised, _) => refuse(format!(
+                "{id} has no draft yet, so there is nothing to hold. {whose}. {}",
+                if has_failed {
+                    decision.to_get_a_draft()
+                } else {
+                    "Wait for the draft".to_owned()
+                }
+            )),
+            (DecisionState::Defaulted, Some(ruling)) => refuse(format!(
+                "{id} cannot wait for a task while its default applies: {}. {whose}. To keep it, \
+                 {answer}. To stop it and give the decision to the user, run `core decision \
+                 mark-fundamental {id} --reason <why>`",
+                ruling.in_words(id)
+            )),
+            (_, Some(ruling)) => refuse(format!(
+                "{id} cannot wait for a task: {}. {whose}. Only that option can be chosen now, so \
+                 a new draft would change nothing. To choose it, {answer}",
+                ruling.in_words(id)
+            )),
+            _ if by == Person::Driver && is_the_users && !has_failed => refuse(format!(
+                "the user ordered draft {draft_no} of {id}, and its drafter has not finished, so \
+                 the driver cannot hold {id}. {whose}. Wait for the draft, or {}",
+                run_or_ask(false, command)
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The tasks that looked into a proposal for the decision and have not ended. They
+    /// go on after its answer (§8), so a person has to hear of them.
+    #[must_use]
+    pub fn still_looking_into(&self, id: &DecisionId) -> Option<String> {
+        let is_for_it = |source: &TaskSource| matches!(source, TaskSource::Steer { decision_id } if decision_id == id);
+        let mut rows = self.tasks.values();
+        let row = rows.find(|row| is_for_it(&row.source) && !row.state.is_terminal())?;
+        let task_id = row.task_id;
+        let others = self.others_that_wait_for(task_id, id);
+        if !others.is_empty() {
+            return Some(format!(
+                "{task_id} still looks into the proposal for {id}. Other work waits for {task_id}: {}",
+                listed(others.iter())
+            ));
+        }
+        let end = if row.state == TaskState::Running {
+            "It ends by itself".to_owned()
+        } else {
+            format!("To end it, run `core task drop {task_id} --reason <why>`")
+        };
+        Some(format!(
+            "{task_id} still looks into the proposal for {id}, and nobody waits for that any more. {end}"
+        ))
+    }
+
+    /// The other decisions that are held on the task, or will be with their first draft,
+    /// and the tasks that wait for it. A drop of the task would open the ones with
+    /// nothing found, and stop the others.
+    pub(crate) fn others_that_wait_for(&self, task_id: TaskId, but: &DecisionId) -> Vec<String> {
+        let is_on_it = |it: &&Decision| match it.state {
+            DecisionState::Held { until } => until == task_id,
+            DecisionState::Raised => {
+                let named = it.asked.held_until;
+                named.is_some_and(|named| self.last_successor(named) == task_id)
+            }
+            DecisionState::Open | DecisionState::Defaulted | DecisionState::Answered { .. } => {
+                false
+            }
+        };
+        let decisions = self.decisions.values().filter(is_on_it);
+        let ids = decisions.map(|it| &it.asked.decision_id);
+        let held = ids.filter(|id| *id != but).map(ToString::to_string);
+        let rows = self.tasks.values().filter(|row| !row.state.is_terminal());
+        let rows = rows.filter(|row| row.deps.contains_key(&task_id));
+        held.chain(rows.map(|row| row.task_id.to_string()))
+            .collect()
     }
 
     pub(crate) fn can_flag(&self, e: &JudgmentFlagged) -> Result<(), Refused> {

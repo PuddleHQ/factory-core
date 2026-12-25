@@ -242,6 +242,41 @@ fn a_question_has_a_number_above_every_one_that_the_state_has() {
     }
 }
 
+/// The task of each question goes with it, and an id that no task has is a fault.
+#[test]
+fn a_question_can_name_a_task_that_has_to_end_first() {
+    let with_tasks = |tasks: [&str; 2]| {
+        let mut questions = [asked("a"), asked("b")];
+        for (question, task) in questions.iter_mut().zip(tasks) {
+            question["held_until"] = json!(task);
+        }
+        let mut sim = roomy();
+        let at = sim.start_task(1);
+        sim.input(EventBody::TaskCreated(without_area(2)));
+        sim.input(result(at, asking(&finish(&[]), &questions), None))
+    };
+
+    let decisions = with_tasks(["T-2", ""]);
+
+    let named: Vec<Option<TaskId>> = decisions
+        .iter()
+        .filter_map(|body| {
+            let EventBody::DecisionRaised(raised) = body else {
+                return None;
+            };
+            Some(raised.held_until)
+        })
+        .collect();
+    assert_eq!(named, [Some(TaskId(2)), None]);
+    assert_eq!(
+        refusal(&with_tasks(["T-2", "T-9"])),
+        (
+            ResultRefusal::UnusableDecision,
+            "`held_until` of question 2 names T-9, and no task has this id"
+        )
+    );
+}
+
 #[test]
 fn the_ids_of_decisions_stand_in_the_order_of_their_numbers() {
     let mut ids = ["D-10", "x", "D-2", "D-02", "D-1", "D-"].map(DecisionId::from);

@@ -43,7 +43,12 @@ pub(crate) fn raise(state: &State) -> Batch {
         .filter(|alert| known.insert(alert))
         .cloned()
         .map(EventBody::AlertRaised);
-    ended.chain(new).collect()
+    let retold = state.alerts.iter().filter_map(|alert| {
+        let now = drafts::retold(state, alert)?;
+        let old = EventBody::AlertCleared(alert.clone());
+        Some([old, EventBody::AlertRaised(now)])
+    });
+    ended.chain(new).chain(retold.flatten()).collect()
 }
 
 /// What a job works for. A later job of the same subject does the same work.

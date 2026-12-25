@@ -40,6 +40,8 @@ No answer comes in this run. So finish and push all that stands without it, and 
 - A part of the work needs the answer: `outcome` is `finish`, with your branch, which then lands. That part is an entry of `follow_ups`, with the `key` of the question in its `needs`. A new run does it once the answer is there, and is told the answer. It knows nothing else of this run, so put all that it needs into `text`. When it builds on what you pushed, `deps` has T-2.
 - Nothing is of use without the answer: `outcome` is `finish-needs-decision`, and `needs_decision` is the `key`. A new run then takes this task up again with the answer, and is told of your branch, which does not land before that.
 
+Sometimes the answer depends on what another task finds out or builds first. Then `held_until` of the question is the id of that task. The question waits for its end, and the options are then written with what it left. A task that waits for the question itself cannot be the one.
+
 Ask one thing in one question. This result can ask 5 at most. All the work that began with T-1 can ask 8 more.
 
 These were asked already, so ask none of them again. Work that needs the answer to one has its id in `needs` or `needs_decision`. The lines that start with `| ` quote the runs that asked and answered, and a person who wrote a note.

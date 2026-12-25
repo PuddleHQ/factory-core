@@ -17,9 +17,12 @@ use fc_core::config::{OperatorActor, OperatorToken, token_hash};
 use fc_core::operator::OperatorService;
 use fc_core::writer::{Writer, now};
 use fc_domain::decision::{Decision, DecisionState, Grade, Person, Rating, RulingSource, Whose};
-use fc_domain::model::CoreConfig;
-use fc_domain::payload::{Agreement, CoreBooted, DecisionWithdrawn, TickTrigger};
-use fc_domain::{Actor, AttemptRef, DecisionId, Event, EventBody, JobId, State, Unsettled};
+use fc_domain::model::{CoreConfig, Footprint, Priority, TaskKind, TaskSource};
+use fc_domain::payload::{
+    Agreement, CoreBooted, DecisionDeferred, DecisionSteered, DecisionWithdrawn, TaskCreated,
+    TickTrigger,
+};
+use fc_domain::{Actor, AttemptRef, DecisionId, Event, EventBody, JobId, State, TaskId, Unsettled};
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
 use fc_store::Step;
@@ -235,6 +238,7 @@ async fn an_answer_is_recorded_once_with_the_person_of_its_token() {
             event_seq: recorded.seq,
             duplicate,
             option: "\"a title\"".into(),
+            goes_on: String::new(),
         };
         assert_eq!([first, again], [reply(false), reply(true)]);
         let state = core.writer.state();
@@ -332,6 +336,7 @@ async fn a_withdrawal_is_recorded_once_with_the_person_of_its_token() {
         let reply = |duplicate| pb::DecisionWithdrawReply {
             event_seq: recorded.seq,
             duplicate,
+            goes_on: String::new(),
         };
         assert_eq!([first, again], [reply(false), reply(true)]);
     }
@@ -770,6 +775,224 @@ async fn a_default_that_the_tick_of_a_command_applies_is_not_replaced() {
             "decision.carried"
         ]
     );
+}
+
+fn steer(key: &str, proposal: &str) -> pb::DecisionSteerRequest {
+    pb::DecisionSteerRequest {
+        idempotency_key: key.into(),
+        decision_id: "D-1".into(),
+        proposal: proposal.into(),
+    }
+}
+
+fn defer(key: &str, until: &str) -> pb::DecisionDeferRequest {
+    pb::DecisionDeferRequest {
+        idempotency_key: key.into(),
+        decision_id: "D-1".into(),
+        until: until.into(),
+    }
+}
+
+impl Core {
+    async fn steer(
+        &self,
+        token: &str,
+        message: pb::DecisionSteerRequest,
+    ) -> Result<pb::DecisionSteerReply, Status> {
+        let reply = self.service.decision_steer(request(token, message)).await;
+        reply.map(tonic::Response::into_inner)
+    }
+
+    async fn defer(
+        &self,
+        token: &str,
+        message: pb::DecisionDeferRequest,
+    ) -> Result<pb::DecisionDeferReply, Status> {
+        let reply = self.service.decision_defer(request(token, message)).await;
+        reply.map(tonic::Response::into_inner)
+    }
+}
+
+/// The CLI sends the same key again when it got no reply: one row, and one hold.
+#[tokio::test]
+async fn a_steer_makes_one_task_and_answers_a_second_time_with_the_same() {
+    for (token, person, actor) in [
+        (USER, Person::User, Actor::User),
+        (DRIVER, Person::Driver, Actor::Driver),
+    ] {
+        let core = Core::on(&open()).await;
+        let before = core.last_seq();
+
+        let first = core.steer(token, steer("k1", "why not X?")).await.unwrap();
+        let made = recorded_after(&core, before).await;
+        let after = core.last_seq();
+        let again = core.steer(token, steer("k1", "why not X?")).await.unwrap();
+
+        assert_eq!(
+            made[..4],
+            [
+                "tick.clock",
+                "decision.steered",
+                "task.created",
+                "decision.held"
+            ]
+        );
+        let recorded = core.event(first.event_seq).await;
+        assert_eq!(recorded.actor, actor);
+        assert_eq!(
+            recorded.body,
+            EventBody::DecisionSteered(DecisionSteered {
+                decision_id: "D-1".into(),
+                proposal: words("why not X?"),
+                by: person,
+            })
+        );
+        let reply = |duplicate| pb::DecisionSteerReply {
+            event_seq: recorded.seq,
+            duplicate,
+            task_id: "T-1".into(),
+            standing:
+                "D-1 is the driver's decision. It is held until T-1 has ended. To answer it, \
+                       run `core decision answer D-1 --draft 1 --option <option>`"
+                    .into(),
+        };
+        assert_eq!([first, again], [reply(false), reply(true)]);
+        assert_eq!(core.last_seq(), after);
+
+        let (status, why) = refusal(core.steer(token, steer("k2", "why not X?")).await);
+        assert_eq!(status, Code::FailedPrecondition);
+        assert!(why.starts_with("D-1 waits for T-1 already"), "{why}");
+        let other = refusal(core.steer(token, steer("k1", "why not Y?")).await);
+        assert_eq!(other, key_is_taken(recorded.seq));
+        let (_, why) = refusal(core.redraft(token, "k3", "D-1").await);
+        assert!(why.contains("T-1"), "{why}");
+        assert_eq!(core.last_seq(), after);
+    }
+}
+
+/// After the answer the person hears of the task that goes on.
+#[tokio::test]
+async fn an_answer_and_a_withdrawal_name_the_task_that_still_looks_into_a_proposal() {
+    let goes_on = "T-1 still looks into the proposal for D-1, and nobody waits for that any more. To \
+                   end it, run `core task drop T-1 --reason <why>`";
+    let core = Core::on(&open()).await;
+    core.steer(USER, steer("k1", "why not X?")).await.unwrap();
+    let answered = core.answer(USER, answer("k2", 1, "A")).await.unwrap();
+    assert_eq!(answered.goes_on, goes_on);
+
+    let core = Core::on(&open()).await;
+    core.steer(USER, steer("k1", "why not X?")).await.unwrap();
+    let withdrawn = core.withdraw(USER, withdraw("k2")).await.unwrap();
+    assert_eq!(withdrawn.goes_on, goes_on);
+}
+
+#[tokio::test]
+async fn a_deferral_is_recorded_once_and_a_task_that_cannot_be_waited_for_is_refused() {
+    for (token, person, actor) in [
+        (USER, Person::User, Actor::User),
+        (DRIVER, Person::Driver, Actor::Driver),
+    ] {
+        let row = EventBody::TaskCreated(TaskCreated {
+            task_id: TaskId(1),
+            repo: REPO.into(),
+            title: "build the store".into(),
+            text: "Build it.".into(),
+            kind: TaskKind::Worker,
+            goal: None,
+            priority: Priority::P2,
+            footprint: Footprint::default(),
+            required_tags: ["linux".to_owned()].into(),
+            deps: vec![],
+            needs: vec![],
+            source: TaskSource::Cli,
+            fix_of: None,
+            rulings: vec![],
+        });
+        let core = Core::on(&[open(), vec![row]].concat()).await;
+        let before = core.last_seq();
+
+        let unknown = refusal(core.defer(token, defer("k1", "T-9")).await);
+        let no_task = refusal(core.defer(token, defer("k1", "the store")).await);
+        assert_eq!(core.last_seq(), before);
+        let first = core.defer(token, defer("k1", "T-1")).await.unwrap();
+        let after = core.last_seq();
+        let again = core.defer(token, defer("k1", "T-1")).await.unwrap();
+
+        assert_eq!(unknown.0, Code::FailedPrecondition);
+        assert!(
+            unknown
+                .1
+                .starts_with("T-9 is not a task, so D-1 cannot wait for it. "),
+            "{}",
+            unknown.1
+        );
+        assert_eq!(no_task.0, Code::InvalidArgument);
+        assert!(no_task.1.contains("the store"), "{}", no_task.1);
+        let recorded = core.event(first.event_seq).await;
+        assert_eq!(recorded.actor, actor);
+        assert_eq!(
+            recorded.body,
+            EventBody::DecisionDeferred(DecisionDeferred {
+                decision_id: "D-1".into(),
+                until: TaskId(1),
+                by: person,
+            })
+        );
+        let reply = |duplicate| pb::DecisionDeferReply {
+            event_seq: recorded.seq,
+            duplicate,
+            standing:
+                "D-1 is the driver's decision. It is held until T-1 has ended. To answer it, \
+                       run `core decision answer D-1 --draft 1 --option <option>`"
+                    .into(),
+        };
+        assert_eq!([first, again], [reply(false), reply(true)]);
+        assert_eq!(core.last_seq(), after);
+    }
+}
+
+#[tokio::test]
+async fn a_steer_and_a_deferral_need_a_decision_a_proposal_that_fits_and_a_token() {
+    let core = Core::on(&open()).await;
+    let before = core.last_seq();
+    for blank in ["", " \n"] {
+        assert_eq!(
+            refusal(core.steer(USER, steer("k1", blank)).await),
+            (
+                Code::InvalidArgument,
+                "a steer needs a proposal, such as \"could we do X instead?\"".into()
+            )
+        );
+    }
+    let long = refusal(core.steer(USER, steer("k1", &"x".repeat(7_999))).await);
+    assert_eq!(long.0, Code::InvalidArgument);
+    assert!(long.1.starts_with("the proposal"), "{}", long.1);
+    let no_id = pb::DecisionSteerRequest {
+        decision_id: "x".into(),
+        ..steer("k1", "why not X?")
+    };
+    assert_eq!(
+        refusal(core.steer(USER, no_id).await).0,
+        Code::InvalidArgument
+    );
+    let no_id = pb::DecisionDeferRequest {
+        decision_id: "x".into(),
+        ..defer("k1", "T-1")
+    };
+    assert_eq!(
+        refusal(core.defer(USER, no_id).await).0,
+        Code::InvalidArgument
+    );
+    for (code, _) in [
+        refusal(core.steer("no", steer("k1", "why not X?")).await),
+        refusal(core.defer("no", defer("k1", "T-1")).await),
+    ] {
+        assert_eq!(code, Code::Unauthenticated);
+    }
+    assert_eq!(core.last_seq(), before);
+    core.steer(USER, steer("k1", &"x".repeat(7_998)))
+        .await
+        .unwrap();
 }
 
 /// A run writes the title, and an entry has no limit for each text.

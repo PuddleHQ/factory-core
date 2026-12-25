@@ -3,8 +3,8 @@
 
 use super::attempts::{refuse, refuse_unwanted};
 use super::dispatch::job_created;
-use super::{Batch, at, cancel_first, finished, release};
-use crate::decision::{ClosedAs, Decision, DraftSubject};
+use super::{Batch, at, cancel_first, finished, holds, release};
+use crate::decision::{ClosedAs, Decision, DecisionState, DraftSubject, HoldCause};
 use crate::entry::{self, Draft};
 use crate::event::EventBody;
 use crate::ids::DecisionId;
@@ -80,18 +80,44 @@ pub(super) fn failure(state: &State, job: &Job, why: &str) -> Option<Alert> {
         draft_no,
     } = draft_of(job)?;
     let decision = state.decisions.get(decision_id)?;
-    Some(Alert {
+    Some(not_written(
+        decision,
+        *draft_no,
+        &format!("{}{FAILED_AFTER}{why}", job.job_id),
+    ))
+}
+
+const FAILED_AFTER: &str = " failed after ";
+
+/// `failed` says which job failed and why.
+fn not_written(decision: &Decision, draft_no: u32, failed: &str) -> Alert {
+    let id = &decision.asked.decision_id;
+    Alert {
         kind: AlertKind::DecisionDraftFailed,
         subject: Subject::Decision {
-            decision_id: decision_id.clone(),
+            decision_id: id.clone(),
         },
         detail: format!(
-            "draft {draft_no} was not written, so {decision_id} has no new draft. {}. {} failed \
-             after {why}",
+            "draft {draft_no} was not written, so {id} has no new draft. {}. {failed}",
             decision.to_get_a_draft(),
-            job.job_id
         ),
-    })
+    }
+}
+
+/// The alert as it reads now, when that is not as it was raised: the way to a new
+/// draft is another one while the decision is held (F2-J148). The report says why the
+/// drafter failed, and nothing else has these words.
+pub(super) fn retold(state: &State, alert: &Alert) -> Option<Alert> {
+    let Subject::Decision { decision_id } = &alert.subject else {
+        return None;
+    };
+    let is_it = alert.kind == AlertKind::DecisionDraftFailed && has_failed(state, decision_id);
+    let decision = state.decisions.get(decision_id).filter(|_| is_it)?;
+    let (before, _) = alert.detail.split_once(FAILED_AFTER)?;
+    let (before, _) = before.rsplit_once(' ')?;
+    let failed = alert.detail.get(before.len() + 1..)?;
+    let now = not_written(decision, decision.awaited_draft()?, failed);
+    (now != *alert).then_some(now)
 }
 
 /// Ends the job of a drafter whose draft passes every check of flow 2 §4, and
@@ -127,23 +153,29 @@ fn drafted(state: &State, job: &Job, payload: &Value) -> Result<Batch, String> {
     let decision_id = subject.decision_id.clone();
     Ok(
         match entry::read(state, decision, subject.draft_no, &payload)? {
-            Draft::Entry { entry, rating, why } => vec![
-                EventBody::DecisionPosted(DecisionPosted {
-                    decision_id,
-                    draft_no: subject.draft_no,
-                    job_id: job.job_id,
-                    entry: *entry,
-                }),
-                EventBody::JudgmentRecorded(JudgmentRecorded {
-                    judgment_id: state.next_judgment_id(),
-                    job_id: job.job_id,
-                    judged: Judged::DecisionDraft {
-                        subject: subject.clone(),
-                        verdict: rating,
-                        reason: why,
-                    },
-                }),
-            ],
+            Draft::Entry { entry, rating, why } => {
+                let mut out = vec![
+                    EventBody::DecisionPosted(DecisionPosted {
+                        decision_id,
+                        draft_no: subject.draft_no,
+                        job_id: job.job_id,
+                        entry: *entry,
+                    }),
+                    EventBody::JudgmentRecorded(JudgmentRecorded {
+                        judgment_id: state.next_judgment_id(),
+                        job_id: job.job_id,
+                        judged: Judged::DecisionDraft {
+                            subject: subject.clone(),
+                            verdict: rating,
+                            reason: why,
+                        },
+                    }),
+                ];
+                let is_the_first = decision.state == DecisionState::Raised;
+                let until = decision.asked.held_until.filter(|_| is_the_first);
+                out.extend(until.map(|until| holds::held(decision, until, HoldCause::Posted)));
+                out
+            }
             Draft::DuplicateOf(by) => vec![EventBody::DecisionClosed(DecisionClosed {
                 decision_id,
                 closed_as: ClosedAs::Superseded { by },

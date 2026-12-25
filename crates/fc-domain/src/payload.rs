@@ -6,8 +6,8 @@
 
 use crate::binding::{Binding, BindingKind, IdleReason, Waiter};
 use crate::decision::{
-    BoundedEntry, CarriedBy, ClosedAs, DecisionSource, DecisionSubject, DraftSubject, Person,
-    Rating, WordList, Words,
+    BoundedEntry, CarriedBy, ClosedAs, DecisionSource, DecisionSubject, DraftSubject, HoldCause,
+    Person, Rating, ReleaseOutcome, WordList, Words,
 };
 use crate::ids::{
     AttemptRef, DecisionId, FindingId, GoalId, HostId, JobId, JudgmentId, OptionId, PoolId, PrRef,
@@ -924,6 +924,36 @@ pub struct DecisionCarried {
     pub ruling_no: u32,
     pub option_id: OptionId,
     pub carried_by: CarriedBy,
+}
+
+/// `core decision steer`: "could we do X instead?" (flow 2 §8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionSteered {
+    pub decision_id: DecisionId,
+    pub proposal: Words,
+    pub by: Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionDeferred {
+    pub decision_id: DecisionId,
+    pub until: TaskId,
+    pub by: Person,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionHeld {
+    pub decision_id: DecisionId,
+    pub until: TaskId,
+    pub cause: HoldCause,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionReleased {
+    pub decision_id: DecisionId,
+    /// The task that it was held on.
+    pub trigger: TaskId,
+    pub outcome: ReleaseOutcome,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 //! A `research` row (flow 5 §5.7): its result schema, its prompt and the files
 //! beside its checkout.
 
-use super::drafter::{question_file, task_file};
+use super::drafter::{entry_text, question_file, task_file};
 use super::files::{Files, what_is_beside, whose};
 use super::prompt::{SHOWN_MAX, followed, found, quote};
 use super::schema::object;
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 const TASK: &str = "task.txt";
 const QUESTION: &str = "question.txt";
+const DRAFT: &str = "draft.txt";
 const DECISIONS: &str = "decisions.txt";
 const FINDINGS: &str = "findings.txt";
 const UNSTICK: &str = "unstick.txt";
@@ -56,6 +57,17 @@ pub(super) fn run(job_id: JobId, order: Order<'_>, base_branch: &str) -> (String
             "the question that waits for what you find, and what was said about it",
             question_file(decision),
         );
+        if let Some((draft_no, entry)) = decision.newest_draft() {
+            let whose = whose("text of the run that wrote it");
+            files.add_cut(
+                DRAFT,
+                "the options that the question has so far, and the one that is recommended",
+                format!(
+                    "Draft {draft_no} of {decision_id}. {whose}\n\n{}",
+                    entry_text(entry, draft_no)
+                ),
+            );
+        }
     }
     if let Some((_, texts)) = followed(state, row, SHOWN_MAX) {
         files.add_cut(

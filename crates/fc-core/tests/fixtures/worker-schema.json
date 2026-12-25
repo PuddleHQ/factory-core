@@ -273,6 +273,10 @@
             "description": "What you found out, what depends on the answer, and why you cannot settle it. At most 8000 bytes as JSON. A result with more is refused.",
             "type": "string"
           },
+          "held_until": {
+            "description": "The id of a task, such as T-12, when the question makes no sense before that task has ended. Leave it out otherwise.",
+            "type": "string"
+          },
           "key": {
             "description": "A name for it in this result: one word, such as q1.",
             "maxLength": 40,

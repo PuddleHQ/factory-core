@@ -13,7 +13,7 @@ use common::decisions::*;
 use common::drafts::{draft, judge_draft};
 use common::*;
 use fc_domain::binding::{Binding, BindingKind, Waiter};
-use fc_domain::decision::Person;
+use fc_domain::decision::{DecisionState, Person, ReleaseOutcome};
 use fc_domain::model::*;
 use fc_domain::pace::{PaceMode, PaceWindow};
 use fc_domain::payload::*;
@@ -2720,6 +2720,79 @@ fn asked_in_vain() -> Sim {
     sim
 }
 
+/// Four decisions that wait for a task first: the question named it, the user steered,
+/// and the driver put two off. The tasks are done, dropped and handed on, and the last
+/// one comes to wait for its own decision.
+fn held_decisions() -> Sim {
+    let mut config = config_with_complex(None);
+    let frontier = config.tiers[&Tier::Complex].clone();
+    config.tiers.insert(Tier::Frontier, frontier);
+    let mut sim = Sim::ready_with(config);
+    sim.defaults_apply = knobs::DEFAULTS_APPLY;
+    let mut host = registration("h1", 400, &[]);
+    host.resources.ram_mb = 1_000_000;
+    host.runtimes = vec![runtime(true, 100)];
+    sim.input(EventBody::HostRegistered(host));
+    let at = sim.start_row(without_area(1));
+    let builds = sim.start_row(without_area(2));
+    let mut questions = ["a", "b", "c", "d"].map(asked);
+    questions[0]["held_until"] = json!("T-2");
+    let payload = json!({"outcome": "checkpoint"});
+    sim.input(result(at, asking(&payload, &questions), None));
+    for id in ["D-1", "D-2", "D-3", "D-4"] {
+        draft(&mut sim, id, 1, &entry_with_a_row("fundamental"));
+    }
+    let steered = |by| {
+        EventBody::DecisionSteered(DecisionSteered {
+            decision_id: "D-2".into(),
+            proposal: words("why not a database?"),
+            by,
+        })
+    };
+    let deferred = |id: &str, until| {
+        EventBody::DecisionDeferred(DecisionDeferred {
+            decision_id: id.into(),
+            until: TaskId(until),
+            by: Person::Driver,
+        })
+    };
+    sim.input(steered(Person::User));
+    // No host can take it, so it can be dropped at any time.
+    sim.input(EventBody::TaskCreated(TaskCreated {
+        required_tags: ["mars".to_owned()].into(),
+        ..without_area(4)
+    }));
+    sim.input(deferred("D-3", 4));
+    sim.input(deferred("D-4", 2));
+    // The fold and the rules leave out what `State::admit` refuses.
+    sim.input(steered(Person::Driver));
+    let research = sim.current(3);
+    sim.start(research);
+    let findings = json!({"schema": "research/1", "kind": "research",
+        "payload": {"findings": "A database takes a server."}, "brief_final": brief_final()});
+    sim.input(result(research, findings, None));
+    // What is left of T-2 needs D-4, and T-5 does that.
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "D-4"});
+    sim.input(result(builds, worker_payload(&undecided), None));
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(4),
+        reason: "not needed".into(),
+    }));
+    let ends = ["D-1", "D-2", "D-3", "D-4"].map(|id| {
+        let holds = &sim.state.decisions[&id.into()].holds;
+        holds[0].released.as_ref().map(|it| it.outcome)
+    });
+    let [done, dropped, cycle] = [
+        ReleaseOutcome::Done,
+        ReleaseOutcome::Dropped,
+        ReleaseOutcome::Cycle,
+    ];
+    assert_eq!(ends, [None, Some(done), Some(dropped), Some(cycle)]);
+    let first = &sim.state.decisions[&"D-1".into()].state;
+    assert_eq!(*first, DecisionState::Held { until: TaskId(5) });
+    sim
+}
+
 fn every_run() -> Vec<Sim> {
     let mut runs = detours();
     runs.push(refused_settings());
@@ -2778,6 +2851,7 @@ fn every_run() -> Vec<Sim> {
     runs.extend(["easy", "moderate"].map(asked_and_decided));
     runs.push(asked_twice());
     runs.push(asked_in_vain());
+    runs.push(held_decisions());
     runs.push(three_rounds());
     runs.extend([true, false].map(repaired_to_the_end));
     runs.push(pushed_beside_an_investigator());

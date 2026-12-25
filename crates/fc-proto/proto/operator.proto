@@ -28,7 +28,7 @@ service Operator {
   rpc StopSet(StopSetRequest) returns (StopSetReply);
   rpc StopClear(StopClearRequest) returns (StopClearReply);
   // Both tokens, on a decision that is the driver's. The user's alone on every
-  // other one (F2-J19). These two and the four after them refuse a key first used
+  // other one (F2-J19). These two and the six after them refuse a key first used
   // for something else.
   rpc DecisionAnswer(DecisionAnswerRequest) returns (DecisionAnswerReply);
   // Both tokens, on every decision that is not closed: a mark only ever takes a
@@ -37,6 +37,9 @@ service Operator {
   rpc DecisionMarkIrreversible(DecisionMarkRequest) returns (DecisionMarkReply);
   rpc DecisionRedraft(DecisionRedraftRequest) returns (DecisionRedraftReply);
   rpc DecisionWithdraw(DecisionWithdrawRequest) returns (DecisionWithdrawReply);
+  // Both tokens, on a decision that is open: it stays with the person whose it is.
+  rpc DecisionSteer(DecisionSteerRequest) returns (DecisionSteerReply);
+  rpc DecisionDefer(DecisionDeferRequest) returns (DecisionDeferReply);
   // Both tokens. It changes nothing but what JudgmentShow says of the judgment.
   rpc JudgmentFlag(JudgmentFlagRequest) returns (JudgmentFlagReply);
   // The reads. They record nothing and carry no key.
@@ -168,6 +171,7 @@ message DecisionAnswerRequest {
 message DecisionAnswerReply {
   uint64 event_seq = 1; bool duplicate = 2;
   string option = 3;                   // the title of the option
+  string goes_on = 4;                  // a task that still looks into a proposal, in words
 }
 
 message DecisionMarkRequest {
@@ -193,7 +197,31 @@ message DecisionWithdrawRequest {
   string decision_id = 2;
   string reason = 3;
 }
-message DecisionWithdrawReply { uint64 event_seq = 1; bool duplicate = 2; }
+message DecisionWithdrawReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string goes_on = 3;                  // a task that still looks into a proposal, in words
+}
+
+message DecisionSteerRequest {
+  string idempotency_key = 1;
+  string decision_id = 2;
+  string proposal = 3;                 // could we do X instead?
+}
+message DecisionSteerReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string task_id = 3;                  // the task that looks into it
+  string standing = 4;                 // where the decision stands now, in words
+}
+
+message DecisionDeferRequest {
+  string idempotency_key = 1;
+  string decision_id = 2;
+  string until = 3;                    // T-1
+}
+message DecisionDeferReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string standing = 3;                 // where the decision stands now, in words
+}
 
 // The reads of decisions. `whose` is user, driver or empty for every question, and
 // `sort` is blocking, priority or empty for blocking.

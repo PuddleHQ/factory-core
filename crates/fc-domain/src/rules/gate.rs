@@ -74,10 +74,7 @@ fn default_by(
     };
     // The core cannot replace a ruling yet (flow 2 §7).
     let replaces = |ruling: &Ruling| ruling.option_id != option.id;
-    // Nothing begins or ends a hold yet. So the gate reads that one was asked for.
-    let is_asked_to_wait = decision.asked.held_until.is_some();
     let may_apply = has_its_word
-        && !is_asked_to_wait
         && entry.undo_plan.is_some()
         && decision.takes_default(draft_no, &option.id)
         && !decision.ruling.as_ref().is_some_and(replaces)

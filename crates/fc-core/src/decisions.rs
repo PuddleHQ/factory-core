@@ -1,16 +1,16 @@
 //! The commands on a decision and on a judgment (flow 2 §8): what comes in, and
 //! what a person reads back. `fc_domain::decision` holds the refusals, which need the state.
 
-use crate::operator::{OperatorService, invalid, judgment_id};
+use crate::operator::{self, OperatorService, invalid, judgment_id};
 use crate::stops::{echoed, echoed_to, utc};
 use fc_domain::decision::{Bounded, Person, Words};
 use fc_domain::decision_view::{Line, Reader, Sort, View, Which};
 use fc_domain::model::Work;
 use fc_domain::payload::{
-    DecisionAnswered, DecisionMarked, DecisionRedraft, DecisionWithdrawn, JobCreated,
-    JudgmentFlagged,
+    DecisionAnswered, DecisionDeferred, DecisionMarked, DecisionRedraft, DecisionSteered,
+    DecisionWithdrawn, JobCreated, JudgmentFlagged,
 };
-use fc_domain::{DecisionId, Event, EventBody, JobId, OptionId, State};
+use fc_domain::{DecisionId, Event, EventBody, JobId, OptionId, State, TaskId};
 use fc_proto::operator::v1 as pb;
 use fc_store::Appended;
 use tonic::{Request, Status};
@@ -35,10 +35,14 @@ pub(crate) async fn answer(
     let (input, duplicate) = service
         .record_as_is(&r.idempotency_key, holder.actor(), command)
         .await?;
+    let state = service.state();
     Ok(pb::DecisionAnswerReply {
         event_seq: input.seq,
         duplicate,
-        option: title(&service.state(), &answered.decision_id).unwrap_or_default(),
+        option: title(&state, &answered.decision_id).unwrap_or_default(),
+        goes_on: state
+            .still_looking_into(&answered.decision_id)
+            .unwrap_or_default(),
     })
 }
 
@@ -48,17 +52,82 @@ pub(crate) async fn withdraw(
 ) -> Result<pb::DecisionWithdrawReply, Status> {
     let holder = service.holder(&request)?;
     let r = request.into_inner();
+    let decision_id = id(&r.decision_id)?;
     let command = EventBody::DecisionWithdrawn(DecisionWithdrawn {
-        decision_id: id(&r.decision_id)?,
+        decision_id: decision_id.clone(),
         reason: reason("a withdrawal", r.reason)?,
         by: holder.person(),
     });
     let (input, duplicate) = service
         .record_as_is(&r.idempotency_key, holder.actor(), command)
         .await?;
+    let goes_on = service.state().still_looking_into(&decision_id);
     Ok(pb::DecisionWithdrawReply {
         event_seq: input.seq,
         duplicate,
+        goes_on: goes_on.unwrap_or_default(),
+    })
+}
+
+pub(crate) async fn steer(
+    service: &OperatorService,
+    request: Request<pb::DecisionSteerRequest>,
+) -> Result<pb::DecisionSteerReply, Status> {
+    let holder = service.holder(&request)?;
+    let r = request.into_inner();
+    let decision_id = id(&r.decision_id)?;
+    if r.proposal.trim().is_empty() {
+        return Err(invalid(
+            "a steer needs a proposal, such as \"could we do X instead?\"",
+        ));
+    }
+    let command = EventBody::DecisionSteered(DecisionSteered {
+        decision_id: decision_id.clone(),
+        proposal: words("the proposal", r.proposal)?,
+        by: holder.person(),
+    });
+    let (input, appended) = service
+        .append_as_is(&r.idempotency_key, holder.actor(), command)
+        .await?;
+    let task_id = held_on(appended.events(), &decision_id)
+        .ok_or_else(|| Status::internal("no task looks into the proposal"))?;
+    Ok(pb::DecisionSteerReply {
+        event_seq: input.seq,
+        duplicate: matches!(appended, Appended::Duplicate(_)),
+        task_id: task_id.to_string(),
+        standing: service.state().standing(&decision_id, holder.person()),
+    })
+}
+
+/// The task that the decision came to wait for in the pass of the command.
+fn held_on(events: &[Event], id: &DecisionId) -> Option<TaskId> {
+    events.iter().find_map(|event| {
+        let EventBody::DecisionHeld(held) = &event.body else {
+            return None;
+        };
+        (held.decision_id == *id).then_some(held.until)
+    })
+}
+
+pub(crate) async fn defer(
+    service: &OperatorService,
+    request: Request<pb::DecisionDeferRequest>,
+) -> Result<pb::DecisionDeferReply, Status> {
+    let holder = service.holder(&request)?;
+    let r = request.into_inner();
+    let decision_id = id(&r.decision_id)?;
+    let command = EventBody::DecisionDeferred(DecisionDeferred {
+        decision_id: decision_id.clone(),
+        until: operator::id(&r.until)?,
+        by: holder.person(),
+    });
+    let (input, duplicate) = service
+        .record_as_is(&r.idempotency_key, holder.actor(), command)
+        .await?;
+    Ok(pb::DecisionDeferReply {
+        event_seq: input.seq,
+        duplicate,
+        standing: service.state().standing(&decision_id, holder.person()),
     })
 }
 

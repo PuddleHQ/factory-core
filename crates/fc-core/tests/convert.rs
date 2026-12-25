@@ -1802,7 +1802,7 @@ fn the_longest_worker_prompt_is_far_below_what_a_daemon_reads() {
 
     let prompt = render_prompt(&state, &task, &brief);
 
-    assert_eq!(prompt.len(), 1_825_149);
+    assert_eq!(prompt.len(), 1_825_430);
     assert!(prompt.contains(" bytes cut]\n\n## Unstick\n\nxxx"));
 }
 

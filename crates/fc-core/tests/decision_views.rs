@@ -15,14 +15,14 @@ mod events;
 
 use common::{Harness, REPO};
 use events::*;
-use fc_domain::decision::{CarriedBy, DecisionSubject, Person, Rating};
+use fc_domain::decision::{CarriedBy, DecisionSubject, HoldCause, Person, Rating};
 use fc_domain::model::{
     BlockedReason, Edge, Footprint, Priority, TaskKind, TaskSource, TaskState, TransitionCause,
     Until,
 };
 use fc_domain::payload::{
-    Agreement, DecisionPosted, DecisionRaised, Judged, TaskCreated, TaskStateChanged, TickClock,
-    TickTrigger,
+    Agreement, DecisionHeld, DecisionPosted, DecisionRaised, DecisionSteered, Judged, TaskCreated,
+    TaskStateChanged, TickClock, TickTrigger,
 };
 use fc_domain::{AttemptRef, EventBody, JobId, TaskId, Timestamp, knobs};
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ const FOR_THE_USER: &str = include_str!("fixtures/decision-for-the-user.txt");
 const FOR_THE_DRIVER: &str = include_str!("fixtures/decision-for-the-driver.txt");
 const SUSPENDED: &str = include_str!("fixtures/decision-suspended.txt");
 const RULED: &str = include_str!("fixtures/decision-ruled.txt");
+const HELD: &str = include_str!("fixtures/decision-held.txt");
 const LIST: &str = include_str!("fixtures/decision-list.txt");
 
 fn at(job: u64, attempt: u32) -> AttemptRef {
@@ -417,6 +418,98 @@ async fn the_flags_of_the_list_choose_its_order_and_its_start() {
         next.unwrap()
             .starts_with("Decision D-3 asks, as the first of 3 ")
     );
+}
+
+/// D-2, for which the driver proposed something else that T-8 looks into.
+fn steered() -> Vec<EventBody> {
+    let mut log = three_questions();
+    let EventBody::TaskCreated(row) = task(8, "Look into a proposal for decision D-2", &[], &[])
+    else {
+        unreachable!()
+    };
+    let source = TaskSource::Steer {
+        decision_id: "D-2".into(),
+    };
+    log.extend([
+        clock(95),
+        EventBody::DecisionSteered(DecisionSteered {
+            decision_id: "D-2".into(),
+            proposal: words("Could we pack the old uploads instead, and delete nothing?"),
+            by: Person::Driver,
+        }),
+        EventBody::TaskCreated(TaskCreated {
+            kind: TaskKind::Research,
+            source,
+            ..row
+        }),
+        EventBody::DecisionHeld(DecisionHeld {
+            decision_id: "D-2".into(),
+            until: TaskId(8),
+            cause: HoldCause::Steered,
+        }),
+    ]);
+    log
+}
+
+#[tokio::test]
+async fn a_person_reads_what_a_held_decision_waits_for_and_how_to_go_on() {
+    let core = core_on(&steered()).await;
+
+    let page = core.cli(&["decision", "show", "D-2"]).await.unwrap();
+    assert_eq!(page, HELD);
+
+    // Each command that the page names works.
+    let queue = core.cli(&["queue"]).await.unwrap();
+    assert!(queue.contains("T-8"), "{queue}");
+    let drop = ["task", "drop", "T-8", "--reason", "no longer needed"];
+    core.cli(&drop).await.unwrap();
+    let page = core.cli(&["decision", "show", "D-2"]).await.unwrap();
+    let page = page.replace('\n', " ");
+    assert!(
+        page.contains(
+            "D-2 waited for T-8 first, which ended without its work. So D-2 is open again, with no \
+             new draft. Nobody looked into the proposal."
+        ),
+        "{page}"
+    );
+}
+
+/// The commands as a person types them, and what the terminal shows.
+#[tokio::test]
+async fn a_person_steers_one_decision_and_puts_another_one_off() {
+    let core = core_on(&three_questions()).await;
+    let driver = async |args: &[&str]| core.cli(args).await.unwrap().replace('\n', " ");
+
+    let steered = driver(&["decision", "steer", "D-2", "could we pack them?"]).await;
+    let deferred = driver(&["decision", "defer", "D-1", "--until", "T-6"]).await;
+
+    let number = |line: &str| -> String {
+        let (_, rest) = line.split_once(" as event ").unwrap();
+        rest.chars().take_while(char::is_ascii_digit).collect()
+    };
+    assert_eq!(
+        steered,
+        format!(
+            "steered D-2 as event {}: T-7 looks into the proposal. D-2 is the driver's decision. It \
+             is held until T-7 has ended. To answer it, run `core decision answer D-2 --draft 1 \
+             --option <option>` ",
+            number(&steered)
+        )
+    );
+    assert!(
+        deferred.starts_with(&format!(
+            "deferred D-1 until T-6 as event {}. D-1 is the user's decision",
+            number(&deferred)
+        )),
+        "{deferred}"
+    );
+    assert!(
+        deferred.contains("It is held until T-6 has ended."),
+        "{deferred}"
+    );
+    let list = driver(&["decision", "list"]).await;
+    assert!(list.contains("held until T-7 ends"), "{list}");
+    assert!(list.contains("held until T-6 ends"), "{list}");
 }
 
 /// The person copies the line that `next` prints, and the core takes it.

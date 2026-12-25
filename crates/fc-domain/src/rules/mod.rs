@@ -28,6 +28,7 @@ pub(crate) mod fill;
 mod fixer;
 pub(crate) mod fixes;
 pub(crate) mod gate;
+pub(crate) mod holds;
 pub(crate) mod hosts;
 pub(crate) mod investigator;
 pub(crate) mod judges;
@@ -58,7 +59,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 35;
+pub const RULES_VERSION: u32 = 36;
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another
@@ -107,6 +108,9 @@ pub(crate) const RULES: &[Rule] = &[
     attempts::token_revokes,
     // After every rule that ends a review, so the next one starts in that pass.
     reviews::create,
+    // After every rule that ends a row or posts a draft, so that a hold begins, moves
+    // or ends in that pass.
+    holds::step,
     // After every rule that changes a decision, its drafts or their verdicts, and
     // directly before the rule that carries a ruling out.
     gate::defaults,

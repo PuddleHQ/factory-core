@@ -24,6 +24,9 @@ pub struct Question {
     pub question: Words,
     pub context: Words,
     pub options_seen: WordList,
+    /// The task that has to end before the question is worth an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_until: Option<TaskId>,
 }
 
 /// The entries, or every fault in them: each refusal costs a run (F2-J131).
@@ -85,20 +88,14 @@ fn one(entry: &Value, is_repeated: impl Fn(&str) -> bool) -> Result<Question, Ve
     };
     let options_seen = options_seen
         .and_then(|seen| WordList::new(seen).map_err(|long| too_long("options_seen", long)));
-    // F2-J137.
-    let held_until = field_of(entry, "held_until").map_or(Ok(()), |_| {
-        Err(
-            "`held_until` is not possible yet, so leave it out: when a part of the work has to wait \
-             for another task first, name that task in the `deps` of its follow-up"
-                .to_owned(),
-        )
-    });
+    let held_until = held_until(entry);
     match (key, question, context, options_seen, held_until) {
-        (Ok(key), Ok(question), Ok(context), Ok(options_seen), Ok(())) => Ok(Question {
+        (Ok(key), Ok(question), Ok(context), Ok(options_seen), Ok(held_until)) => Ok(Question {
             key,
             question,
             context,
             options_seen,
+            held_until,
         }),
         (key, question, context, options_seen, held_until) => {
             let faults = [
@@ -111,6 +108,22 @@ fn one(entry: &Value, is_repeated: impl Fn(&str) -> bool) -> Result<Question, Ve
             Err(faults.into_iter().flatten().collect())
         }
     }
+}
+
+/// Nothing is lost with a blank one (F2-J141).
+fn held_until(entry: &Value) -> Result<Option<TaskId>, String> {
+    if field_of(entry, "held_until").is_err() {
+        return Ok(None);
+    }
+    let text = text_of(entry, "held_until")?;
+    if !text.contains(is_visible) {
+        return Ok(None);
+    }
+    let not_a_task = |_| {
+        let named = quoted(text);
+        format!("`held_until` \"{named}\" is not the id of a task, such as T-12")
+    };
+    text.trim().parse().map(Some).map_err(not_a_task)
 }
 
 fn words(name: &str, text: &str) -> Result<Words, String> {

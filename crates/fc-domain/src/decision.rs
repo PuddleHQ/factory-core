@@ -239,14 +239,17 @@ pub struct Decision {
     /// A draft has the number of its order, so one that never came leaves a
     /// gap in `drafts` (F2-J29).
     pub drafts_ordered: u32,
-    /// The person who ordered each of them. Nobody ordered the first one (F2-J86,
-    /// F2-J87).
+    /// The person whose order each of them follows: a redraft, or the steer or the
+    /// deferral that the core ended with a new draft (F2-J86, F2-J87). The first one
+    /// has nobody, and neither has one after a wait that the question asked for.
     pub ordered_by: BTreeMap<u32, Person>,
     pub drafts: BTreeMap<u32, Draft>,
     /// Set once and never cleared, as `irreversible` (F2-J18).
     pub fundamental: Option<Mark>,
     pub irreversible: Option<Mark>,
     pub ruling: Option<Ruling>,
+    /// Each time that it waited for a task, the oldest first.
+    pub holds: Vec<Hold>,
     pub dates: Dates,
 }
 
@@ -256,12 +259,75 @@ pub struct Decision {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dates {
     pub raised: Timestamp,
-    /// By the number of the draft. Nobody ordered the first one.
+    /// By the number of the draft. It has the drafts of `ordered_by`.
     pub ordered: BTreeMap<u32, Timestamp>,
     pub fundamental: Option<Timestamp>,
     pub irreversible: Option<Timestamp>,
     pub defaulted: Option<Timestamp>,
     pub closed: Option<Timestamp>,
+}
+
+/// One time that a decision waits for a task first (§2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub why: HeldFor,
+    /// When it was asked for. For a question that came with one, when its first
+    /// draft was posted.
+    pub at: Timestamp,
+    /// Each task that it stood on, and since when: the one that was named or made for
+    /// it, and then each one that went on with that work. Empty from the command to
+    /// the `decision.held` of the same pass.
+    pub on: Vec<(TaskId, Timestamp)>,
+    /// `None` while it lasts, and for ever when the decision closed first.
+    pub released: Option<Released>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum HeldFor {
+    /// The run that asked said so.
+    Question,
+    /// A person proposed something else, and a `research` row looks into it.
+    Steer {
+        by: Person,
+        proposal: Words,
+    },
+    Defer {
+        by: Person,
+        until: TaskId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Released {
+    pub at: Timestamp,
+    pub outcome: ReleaseOutcome,
+    /// The draft that this ordered, which is written from what the task left. Only
+    /// [`ReleaseOutcome::Done`] orders one.
+    pub draft_no: Option<u32>,
+}
+
+/// Why a decision is held on this task (§10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HoldCause {
+    Posted,
+    Steered,
+    Deferred,
+    /// The task ended, and this one goes on with its work.
+    TriggerMoved,
+}
+
+/// How a hold ended (§10). The unit that replaces a ruling adds `ruling-replaced`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReleaseOutcome {
+    /// The only one that orders a new draft.
+    Done,
+    /// The task ended, and nobody does its work.
+    Dropped,
+    /// The task has come to wait for this decision.
+    Cycle,
 }
 
 /// §2.
@@ -452,16 +518,16 @@ impl Decision {
     /// The options that draft `draft_no` has to offer, under the same id: that of
     /// the ruling, and each that a draft graded `fundamental` (§4, F2-J19). A
     /// ruling that is suspended counts too. Until another option can replace it, the
-    /// user can only answer with that one, in the newest draft (F2-J78). A draft that
-    /// the driver ordered of the user's decision offers all that the one before it
-    /// offers, whoever's the decision was at the order (F2-J86).
+    /// user can only answer with that one, in the newest draft (F2-J78). A draft of the
+    /// user's decision offers all that the one before it offers, whoever's the decision
+    /// was at the order, unless the draft follows an order of the user (F2-J86, F2-J147).
     #[must_use]
     pub fn options_to_keep(&self, draft_no: u32) -> BTreeSet<&OptionId> {
         let options = self.drafts.values().flat_map(|draft| &draft.entry.options);
         let fundamental = options.filter(|option| option.reversibility == Grade::Fundamental);
         let ruled = self.ruling.as_ref().map(|ruling| &ruling.option_id);
         let is_kept_whole =
-            self.whose() == Whose::User && self.ordered_by.get(&draft_no) == Some(&Person::Driver);
+            self.whose() == Whose::User && self.ordered_by.get(&draft_no) != Some(&Person::User);
         let before = self.drafts.range(..draft_no).next_back();
         let before = before.filter(|_| is_kept_whole);
         let offered = before
@@ -627,10 +693,45 @@ impl Decision {
         }
     }
 
+    /// Orders the next draft, which follows an order of `by`. Returns its number.
+    pub(crate) fn order_a_draft(&mut self, by: Option<Person>, now: Timestamp) -> u32 {
+        self.drafts_ordered += 1;
+        if let Some(by) = by {
+            self.ordered_by.insert(self.drafts_ordered, by);
+            self.dates.ordered.insert(self.drafts_ordered, now);
+        }
+        self.drafts_ordered
+    }
+
+    /// Ends the hold that lasts. Only a task that did its work orders a new draft
+    /// (F2-J9).
+    pub(crate) fn release(&mut self, outcome: ReleaseOutcome, now: Timestamp) {
+        self.state = DecisionState::Open;
+        let by = self.holds.last().and_then(|hold| hold.why.by());
+        let draft_no = match outcome {
+            ReleaseOutcome::Done => Some(self.order_a_draft(by, now)),
+            ReleaseOutcome::Dropped | ReleaseOutcome::Cycle => None,
+        };
+        if let Some(hold) = self.holds.last_mut() {
+            hold.released = Some(Released {
+                at: now,
+                outcome,
+                draft_no,
+            });
+        }
+    }
+
     /// The one way to close a decision.
     pub(crate) fn close(&mut self, no_option: Option<NoOption>, now: Timestamp) {
         self.state = DecisionState::Answered { no_option };
         self.dates.closed = Some(now);
+    }
+
+    /// The hold that a person asked for and that no task stands behind yet. The rules
+    /// make it in the pass of the command.
+    pub(crate) fn hold_to_begin(&self) -> Option<&Hold> {
+        let last = self.holds.last()?;
+        (self.state == DecisionState::Open && last.on.is_empty()).then_some(last)
     }
 
     /// Whether the option can apply with no word of a person: the decision is open,
@@ -643,6 +744,31 @@ impl Decision {
 
     pub(crate) fn offers(&self, draft_no: u32, option_id: &OptionId) -> bool {
         self.grade(draft_no, option_id).is_some()
+    }
+}
+
+impl HeldFor {
+    /// The person who asked for the hold.
+    #[must_use]
+    pub fn by(&self) -> Option<Person> {
+        match self {
+            Self::Question => None,
+            Self::Steer { by, .. } | Self::Defer { by, .. } => Some(*by),
+        }
+    }
+}
+
+impl Hold {
+    /// The task that it stands on, or that it stood on last.
+    #[must_use]
+    pub fn trigger(&self) -> Option<TaskId> {
+        self.on.last().map(|(task_id, _)| *task_id)
+    }
+
+    /// The task that did its work, and the draft that was ordered for that.
+    #[must_use]
+    pub fn done(&self) -> Option<(TaskId, u32)> {
+        Some((self.trigger()?, self.released.as_ref()?.draft_no?))
     }
 }
 

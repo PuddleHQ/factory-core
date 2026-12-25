@@ -268,7 +268,7 @@ stateDiagram-v2
 |---|---|---|---|
 | (new) → `raised` | a source of [§3](#3-raising-a-question) | the core allocates the id and creates a drafter job | confirmed (F2-Q1 B) |
 | `raised` → `open` | the drafter's entry is accepted | `decision.posted`. The default gate ([§5](#5-the-default-gate)) runs in the same pass | confirmed (§1.7) |
-| `raised` → `held` | the same, and the question named a `held_until` task that is not finished | posted and held in one transaction | confirmed (README, flow 2 row) |
+| `raised` → `held` | the same, and the question named a `held_until` task | posted and held in one transaction. If that task has ended by then, the hold ends in the same pass, as for any other trigger | confirmed (README, flow 2 row); the task that has ended judgment (F2-J144) |
 | `open` → `defaulted` | the default gate passes | the recommended option becomes the ruling; [§6](#6-carrying-a-ruling-out) | confirmed 2026-12-22 |
 | `open`, `held` → `answered` | the driver or the user answers; only the user if the decision is fundamental or irreversible, or still unrated | [§8](#8-what-the-driver-can-do) | confirmed 2026-12-22 for irreversible decisions and `fundamental` design decisions; every other `fundamental` one judgment (F2-J18); unrated judgment (F2-J19); from `held` judgment (F2-J9) |
 | `open` → `held` | the driver defers it, naming the trigger task | the trigger is not finished and does not wait for this decision (below) | confirmed (J17); the cycle rule judgment (F2-J9) |
@@ -334,6 +334,24 @@ milestone: a goal, an ingest item and a release row. The core
 refuses a command that would make such a hold. It tests every hold again on every pass,
 because a duplicate, a moved edge or a new `needs` can close the circle later, and it
 then opens the decision.
+
+**What is built** (2026-12-25), in `rules/holds.rs`, for a decision that has no ruling:
+
+- A hold begins with `core decision steer`, `core decision defer` or the `held_until` of a question
+  ([§3](#3-raising-a-question)).
+- It ends with the outcome `done`, `dropped` or `cycle`, or moves after `finished_by` and after a duplicate. A chain
+  of such rows costs one step, because the hold goes to the last one (**judgment**, F2-J145).
+- **Two holds never close a circle.** D-1 waits for T-2, which needs D-2. D-2 waits for T-4, which hands its work to T-3,
+  and T-3 needs D-1. The hold of D-2 ends with `cycle`, because it would move to a row that waits for D-2. The hold
+  of D-1 goes on.
+- **What a person reads.** `core decision show` prints what the decision waits for, since when, who asked for it, and the
+  state of that task. For the row of a steer it prints the command that ends the wait, or the other work that waits for that row too. `core decision list` says `held until T-9 ends`. When the wait has
+  ended the page prints the outcome, whether the new draft is written, and what the task found. It prints that also when the task
+  was done only after the answer.
+
+Not built: a hold of a decision with a ruling (F2-J151), the outcome `ruling-replaced`, both with [§7](#7-replacing-a-ruling), and the
+wait through a milestone. When a redesign makes several rows, `finished_by` has to name the first of them, and the
+hold follows with no change here.
 
 ## 3. Raising a question
 
@@ -411,7 +429,8 @@ anything makes no decision.
   turn green stays red. The repair names both in its brief, and after the last round a person gets the
   alert `pr-red` or `relaunch-cap`. The page of a
   worker lists the parts of other tasks too.
-- **`held_until` is refused** until holds are built (**judgment**, F2-J137). The refusal says to use `deps`.
+- **`held_until` names a task that has to end first** (**judgment**, F2-J144). The drafter starts at once, and the hold begins with
+  the first draft. The id of no task is refused.
 - **It needs a model for `tiers.complex`** in the config, because the drafter and the judge have that tier. Without one the
   question waits, and the alert `unfittable` says why (F5-J153).
 - **Not built:** the questions of any other kind of run. A repair does what it can, and its pull request goes
@@ -513,6 +532,7 @@ pass that raises it or orders the draft.
 | `task.txt` | title, text, area, tags and goal of the task the question is about, else of the task whose job raised it | there is such a task |
 | `task-brief.txt` | the brief of that task | it has one |
 | `waiting-tasks.txt` | id, title and text of each task that waits for the decision, and id and title of each that needs it and runs already. The task of a redesign is not in it, because it closes | there is one |
+| `findings.txt` | what the decision waited for since it was asked, the newest first: the proposal of each steer, what its row found, and the title and the brief of each trigger that did its work (**judgment**, F2-J149) | a hold ended and left something to read |
 | `earlier-draft.txt` | the newest draft before this one: the options to keep, the option of the ruling as its own draft has it, the judge's verdict, the marks, the entry. At the end the id, title and summary of each option that only older drafts have | a draft was posted |
 | `other-decisions.txt` | the id, the standing and the question of each other decision, with its repo when that is another one, the open ones first and then the newest | there is one |
 
@@ -546,13 +566,14 @@ pass that raises it or orders the draft.
   already, the job ends and nothing changes. An older draft than the newest one ordered is posted when it is
   good, and refused without another run when it is not.
 - **At the cap** the alert `decision-draft-failed` comes in place of `subject-job-failed`. It names
-  `core decision redraft`, or the task that a held decision waits for (F2-J42).
+  `core decision redraft`, or the task that a held decision waits for (F2-J42). It is told again when a hold begins, moves
+  or ends, because the way to a new draft is another one then (**judgment**, F2-J148).
 - **A draft that nobody waits for** (2026-12-25). When a newer draft is ordered or the decision closes,
   the core cancels the drafter: a waiting job ends at once, and a live run gets a `Kill` with the reason
   `superseded` (**judgment**, F2-J83). However the run ends, the job ends as `cancelled`, starts no
   other run and raises no alert, unless its result comes first. Then the rule above holds.
 
-Not built: the brief of the trigger row, the steers, and the
+Not built: the
 checks for a `goal-redesign` and for an ingest item. Each check comes with what it is about.
 
 ## 5. The default gate
@@ -594,7 +615,6 @@ default has every one of these reasons, and what the core cannot tell is no reas
 | the default needs | so there is none |
 |---|---|
 | the state `open` | while the decision is `raised` or `held`, and once it is `defaulted` or closed |
-| that nobody asked for a hold (`held_until`) | when the question came with one, also when no hold began. Holds are not built, so the gate cannot tell whether one has ended |
 | the driver's decision ([§1.2](#12-entry)) | after a mark, a class on any option of any draft, a recommended option that was ever graded `fundamental`, or a judge that rated a recommended option `fundamental` or `irreversible` or found any option impossible to undo |
 | every rating | while a drafter still writes the newest draft, or an older `moderate` draft has no verdict |
 | the grade `easy` and no verdict on the draft, or the grade `moderate` and a verdict that names this draft, says `agree`, rates it `easy` or `moderate` and has no `irreversible_options` | on `disagree`, `unsure` and `failed`, on the word about another draft, and when the record is not there |
@@ -1031,11 +1051,20 @@ core CLI command or a button on the decision page, and one recorded event with
 | draft again | `core decision redraft D-n` | `raised`, `open` | a new drafter job |
 | flag a judgment | `core judgment flag V-n --reason …` | any judgment | recorded for the retro; changes no state |
 
+- **A steer and a deferral** are taken from the user and from the driver, whoever's the decision is, in the state
+  `open` and without a ruling. On a `held` decision they are refused, and the refusal names the task that it waits for. The driver
+  cannot give one while a draft that the user ordered is still to come and its drafter has not failed
+  (**judgment**, F2-J146). With a ruling they are refused, also with a suspended one (**judgment**, F2-J151). A drafter or a judge that is at work goes on.
+- **Nothing limits the number of steers** (**judgment**, F2-J152). Each one needs a command, and one lasts at a time.
+- **No command ends a hold early.** The ways out are an answer, a withdrawal, and `core task drop` on the trigger, after which the
+  decision is open with the draft that it has.
 - **An answer names the draft it was read from.** If a newer one was posted
   meanwhile, the core refuses the answer (**judgment**, F2-J9). The `--note` goes
   into the carried rows' prompts and no rule reads it. If the note would change what
   gets built, use a steer. Answering a `held` decision does not stop its trigger
-  row. The driver drops that row if it is no longer useful.
+  row. The driver drops that row if it is no longer useful. The reply to an answer and to a withdrawal names a row
+  that still looks into a proposal, and how it ends: a running one by itself, any other by `core task drop`. When a decision is held on that row, or
+  a task waits for it, the reply names those and no command (**judgment**, F2-J150).
 - **A mark is given once** (**judgment**, F2-J81). The user and the driver can each give both
   marks, in every state but `answered` (**judgment**, F2-J80). A second mark of the same kind is
   refused, and the refusal says who gave the first. The answer to a mark says whose the decision
@@ -1048,7 +1077,9 @@ core CLI command or a button on the decision page, and one recorded event with
   ordered, is still to come and its drafter has not failed (F2-J87).
 - **What a new draft has to keep.** When the decision is the user's and the driver ordered the draft,
   it keeps every option of the draft before it. A draft that the user ordered can leave options out,
-  but for those that every draft keeps (F2-J19, F2-J78) (**judgment**, F2-J86).
+  but for those that every draft keeps (F2-J19, F2-J78) (**judgment**, F2-J86). A draft after a hold follows the order of the
+  person who asked for the hold. When the question itself asked for it, nobody ordered the draft, and it keeps every option
+  too (**judgment**, F2-J147).
 - **Until [§7](#7-replacing-a-ruling) is built, an answer replaces no default.** The core refuses
   an answer that picks another option than the ruling, also a suspended one, and names the
   answer that keeps it (**judgment**, F2-J50).
@@ -1099,7 +1130,8 @@ core CLI command or a button on the decision page, and one recorded event with
   [flow 11 §5.3](flow-11-generators-goals.md#53-the-unclear-path). It never needs
   the decision it serves. It links the goal of the decision's subject while that
   goal is `open`, and is in the maintenance lane otherwise. The new draft reads its
-  brief, which every finished row has.
+  brief, which every finished row has. The run gets the newest draft in `draft.txt`, so that it knows what the
+  proposal is compared with. Without a model for `tiers.frontier` the row waits, and the alert `unfittable` says why.
 - **Surgery** comes only after these actions fail (confirmed 2026-12-22). It uses
   recorded core commands, never a database edit, and files a factory bug.
   [Flow 8 §7](flow-08-recovery.md#7-the-drivers-path-when-something-is-stuck) owns
@@ -1124,7 +1156,7 @@ means the driver's token.
 | `core decision answer` | refused for the driver | refused for the driver until it is rated |
 | `core decision answer` with an option that any draft graded `fundamental` | refused for the driver | refused for the driver, also after the rating |
 | `core decision withdraw` | refused for the driver | refused for the driver until it is rated |
-| `core decision steer`, `defer` | allowed. The decision is `held`, stays the user's and stays in the user's list. The user can answer it meanwhile | allowed from `open`. A pass that runs goes on, and its rating counts |
+| `core decision steer`, `defer` | allowed. The decision is `held`, stays the user's and stays in the user's list. The user can answer it meanwhile. The driver cannot give one while a draft that the user ordered is still to come (F2-J146) | allowed from `open`, with the same limit for the driver. A pass that runs goes on, and its rating counts |
 | `core decision redraft` | allowed, but for the driver while the first draft, or one that the user ordered, is still to come (F2-J87). Neither field is cleared, and an option keeps the grade `fundamental`. A draft that the driver ordered keeps every option (F2-J86) | allowed, with the same limit for the driver. The decision stays unrated until the new draft is rated |
 | `core decision mark-fundamental`, `mark-irreversible` | can set the second field too. No command clears either | the decision becomes the user's |
 | `core judgment flag` | changes no state, also on the judgment that set the field | the same |
@@ -1242,8 +1274,8 @@ events, appended in the same transaction.
 | `decision.defaulted` | decision | core | `decision_id`, `draft_no`, `option_id`, `judgment_id?` (the pass that agreed) |
 | `decision.answered` | input | driver / user | `decision_id`, `draft_no`, `option_id`, `note?`, `by`: `user` or `driver` |
 | `decision.carried` | decision | core | `decision_id`, `ruling_no`, `option_id`, `carried_by`, `revert_tasks[]`, `dropped_tasks[]`, `copies[]` of `{task_id, copy_of, state}`, `ended[]` of `{decision_id, ruling_no}`: the defaults that ended with the replaced ruling ([§7.1](#71-what-happens-to-each-row)) |
-| `decision.steered` | input | driver / user | `decision_id`, `proposal` |
-| `decision.deferred` | input | driver / user | `decision_id`, `until` |
+| `decision.steered` | input | driver / user | `decision_id`, `proposal`, `by`: `user` or `driver` |
+| `decision.deferred` | input | driver / user | `decision_id`, `until`, `by`: `user` or `driver` |
 | `decision.held` | decision | core | `decision_id`, `until`, `cause`: `posted`, `steered`, `deferred` or `trigger-moved` |
 | `decision.released` | decision | core | `decision_id`, `trigger`, `outcome`: `done`, `dropped`, `ruling-replaced` or `cycle`. Only `done` orders a new draft ([§2](#2-states-and-transitions)) |
 | `decision.marked_fundamental` | input | driver / user | `decision_id`, `reason`, `by`: `user` or `driver` |
@@ -1252,7 +1284,7 @@ events, appended in the same transaction.
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `question-cap`: the work of a task has asked all its questions. It names the first task and the ids, and is cleared when no row of that work is left to run (F2-J132). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). Cleared and raised in one step when a hold changes what it says (F2-J148). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `question-cap`: the work of a task has asked all its questions. It names the first task and the ids, and is cleared when no row of that work is left to run (F2-J132). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
 `decision.carried` and `decision.closed` have no `revert_tasks[]`, `dropped_tasks[]`,
 `copies[]` and `ended[]` until [§7](#7-replacing-a-ruling) is built: only the replacement
@@ -1267,7 +1299,8 @@ new version of an event.
 `core decision answer` and `core decision withdraw` are built, with the refusals 4, 5 and 10 of
 [§11](#11-refusals). An answer makes the tasks of the chosen option in the same transaction
 ([§6](#6-carrying-a-ruling-out)). `core decision mark-fundamental`, `mark-irreversible` and `redraft`
-are built too, with the alert `irreversible-in-force`. `core judgment flag` is built, and works on every judgment.
+are built too, with the alert `irreversible-in-force`, and so are `core decision steer` and `core decision defer`, with the
+refusals 7, 8 and 9. `core judgment flag` is built, and works on every judgment.
 
 When a decision closes, its drafter ([§4](#4-drafting)) and its judge ([§5](#the-judging-pass)) are
 cancelled if they still run.
@@ -1329,7 +1362,7 @@ its first event (J85). A second answer to an `answered` decision is refused.
    refused (confirmed, J13; verified, trap `decision-rows`).
 7. **A hold without a trigger, with more than one, or on a finished task**, is
    refused (confirmed, J17, F2-Q7 A). To hold a group, hold each decision on the
-   same task.
+   same task. A question can name a task that has ended: the hold then ends in the pass that begins it (F2-J144).
 8. **A hold on a task that waits for this decision**, through `needs`, `deps`, another
    hold or its milestone ([§2](#2-states-and-transitions)), is refused. Neither could ever finish. A hold that becomes one
    later is opened on that pass (F2-J9; extends J73).
@@ -1892,7 +1925,7 @@ The next nine are of 2026-12-25, for the judge and the default gate, and came af
   open it now, because that is the user's call.
 - **F2-J136**: a fix round has the `needs` of the row that it repairs. A mark then holds the repair as it holds the row.
   It gets no `rulings`, because it exists for the pull request.
-- **F2-J137**: `held_until` is refused and not ignored. The core would otherwise ask at once, and the run had said that it is too
+- **F2-J137** (until holds were built; F2-J144 replaces it): `held_until` is refused and not ignored. The core would otherwise ask at once, and the run had said that it is too
   early.
 - **F2-J138**: a run cannot wait again for a decision whose option it was told. The new row would start at once with
   the same option and could do the same without end. When the option came while the run was at work, the
@@ -1916,6 +1949,36 @@ The next nine are of 2026-12-25, for the judge and the default gate, and came af
 - **F2-J143**: `effort_days` is the time of runs and not of a person. Runs do the work, and a small change takes one about half an
   hour. A drafter that was not told whose days are meant gave 0.02 and 0.01, and a person read "about 0.02 days of work". Rejected:
   a field in hours, because the schemas that the real `claude` took would change.
+- **F2-J144** (2026-12-25, replaces F2-J137): the hold that a question asks for begins with the first draft, also when its task
+  has ended by then. The same pass then ends it: after work that was done a new draft gets what the task left, and after a drop the gate
+  runs. So the state says in each case what the decision waited for. Rejected: to open such a decision at once, because
+  the first draft was written without the findings that the run asked to wait for. Rejected: to start the drafter only
+  after the hold, because a person could not read or answer the question meanwhile.
+- **F2-J145**: a hold goes to the last row of a chain in one step. Rejected: one step for each row, because each one gives an
+  event and an entry on the page that tells a person nothing. `core decision defer` on a task that handed its work on is refused, and names the
+  one that goes on. Rejected: to follow in silence, because the person named another task.
+- **F2-J146** (extends F2-J87): the driver cannot steer or defer while a draft that the user ordered is still to come. The end of the
+  hold orders a draft of the driver, which cancels the one of the user. The first draft needs no such rule,
+  because a `raised` decision takes no hold.
+- **F2-J147** (extends F2-J86): only a draft that follows an order of the user can leave out an option of the user's decision. So a hold
+  that the driver or a question asked for is no way around F2-J86. Rejected: to let the draft after the wait of a question leave options out,
+  because no person asked for that.
+- **F2-J148**: the alert `decision-draft-failed` is cleared and raised again when the way to a new draft changes. Its text
+  is fixed when it is raised, and it would name a redraft that the core refuses. Rejected: a text with both ways, because one of them is always
+  wrong. An alert that a person acknowledged comes back, because it says something new.
+- **F2-J149**: a draft after a hold gets what every hold of the decision brought, and not only the last one. The proposal of a
+  steer whose row was dropped is there too, with the word that nobody looked into it. The text of the drafter's page says that a
+  proposal that can be done is an option, or that the draft says why not. The judge gets the same file. Rejected: the findings in the prompt,
+  for the reason of F2-J43.
+- **F2-J150**: an answer does not drop the row of a steer, and its reply names the row and the command. Rejected: to drop it, because
+  the findings can still be useful, and [§8](#8-what-the-driver-can-do) leaves that to the driver. The page of the closed decision prints them. Rejected: to
+  name the command always, because a drop would open another decision that is held on the row with nothing found.
+- **F2-J151** (until [§7](#7-replacing-a-ruling)): a steer and a deferral are refused while the decision has a ruling. For a default in force the refusal names
+  the answer that keeps it and `core decision mark-fundamental`, which stops it. For a suspended one it names the answer with the option of the ruling, the only one that
+  can be chosen. The new draft could recommend another option, and nothing can replace the ruling yet. So the steer would promise what the core cannot do.
+- **F2-J152**: no cap on the steers of a decision. A person gives each one, and the draft that is there can always be answered. So a driver who steers
+  again and again costs runs and never takes the answer away from the user. Rejected: a cap as for the questions of a work (F2-J132), because those come from
+  runs and nobody sees them come.
 
 ## 14. Open questions
 
