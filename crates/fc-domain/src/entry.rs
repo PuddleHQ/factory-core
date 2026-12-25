@@ -370,12 +370,13 @@ impl<'s> Check<'s> {
 
     /// The rows of the option of the ruling. They are not checked again: the core
     /// makes their tasks from the draft of the ruling, and a dep can have ended since.
+    /// The class can change: the option of a ruling that waits for a draft has none, so
+    /// a new draft can only add one (F2-J88).
     fn ruled_rows(
         &mut self,
         part: &Part<'_>,
         (draft_no, ruled): (u32, &DecisionOption),
         texts: [&Option<String>; 2],
-        class: Option<IrreversibleClass>,
     ) -> Vec<OptionRow> {
         let [title, summary] = texts;
         let is_changed = |text: &Option<String>, was| text.as_ref().is_some_and(|text| text != was);
@@ -387,7 +388,6 @@ impl<'s> Check<'s> {
         let changed = [
             ("`title`", is_changed(title, &ruled.title)),
             ("`summary`", is_changed(summary, &ruled.summary)),
-            ("`irreversible_class`", class != ruled.irreversible_class),
             ("`rows`", rows.is_some_and(is_new)),
         ];
         let changed = changed.into_iter().filter(|(_, is_changed)| *is_changed);
@@ -417,9 +417,7 @@ impl<'s> Check<'s> {
         }
         let irreversible_class = self.irreversible_class(&part);
         let rows = match self.ruled(id.as_ref()) {
-            Some(ruled) => {
-                Some(self.ruled_rows(&part, ruled, [&title, &summary], irreversible_class))
-            }
+            Some(ruled) => Some(self.ruled_rows(&part, ruled, [&title, &summary])),
             None => self.rows(&part),
         };
         if self.decision.asked.source == DecisionSource::Redesign

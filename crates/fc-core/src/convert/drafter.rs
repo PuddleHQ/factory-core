@@ -362,9 +362,12 @@ fn render_prompt(order: Order<'_>, list: &str, has_others: bool) -> String {
         String::new()
     };
     let ruled = order.decision.ruled_option().map_or("", |_| {
-        " The file also gives the option that the core carries out. Copy its `title`, `summary`, \
-         `irreversible_class` and `rows` from there without a change. What the rest of this page \
-         asks of `rows` does not hold for it."
+        " The file also gives the option that the core carries out. Copy its `title`, `summary` and \
+         `rows` from there without a change. What the rest of this page asks of `rows` does not hold \
+         for it. Its `irreversible_class` can change: when the option does something that no later \
+         work can undo, give the class, also when the file has `null`. Its `summary` cannot tell of a \
+         danger that you find. So put that into the class, the grade, `why` and \
+         `recommendation_why`."
     });
     let earlier = order.earlier_draft().map_or_else(String::new, |no| {
         format!(
@@ -677,8 +680,20 @@ fn only_in_older(
     .collect()
 }
 
+/// A run copies what it reads here. So each character that `quote` would drop, or
+/// break a line at, is written as an escape.
 fn as_json(value: &impl serde::Serialize) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_default()
+    let json = serde_json::to_string_pretty(value).unwrap_or_default();
+    let shown = json.chars().map(|c| {
+        let is_lost = c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        // A line break is of the layout: `serde_json` escapes one in a text.
+        if is_lost && c != '\n' {
+            format!("\\u{:04x}", u32::from(c))
+        } else {
+            c.to_string()
+        }
+    });
+    shown.collect()
 }
 
 /// A task that is at work has no text here: it does not start again.

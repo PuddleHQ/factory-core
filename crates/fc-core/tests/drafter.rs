@@ -719,10 +719,55 @@ fn a_redraft_has_to_keep_the_option_of_a_suspended_default() {
     let earlier = sent.section("The earlier draft").expect("the section");
     assert!(earlier.contains("must be in your list, each under its id, or the entry is refused."));
     assert!(earlier.contains(
-        " The file also gives the option that the core carries out. Copy its `title`, `summary`, \
-         `irreversible_class` and `rows` from there without a change. What the rest of this page \
-         asks of `rows` does not hold for it. "
+        " The file also gives the option that the core carries out. Copy its `title`, `summary` and \
+         `rows` from there without a change. What the rest of this page asks of `rows` does not hold \
+         for it. Its `irreversible_class` can change: when the option does something that no later \
+         work can undo, give the class, also when the file has `null`. Its `summary` cannot tell of a \
+         danger that you find. So put that into the class, the grade, `why` and \
+         `recommendation_why`. "
     ));
+}
+
+/// F2-J88: what the run copies from the file has to be equal to what the core holds.
+#[test]
+fn the_option_of_a_ruling_is_shown_with_each_character_that_it_has() {
+    let odd = "a\u{2028}b\u{2029}c\u{85}d\u{7f}e\u{80}f\u{9f}g\r\n\t\u{b}\u{1}\"\\ é \u{1f600}";
+    let mut chosen = option("A", "easy");
+    chosen["title"] = json!(odd);
+    chosen["summary"] = json!(odd);
+    chosen["rows"] = json!([{
+        "key": "r1", "name": "a name", "text": odd,
+        "footprint": {"files": ["src/a.rs"], "area": "store"}, "goal": "maintenance",
+    }]);
+    let mut core = Core::plain();
+    core.apply(posted("D-1", 1, &[chosen, option("B", "easy")]));
+    core.apply(EventBody::DecisionDefaulted(DecisionDefaulted {
+        decision_id: "D-1".into(),
+        draft_no: 1,
+        option_id: "A".into(),
+        judgment_id: None,
+    }));
+    core.apply(EventBody::DecisionMarkedFundamental(DecisionMarked {
+        decision_id: "D-1".into(),
+        reason: words("the direction"),
+        by: Person::Driver,
+    }));
+    core.apply(redraft());
+
+    let sent = core.draft(2);
+
+    let file = &sent.files["earlier-draft.txt"];
+    let parts = file.split_once("as draft 1 has it:\n").expect("the option");
+    let (shown, _) = parts.1.split_once("\nD-1 is").expect("its end");
+    let shown: String = shown
+        .lines()
+        .map(|line| line.strip_prefix("| ").expect("a quoted line"))
+        .collect();
+    let shown: Value = serde_json::from_str(&shown).expect("JSON");
+    let id: DecisionId = "D-1".into();
+    let (_, held) = core.0.decisions[&id].ruled_option().expect("a ruling");
+    assert_eq!(held.title, odd);
+    assert_eq!(shown, json!(held));
 }
 
 fn summed(id: &str, summary: &str) -> Value {

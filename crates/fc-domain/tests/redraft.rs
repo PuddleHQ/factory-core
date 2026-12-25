@@ -285,13 +285,9 @@ fn a_new_draft_keeps_the_option_of_a_ruling_as_it_is_carried_out() {
             with(first.clone(), "/entry/options/0/summary", json!("gone")),
             "`summary`",
         ),
-        (
-            with(first.clone(), class, json!("user-data")),
-            "`irreversible_class`",
-        ),
         (row_text, "`rows`"),
         (with(first.clone(), rows, json!([{"key": 1}])), "`rows`"),
-        (all, "`title`, `summary`, `irreversible_class`, `rows`"),
+        (all, "`title`, `summary`, `rows`"),
     ];
     for (changed, fields) in cases {
         let decisions = draft(&mut ordered(), "D-1", 2, &changed);
@@ -314,6 +310,60 @@ fn a_new_draft_keeps_the_option_of_a_ruling_as_it_is_carried_out() {
     give(&mut sim, answered("D-1", 2, "A", Person::User));
     let (draft_no, option) = decision(&sim).ruled_option().expect("a ruling");
     assert_eq!((draft_no, option.reversibility), (1, Grade::Easy));
+}
+
+/// F2-J88. The drafter is the one who can find that a default cannot be undone.
+#[test]
+fn a_new_draft_can_say_that_the_default_is_irreversible() {
+    let first = [
+        full_option("A", "easy", &[row_of("r1", &[])]),
+        full_option("B", "easy", &[]),
+    ];
+    let first = json!({"entry": entry_of(&first)});
+    let mut sim = asked();
+    draft(&mut sim, "D-1", 1, &first);
+    sim.input(defaulted("D-1", 1, "A"));
+    let mut jobs = sim.state.jobs.values();
+    let of_task = jobs.find(|job| matches!(job.owner, Owner::Task { .. }));
+    let job = of_task.expect("the job of T-1").job_id.0;
+    sim.start(at(job, 1));
+    give(&mut sim, fundamental_by(Person::Driver));
+    give(&mut sim, redraft_by(Person::Driver));
+    let class = "/entry/options/0/irreversible_class";
+
+    let decisions = draft(&mut sim, "D-1", 2, &with(first, class, json!("user-data")));
+
+    assert_eq!(refused(&decisions), None);
+    let by = MarkedBy::Drafter { draft_no: 2 };
+    let mark = decision(&sim).irreversible.as_ref().expect("the mark");
+    assert_eq!(mark.by, by);
+    let mut alerts = sim.state.alerts.iter();
+    let is_told = |kind| kind == AlertKind::IrreversibleInForce;
+    let alert = alerts.find(|alert| is_told(alert.kind)).expect("the alert");
+    assert!(alert.detail.starts_with("T-1 runs with the default of D-1"));
+}
+
+/// Nobody can answer a draft that comes after a later one, so it can say what it
+/// likes of the option of the ruling.
+#[test]
+fn a_late_draft_can_change_the_option_of_a_ruling() {
+    let mut sim = drafted_once();
+    sim.input(defaulted("D-1", 1, "A"));
+    give(&mut sim, fundamental_by(Person::Driver));
+    give(&mut sim, redraft_by(Person::User));
+    let late = start_drafter(&mut sim, "D-1", 2);
+    give(&mut sim, redraft_by(Person::User));
+    draft(&mut sim, "D-1", 3, &offers(&["A", "B"]));
+    let changed = with(
+        offers(&["A", "B"]),
+        "/entry/options/0/title",
+        json!("delete it"),
+    );
+
+    let decisions = sim.input(drafter_result(late, &changed));
+
+    assert_eq!(refused(&decisions), None);
+    assert!(decision(&sim).drafts.contains_key(&2));
 }
 
 /// F2-J78 through the commands: the answer names the option of the default that a mark
@@ -496,8 +546,10 @@ impl Walk {
         let options = result["entry"]["options"].as_array_mut().expect("options");
         for option in options {
             let is_ruled = self.ruling.as_ref().is_some_and(|id| option["id"] == *id.0);
-            if is_ruled && self.dice.below(2) == 0 {
-                option["irreversible_class"] = json!("paid");
+            match self.dice.below(5) {
+                0 | 1 if is_ruled => option["summary"] = json!("something else"),
+                2 | 3 if is_ruled => option["irreversible_class"] = json!("paid"),
+                _ => {}
             }
         }
         let ids = ids_of(&result);
@@ -514,13 +566,16 @@ impl Walk {
         }
         let is_the_last = self.offered.range(draft_no..).next().is_none();
         let options = result["entry"]["options"].as_array().expect("options");
-        let is_changed = |option: &Value| {
-            let is_ruled = self.ruling.as_ref().is_some_and(|id| option["id"] == *id.0);
-            is_ruled && option["irreversible_class"] != Value::Null
-        };
-        if is_the_last && options.iter().any(is_changed) {
+        let ruled = options
+            .iter()
+            .find(|option| self.ruling.as_ref().is_some_and(|id| option["id"] == *id.0));
+        if is_the_last && ruled.is_some_and(|option| option["summary"] == "something else") {
             assert!(!is_posted, "draft {draft_no} of seed {}", self.seed);
             *tally.entry("the ruling was changed").or_default() += 1;
+        }
+        if is_posted && ruled.is_some_and(|option| option["irreversible_class"] != Value::Null) {
+            assert!(decision(&self.sim).irreversible.is_some());
+            *tally.entry("the ruling got a class").or_default() += 1;
         }
         if is_posted {
             self.offered.insert(draft_no, ids);
@@ -534,6 +589,9 @@ impl Walk {
         let (seed, after) = (self.seed, decision(&self.sim));
         assert!(after.fundamental.is_some() || before.fundamental.is_none());
         assert!(after.irreversible.is_some() || before.irreversible.is_none());
+        // So a new draft can add a class to it, and never take one away.
+        let ruled = after.ruled_option();
+        assert!(ruled.is_none_or(|(_, option)| option.irreversible_class.is_none()));
         let jobs = drafters(&self.sim);
         assert_eq!(jobs.len(), 1 + self.ordered_by.len());
         for job in jobs.range(..after.drafts_ordered).map(|(_, job)| job) {
@@ -578,6 +636,7 @@ fn whatever_the_drafters_bring_no_order_of_the_driver_takes_an_option_or_a_mark(
             "order refused",
             "ordered",
             "posted",
+            "the ruling got a class",
             "the ruling was changed",
             "the user can answer",
             "the user's order stands",

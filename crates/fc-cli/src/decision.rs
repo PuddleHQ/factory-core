@@ -39,8 +39,9 @@ pub enum DecisionCommand {
     /// that was graded `fundamental` stays in the list. When the user orders it,
     /// the new draft can leave other options out. When the driver orders it for
     /// the user's decision, the new draft keeps every option. The option
-    /// of a default stays as it is. The driver cannot order one while the first
-    /// draft, or one that the user ordered, is still being written.
+    /// of a default keeps its title, summary and tasks. The driver cannot order
+    /// one while the first draft, or one that the user ordered, is still being
+    /// written.
     Redraft {
         /// Its id, such as D-3.
         decision: String,

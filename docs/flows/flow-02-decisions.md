@@ -426,9 +426,9 @@ The option of the ruling must stay in the list, also while the ruling is suspend
 (**judgment**, F2-J78), and so must each option that any draft graded
 `fundamental` (**judgment**, F2-J19). Otherwise a new draft could offer such an option
 again under a new id and a lower grade. The core compares ids to see
-whether the recommendation changed. The option of the ruling also keeps its title, its summary, its
-class and its rows, as they are in the draft of the ruling, and the core refuses a draft that changes
-one of them (**judgment**, F2-J88). The words of another kept option may change, because an answer
+whether the recommendation changed. The option of the ruling also keeps its title, its summary
+and its rows, as they are in the draft of the ruling, and the core refuses a draft that changes
+one of them. A new draft can give it an `irreversible_class` (**judgment**, F2-J88). The words of another kept option may change, because an answer
 names the draft it was read from.
 
 **Detail docs live in the core store**, like briefs, since the drafter writes no
@@ -1508,12 +1508,17 @@ came after the signoff.
   number of orders, because the last one would then decide. Once a draft is in, the driver
   can replace an order of its own at any time, because the user can answer the draft that is there.
 - **F2-J88** (extends F2-J31 and F2-J78): a new draft repeats the option of the ruling, also a suspended
-  one, with the title, summary, class and rows of the ruling's draft. An answer with that option
+  one, with the title, summary and rows of the ruling's draft. An answer with that option
   keeps the ruling, so the core carries out the old rows. With a new text under the same id the user
   would read "delete the files" and get "keep the files". The grade, its reason and the days may
-  change. The rows are only compared and not checked again, because a dep of one can have ended
+  change, and the draft may give the option an `irreversible_class`. The drafter can be the first to find
+  that the default cannot be undone. The mark `irreversible` and the alert `irreversible-in-force`
+  then follow. No draft can take a class away: an option that has one makes the decision the user's, so it
+  never becomes a default. The page tells the drafter to put a danger into the class, the grade,
+  `why` and `recommendation_why`, because the summary stays. The rows are only compared and not checked again, because a dep of one can have ended
   since, and then no draft could pass. The answer to `core decision answer` shows the title from the
-  ruling's draft. Rejected: to move the ruling to the newest draft (F2-J31). Rejected: to hold every
+  ruling's draft. Rejected: to move the ruling to the newest draft (F2-J31). Rejected: to hold
+  the class too, because the drafter could then tell of the danger only in words. Rejected: to hold every
   kept option to its words, because an answer with another one takes the rows of the draft that it names.
 
 The next five are of 2026-12-24, for the rule that carries a ruling out, and came after the signoff.
