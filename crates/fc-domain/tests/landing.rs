@@ -120,9 +120,17 @@ fn pr_alert(kind: AlertKind, sha: &str) -> EventBody {
 const ATTESTED_HEAD: &str = "the current attempt attested 1111111111111111111111111111111111111111";
 const DRAFT: &str = "the PR is a draft";
 
+fn refusal(sha: &str, rule: PrecheckRule, fact: &str) -> String {
+    if rule == PrecheckRule::P1 {
+        unattested(sha, fact)
+    } else {
+        format!("{rule:?} refuses {sha}: {fact}")
+    }
+}
+
 /// A refusal on a `running` row, with its alert.
 fn stuck(sha: &str, rule: PrecheckRule, fact: &str) -> Vec<EventBody> {
-    let why = format!("{rule:?} refuses {sha}: {fact}");
+    let why = refusal(sha, rule, fact);
     vec![
         refused(sha, rule, fact),
         pr_alert(AlertKind::PrRefused, &why),
@@ -133,7 +141,7 @@ fn stuck_cleared(sha: &str, rule: PrecheckRule, fact: &str) -> EventBody {
     EventBody::AlertCleared(Alert {
         kind: AlertKind::PrRefused,
         subject: Subject::Pr { pr: pr(7) },
-        detail: format!("{rule:?} refuses {sha}: {fact}"),
+        detail: refusal(sha, rule, fact),
     })
 }
 
@@ -255,32 +263,27 @@ fn an_arm_call_is_never_taken_as_a_merge() {
     assert_eq!(sim.task_state(1), TaskState::Running);
 }
 
+/// `rounds.rs` has the ones that the core repairs.
 #[test]
-fn a_red_required_check_is_an_alert_in_the_skeleton() {
+fn a_red_pull_request_that_no_round_repairs_is_an_alert_once() {
     let (mut sim, _) = linked();
 
-    let decisions = sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
-    let repeated = sim.input(observed(observation(HEAD, Some(Conclusion::TimedOut))));
+    let decisions = sim.input(observed(observation(HEAD, STOPPED)));
+    let repeated = sim.input(observed(observation(
+        HEAD,
+        Some(Conclusion::StartupFailure),
+    )));
 
-    assert_eq!(decisions, vec![pr_alert(AlertKind::PrRed, HEAD)]);
+    assert_eq!(
+        decisions,
+        vec![pr_alert(AlertKind::PrRed, &left(HEAD, 0, NO_FAULT))]
+    );
     assert_eq!(repeated, vec![]);
     assert_eq!(landing_state(&sim), LandingState::Red);
 }
 
 #[test]
-fn a_conflict_is_an_alert_in_the_skeleton() {
-    let (mut sim, _) = linked();
-    let mut conflicting = observation(HEAD, Some(Conclusion::Success));
-    conflicting.mergeable = Mergeable::Conflicting;
-
-    let decisions = sim.input(observed(conflicting));
-
-    assert_eq!(decisions, vec![pr_alert(AlertKind::PrConflict, HEAD)]);
-    assert_eq!(landing_state(&sim), LandingState::Conflict);
-}
-
-#[test]
-fn a_pr_removed_from_the_queue_is_an_alert_in_the_skeleton() {
+fn a_pr_removed_from_the_queue_is_an_alert() {
     let (mut sim, _) = linked();
     sim.input(green(HEAD));
     sim.input(armed(HEAD));
@@ -293,7 +296,13 @@ fn a_pr_removed_from_the_queue_is_an_alert_in_the_skeleton() {
 
     let decisions = sim.input(green(HEAD));
 
-    assert_eq!(decisions, vec![pr_alert(AlertKind::PrQueueFailed, HEAD)]);
+    assert_eq!(
+        decisions,
+        vec![pr_alert(
+            AlertKind::PrQueueFailed,
+            &left(HEAD, 0, TAKEN_OUT)
+        )]
+    );
     assert_eq!(landing_state(&sim), LandingState::QueueFailed);
 }
 
@@ -826,7 +835,7 @@ fn an_unstick_takes_a_head_that_nobody_attested_and_its_run_lands_that_head() {
 fn a_refused_head_that_a_later_run_attests_is_armed_once_it_is_green() {
     let (mut sim, _) = linked();
     sim.input(green(HEAD2));
-    sim.input(observed(observation(HEAD2, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD2, STOPPED)));
     sim.input(unstick());
     let at = sim.current(1);
     sim.start_from(at, HEAD2);
@@ -843,7 +852,7 @@ fn a_refused_head_that_a_later_run_attests_is_armed_once_it_is_green() {
 #[test]
 fn a_head_refused_during_a_backoff_is_armed_when_the_relaunch_attests_it() {
     let (mut sim, _) = linked();
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(unstick());
     let first = sim.current(1);
     sim.start_from(first, HEAD);
@@ -959,7 +968,7 @@ fn a_refusal_ends_during_a_landing_stop_and_the_head_is_armed_after_it() {
 #[test]
 fn a_pr_that_merged_while_a_worker_ran_is_not_linked_again() {
     let (mut sim, _) = linked();
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
@@ -1198,7 +1207,7 @@ fn a_new_head_that_github_disarmed_itself_needs_no_disarm() {
 #[test]
 fn a_live_attempt_on_an_armed_pr_disarms_it_before_it_can_push() {
     let (mut sim, _) = armed_at_head();
-    sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(auto_merge_on(HEAD, STOPPED)));
 
     let on_unstick = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
@@ -1282,7 +1291,7 @@ fn an_arm_seen_at_github_before_its_read_back_is_not_disarmed() {
 fn an_arm_read_back_after_the_head_turned_red_is_still_kept() {
     let (mut sim, _) = linked();
     sim.input(green(HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
 
     sim.input(armed(HEAD));
 

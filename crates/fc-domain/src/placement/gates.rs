@@ -2,19 +2,37 @@
 //! board and scans no tasks or jobs.
 
 use super::Board;
-use crate::binding::{Binding, UsageHold};
+use crate::binding::{Binding, UsageHold, Waiter};
 use crate::knobs;
-use crate::model::{RuntimeChoice, TaskClass};
+use crate::model::{RuntimeChoice, StopScope, TaskClass};
 use crate::state::{Stop, Task};
 use std::cmp::Reverse;
 
-/// Gate 1: a STOP that is on holds the class of the candidate.
-pub(super) fn stop(board: &Board<'_>, class: &TaskClass) -> Result<(), Binding> {
+/// Gate 1: a STOP that is on holds the class of the candidate, or the
+/// candidate is a repair and the scope `repairs` holds it (F4-J84).
+pub(super) fn stop(board: &Board<'_>, waiter: Waiter, class: &TaskClass) -> Result<(), Binding> {
     let holding = board
         .state
         .stops_on()
         .filter(|stop| stop.scope.holds(class));
-    last_to_end(holding).map_or(Ok(()), |stop| Err(stop.into()))
+    let holding = last_to_end(holding);
+    let held_by = if board.state.is_repair(waiter) {
+        let of_repairs = board.state.stop(&StopScope::Repairs);
+        match waiter {
+            Waiter::Task { .. } => of_repairs,
+            // The end of either one frees the review of a repaired head.
+            Waiter::Job { .. } => of_repairs.zip(holding).map(|(of_repairs, held)| {
+                if held.until < of_repairs.until {
+                    held
+                } else {
+                    of_repairs
+                }
+            }),
+        }
+    } else {
+        holding
+    };
+    held_by.map_or(Ok(()), |stop| Err(stop.into()))
 }
 
 /// Of the STOPs that hold one thing, the one that frees it with its end

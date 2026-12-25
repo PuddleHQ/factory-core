@@ -229,7 +229,7 @@ fn unstick() -> (Sim, AttemptRef) {
     let (mut sim, at) = Sim::running();
     sim.input(finish_with_branch(at, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),

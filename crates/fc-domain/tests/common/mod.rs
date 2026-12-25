@@ -22,6 +22,10 @@ pub const POOL: &str = "subscription:acct";
 pub const REPO: &str = "acme/widgets";
 pub const HEAD: &str = "1111111111111111111111111111111111111111";
 pub const HEAD2: &str = "2222222222222222222222222222222222222222";
+/// The end of a check that makes a head red and starts no fix round: somebody
+/// stopped it (F6-J172). It is for a test that needs a red pull request which
+/// waits for a person.
+pub const STOPPED: Option<Conclusion> = Some(Conclusion::Cancelled);
 
 pub struct Sim {
     pub state: State,
@@ -325,6 +329,15 @@ pub fn heartbeat(id: &str) -> EventBody {
         load: HostLoad::default(),
         runtimes: vec![runtime(true, 4)],
     })
+}
+
+/// Time goes on for `span`, and only `host` sends heartbeats.
+pub fn only_beats(sim: &mut Sim, host: &str, span: Span) {
+    let end = sim.clock + span;
+    while sim.clock < end {
+        sim.advance(Span::secs(30));
+        sim.input(heartbeat(host));
+    }
 }
 
 pub fn task(n: u64, priority: Priority) -> TaskCreated {
@@ -892,8 +905,8 @@ pub fn head_attested(number: u64, sha: &str, at: AttemptRef) -> EventBody {
     })
 }
 
-/// A row that repairs pull request 7 of T-1 at `HEAD`. No rule makes one yet,
-/// so an operator's row stands in for it.
+/// A row that repairs pull request 7 of T-1 at `HEAD`, without the round of the
+/// core that makes one.
 pub fn fix_row(n: u64) -> TaskCreated {
     TaskCreated {
         kind: TaskKind::Fixer,
@@ -909,6 +922,32 @@ pub fn fix_row(n: u64) -> TaskCreated {
     }
 }
 
+/// Adds the row, and GitHub then shows that its pull request is in conflict.
+/// Before that the row waits, and the other way round the core makes a row of
+/// its own.
+pub fn add_repair(sim: &mut Sim, row: TaskCreated) -> Vec<EventBody> {
+    let pr = row.fix_of.as_ref().expect("a fix row").pr_ref();
+    let mut decisions = sim.input(EventBody::TaskCreated(row));
+    let last = sim.state.landing(&pr).and_then(|r| r.observation.clone());
+    let seen = PrObserved {
+        pr: pr.number,
+        mergeable: Mergeable::Conflicting,
+        observed_at: sim.clock,
+        ..last.unwrap_or_else(|| observation(HEAD, Some(Conclusion::Success)))
+    };
+    decisions.extend(sim.input(observed(seen)));
+    decisions
+}
+
+/// [`add_repair`], and the first run of the row starts.
+pub fn start_repair(sim: &mut Sim, row: TaskCreated) -> AttemptRef {
+    let n = row.task_id.0;
+    add_repair(sim, row);
+    let at = sim.current(n);
+    sim.start(at);
+    at
+}
+
 pub fn fixer_payload(payload: &Value) -> Value {
     json!({"schema": "fixer/1", "kind": "fixer", "payload": payload,
         "brief_final": brief_final()})
@@ -918,6 +957,71 @@ pub fn fixer_payload(payload: &Value) -> Value {
 pub fn fixer_pushed(at: AttemptRef, branch: &str, sha: &str) -> EventBody {
     let payload = json!({"outcome": "finish", "branch": {"name": branch, "head_sha": sha}});
     result(at, fixer_payload(&payload), Some(attestation(branch, sha)))
+}
+
+/// Why [`STOPPED`] checks start no round.
+pub const NO_FAULT: &str = "the checks that did not pass were stopped or never ran, and no change \
+     of the code helps against that. Start them again on GitHub";
+/// Why the end of a queue entry starts none.
+pub const TAKEN_OUT: &str = "the merge queue took the head out, and no repair starts for that";
+
+/// The detail of the alert on a pull request of T-1 that waits for a person,
+/// `tried` rounds after the core began to repair it.
+pub fn left(sha: &str, tried: usize, why: &str) -> String {
+    format!(
+        "{sha} after {tried} of 3 fix rounds: {why}. `core task unstick T-1 --reason <text>` \
+         starts a run of T-1"
+    )
+}
+
+/// The detail of `pr-refused` for a head of T-1 that no run attested.
+pub fn unattested(sha: &str, fact: &str) -> String {
+    format!(
+        "P1 refuses {sha}: {fact}. `core task unstick T-1 --reason <text>` starts a run of T-1, \
+         which goes on from that head"
+    )
+}
+
+pub fn unstick(task: u64, reason: &str) -> EventBody {
+    EventBody::TaskUnstuck(TaskUnstuck {
+        task_id: TaskId(task),
+        reason: reason.into(),
+    })
+}
+
+/// The fix row of pull request 7 that runs.
+pub fn fix_round(sim: &Sim) -> Option<AttemptRef> {
+    let mut rows = sim.state.tasks.values();
+    let row = rows.find(|row| row.fix_of.is_some() && sim.state.has_live_attempt(row))?;
+    Some(sim.current(row.task_id.0))
+}
+
+/// Each run of the fix round of pull request 7 dies with a death that counts,
+/// until the row is blocked and waits for a person.
+pub fn block_round(sim: &mut Sim) {
+    while let Some(at) = fix_round(sim) {
+        sim.start(at);
+        sim.input(death(at, Cause::InvalidResult));
+    }
+}
+
+/// The run that repairs pull request 7 of T-1 pushes `sha`: that of the fix
+/// round which the core started, or else of an `unstick`.
+pub fn repair(sim: &mut Sim, sha: &str) {
+    let round = fix_round(sim);
+    if round.is_none() {
+        sim.input(unstick(1, "red PR"));
+    }
+    let at = round.unwrap_or_else(|| sim.current(1));
+    sim.start(at);
+    // The end is later than the last answer of GitHub, as it always is.
+    sim.input(turn(at, 1));
+    sim.advance(Span::secs(1));
+    sim.input(if round.is_some() {
+        fixer_pushed(at, "task/T-1", sha)
+    } else {
+        finish_with_branch(at, sha)
+    });
 }
 
 pub fn posted(status: ReviewStatus) -> EventBody {

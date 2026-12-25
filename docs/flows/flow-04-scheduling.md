@@ -48,7 +48,7 @@ the queue is dry and flow 11 consults the generators.
 
 **Binding**: the one constraint that holds a row or job, the first that fails
 in the order of §2 and then §4. The code has the bindings of the filters and gates that
-it has: `backoff`, `deps`, `needs`, `stop`, `usage`, `pace`, `overlap`, `area-cap`,
+it has: `backoff`, `deps`, `needs`, `repair`, `stop`, `usage`, `pace`, `overlap`, `area-cap`,
 `runtime` and `reservation` (`crates/fc-domain/src/binding.rs`). Each other one comes with its gate.
 
 | binding | set by | carries |
@@ -56,6 +56,7 @@ it has: `backoff`, `deps`, `needs`, `stop`, `usage`, `pace`, `overlap`, `area-ca
 | `backoff` | §2 | the time it ends |
 | `deps`, `needs` | §2 | the unfinished tasks, the unsettled decisions |
 | `milestone` | §2 | the milestone not reached yet |
+| `repair` | §2 | the PR that the row repairs, and why a run would not help it now (F6-J174) |
 | `stop` | §4 | the scope and the end |
 | `usage` | §4 | the pool, `stop` (with its reset time, if one is known) or `stale` |
 | `judge` | §4 | the pool |
@@ -81,6 +82,7 @@ A row or job that fails a filter is *waiting*. It is not a candidate.
 | `deps` | every edge is met: its task is `done` and is not a row of a replaced ruling, or has *ended* for an `ended` edge (below) | confirmed ([§1.9](../05-glossary.md#19-deps)); the rest **judgment** (F4-J19) |
 | `needs` | every needed decision is in force, which `defaulted` and `answered` with an option always are. A decision closed with no option leaves no need behind | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1). A need on an id that no decision has is never met. A need on a duplicate waits for the decision that replaced it (**judgment**, F4-J90). Built |
 | milestone | the row links no goal, or its goal's milestone has been reached | **judgment** (F4-J3) |
+| repair | the row repairs no PR, or its PR needs a run now ([flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red)) | **judgment** (F6-J174, F6-J176) |
 
 **When the task behind a dep does not finish the work** (**judgment**, F4-J19). An
 edge in `deps` is `{task_id, until}`, and `until` is `done` unless the core sets it
@@ -386,7 +388,7 @@ the binding.
 
 | # | gate | refuses when | P0 fixer | label |
 |---|---|---|---|---|
-| 1 | STOP | a hard STOP is on, or a scoped STOP names one of the row's required tags, its area or its task class | exempt | confirmed (round 3, F4-Q1 A) |
+| 1 | STOP | a hard STOP is on, or a scoped STOP names one of the row's required tags, its area or its task class | exempt, but for a STOP with the scope `repairs` (F4-J84) | confirmed (round 3, F4-Q1 A) |
 | 2 | usage | the pool is in `stop` or `stale` | **not exempt** | confirmed (Q5; the hard fail of 2026-12-20) |
 | 3 | judge | the pool is in `judge` and the job's tier is `frontier` | no fixer is `frontier` | verified effect; scope **judgment** (F4-J12) |
 | 4 | pace | the candidate is not P0 and the pool is over its line (§5) | exempt | confirmed (F4-Q5 A); the line **judgment** (F4-J9) |
@@ -398,8 +400,8 @@ the binding.
 (**judgment**, F4-J7). The review of a head that such a row pushed has the same exemptions (§3), and
 the two are the *repairs*. They go by `fix_of` and not by the priority: a fixer row that a person
 lowers takes a later place in the order and keeps them (**judgment**, F4-J83). So only these hold a
-repair: a waiting filter, the pool in `stop` or `stale`, a host with no free slot, and a host with no
-room. Any other P0 row sorts first and may use the reserve, but
+repair: a waiting filter, a STOP with the scope `repairs`, the pool in `stop` or `stale`, a host with no
+free slot, and a host with no room. Any other P0 row sorts first and may use the reserve, but
 STOP, overlap and the area cap apply to it. So nobody can pass a STOP by marking
 a task P0. Whether every P0 row should have the reserve is
 [open question 4](#open-questions).
@@ -423,8 +425,9 @@ would go against the core objective". This flow reads that as "keep the refusal"
 
   | scope | holds |
   |---|---|
-  | `hard` | every launch but a repair |
+  | `hard` | every launch but a repair. With `repairs` beside it, every launch |
   | `landing` | arming and merging, repaired pull requests included (J96, [flow 6 §5](flow-06-landing.md#5-arming-and-the-merge-queue)). It holds no launch |
+  | `repairs` | what the other scopes let through (F4-J84): the core starts no fix round, and launches no fixer row and no `unstick` of one. The review of a head that a fixer row pushed goes on, unless a hard STOP is on too. The `unstick` of any other row goes on |
   | `host-tag=<tag>` | every host with the tag, for every launch, and the rows that require the tag. A repair goes there when no other host takes it (F4-J80) |
   | `area=<area>` | the rows of the area, in every repo, but no repair |
   | `task-class=<kind>:<area>:<tag,tag>` | the rows with this kind, this area and exactly these tags, but no repair. `worker::` is a worker with no area and no tags |
@@ -456,7 +459,9 @@ would go against the core objective". This flow reads that as "keep the refusal"
 
 **Two STOPs on one row** (**judgment**, F4-J55). The binding names the one that ends last, because
 the row waits until then. Of two with one end it is the first in the order of the table above. So the
-end of the other one changes nothing and records nothing. When the named one is cleared, or gets an
+end of the other one changes nothing and records nothing. A repair is the exception: `repairs` alone holds
+a fixer row, and the review of its head goes on with the end of `repairs` or of the hard STOP, so its
+binding names the one that ends first (F4-J84). When the named one is cleared, or gets an
 earlier end, the binding goes to the next, with one `queue.held`.
 
 **A STOP on a host tag at the host gate** (**judgment**, F4-J27). If a host would qualify
@@ -869,12 +874,15 @@ has the events.
       is `running` in the area at that moment. The binding on record can name rows that left it;
     - `deps` ends when each open task that it names has an end ahead. A task that ended without the work
       gives none;
+    - `repair` ends by itself while the checks of the PR run again, because the row ends after 2 h. Behind
+      another repair it ends with the wait of that row. The other cases have none (F6-J174, F6-J176);
     - `needs`, `runtime` and `reservation` have none. A row that needs a decision which is not in force
       has none under any binding, because `deps` and a backoff come first and hide it (F4-J93).
   - **A row at its pull request** has one when a landing STOP alone keeps the green head from its merge.
     A head that the STOP still takes out of the queue has none until GitHub shows that it is out.
     It also has one when a review is all that the pull request still needs, and what holds the review
-    ends by itself. A red or conflicting pull request, a check that never ends or a draft has none.
+    ends by itself. A red or conflicting pull request, a check that never ends or a draft has none, unless
+    a round starts for it once a STOP on the repairs ends (F4-J85).
   - **A `blocked` or `paused` row** has none.
   - Rows that wait for each other in a circle have none.
 - **A repair is no part of the wait for a hard STOP** (**judgment**, F4-J82), because the STOP does not
@@ -983,7 +991,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `task.priority_changed` | input / decision | user, driver / core, for [flow 11 §4](flow-11-generators-goals.md#4-duplicates) | `task_id`, `from`, `to` |
 | `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
 | `task.drop_requested` | input | user, driver ([open question 2](#open-questions)) | `task_id`, `reason`. The core answers with `task.state_changed` to `dropped`, and `job.finished` with `cancelled` for each active job of the row |
-| `stop.set` / `stop.cleared` | input | user | `scope`, `until`, `reason` / `scope`. v1 has `scope` as `"hard"` or `"landing"`. v2 gains the scopes `host-tag`, `area` and `task-class`, each with its value, as `{"host-tag": "gpu"}`, and leaves the two old ones as they are |
+| `stop.set` / `stop.cleared` | input | user | `scope`, `until`, `reason` / `scope`. v1 has `scope` as `"hard"` or `"landing"`. v2 gains the scopes `host-tag`, `area` and `task-class`, each with its value, as `{"host-tag": "gpu"}`, and leaves the two old ones as they are. v3 gains `"repairs"` (F4-J84) |
 | `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone`, `pr-files-unknown` |
 
 `task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
@@ -1105,8 +1113,10 @@ happens now:
 
 | scope | the answer after `<scope> STOP until <time> as event <n>:` |
 |---|---|
-| `hard` | nothing new is launched but the repairs of pull requests, with the reviews of what they push. Jobs that are assigned or running go on, merging goes on. To stop a repair too, close its pull request on GitHub. Its task then starts again after the STOP |
+| `hard` | nothing new is launched but the repairs of pull requests, with the reviews of what they push. Jobs that are assigned or running go on, merging goes on. To stop the repairs too: `core stop set --scope repairs --until <end> --reason <text>` |
+| `hard`, with `repairs` on | nothing new is launched, and no repair of a pull request before the `repairs` STOP ends. Jobs that are assigned or running go on, merging goes on |
 | `landing` | the core arms nothing, also no repaired pull request, and takes out the heads that it armed. Jobs go on. On a repo that does not require `review`, a head that GitHub is just queueing can still merge: look at its merged pull requests in a few minutes |
+| `repairs` | the core starts no repair of a pull request by itself, and launches none that waits. A repair that is assigned or running goes on, and what it pushes is reviewed and merged. Under a hard STOP that review waits too. `core task unstick` of the task itself still starts a run |
 | `host-tag=gpu` | no host with the tag gpu gets a new job, also no review, and no task that requires the tag is launched. Only the repair of a pull request, with the review of what it pushes, goes there when no other host takes it. Jobs that are assigned or running go on, merging goes on |
 | `area=ui` | no task of the area ui is launched, and no `unstick` of one, in any repo. What is assigned or running goes on, and the pull requests are repaired, reviewed and merged |
 | `task-class=worker:ui:linux` | no task of the kind worker with the area ui and exactly the tags linux is launched, and so on as for an area |
@@ -1366,6 +1376,20 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   none of its exemptions. A fixer row that a person lowers takes the review of its head with it. Rejected:
   a lowered one waits for the pace again, because the table of §4 and
   the refusals go by `fix_of`.
+- **F4-J84** (2026-12-24, adds to F4-J7, F4-J8 and F4-J81, changes the alert of F5-J126): the scope
+  `repairs`, the brake for the fix rounds of
+  [flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red). A hard STOP exempts repairs (confirmed), so
+  without it only the close of each PR or a rebuild of the core stops them. It creates no round and
+  launches no fixer row. A run that lives goes on, as for every scope. The review of a repaired head goes
+  on too, so that the finished work lands, as under a STOP on an area (F4-J58). With a hard STOP beside
+  it that review waits, so the two together hold every launch. Rejected: a hard STOP that holds
+  repairs, because the user confirmed the exemption. Rejected: that the scope always holds the review,
+  because a repair that is paid for would then not land.
+- **F4-J85** (2026-12-24, adds to F4-J57 and F6-J170): a PR that gets no round because of that STOP keeps its
+  `pr-red` or `pr-conflict`, which says that the next round starts after the end of the STOP. It is no
+  `idle` factory, because the core knows the end. A fixer row that waits already raises no alert, and
+  `core status` names the STOP as its wait. Rejected: no alert, because no line of the status would then say
+  why nobody repairs the PR.
 - **F4-J90** (2026-12-24, adds to F4-J4): the filter follows a need to the decision that replaced a
   duplicate, and the binding names that one. The close already moves the needs of the rows that exist
   (F2-J30), so this is for a row that comes later. Rejected: the id as the row has it, because the row would

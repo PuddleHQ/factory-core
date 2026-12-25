@@ -71,7 +71,7 @@ fn poll(sim: &mut Sim, change: impl FnOnce(&mut PrObserved)) -> Vec<EventBody> {
 }
 
 fn red(shown: &mut PrObserved) {
-    shown.checks[0].conclusion = Some(Conclusion::Failure);
+    shown.checks[0].conclusion = STOPPED;
 }
 
 /// T-1 is queued behind its red PR 7: the run of an `unstick` lost its host's
@@ -123,7 +123,10 @@ fn landing(sim: &Sim) -> LandingState {
 fn the_drop_of_a_row_asks_for_the_close_of_its_open_pull_request() {
     let mut sim = queued_with_a_pr();
     let waiting = sim.task_state(1);
-    let is_red = on_the_pr(AlertKind::PrRed, HEAD);
+    let is_red = on_the_pr(
+        AlertKind::PrRed,
+        &format!("{HEAD} after 0 of 3 fix rounds: none starts, because T-1 is not running"),
+    );
     assert_eq!(sim.state.alerts, std::slice::from_ref(&is_red));
 
     let decisions = give_drop(&mut sim, 1);

@@ -210,7 +210,7 @@ fn detours() -> Vec<Sim> {
     stuck.input(finish_with_branch(first, HEAD));
     stuck.input(pr_opened(7, HEAD));
     stuck.input(green(HEAD2));
-    stuck.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    stuck.input(observed(observation(HEAD, STOPPED)));
     stuck.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
@@ -236,7 +236,7 @@ fn detours() -> Vec<Sim> {
     let (mut overtaken, first) = Sim::running();
     overtaken.input(finish_with_branch(first, HEAD));
     overtaken.input(pr_opened(7, HEAD));
-    overtaken.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    overtaken.input(observed(observation(HEAD, STOPPED)));
     overtaken.advance(Span::secs(30)).tick();
     overtaken.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
@@ -486,7 +486,7 @@ fn unnamed_heads() -> Sim {
     let (mut sim, first) = Sim::running();
     sim.input(finish_with_branch(first, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
@@ -844,13 +844,7 @@ fn answered_verdict() -> Sim {
     let (mut sim, first) = under_review();
     sim.start(at(first, 1));
     sim.input(verdict_of(at(first, 1), "block", &[true]));
-    sim.input(EventBody::TaskUnstuck(TaskUnstuck {
-        task_id: TaskId(1),
-        reason: "fix V-1.1".into(),
-    }));
-    let worker = sim.current(1);
-    sim.start(worker);
-    sim.input(finish_with_branch(worker, HEAD2));
+    repair(&mut sim, HEAD2);
     show(&mut sim, 7, HEAD2);
     let (second, _) = active_review(&sim, 7).unwrap();
     let open = json!([{"finding": "V-1.1", "fixed": false, "why": "still there"}]);
@@ -876,7 +870,7 @@ fn answered_verdict() -> Sim {
 /// A fixer leaves the head where it is, and its next attempt moves it.
 fn fix_round() -> Sim {
     let mut sim = landing_on(&["ci"]);
-    let first = sim.start_row(fix_row(2));
+    let first = start_repair(&mut sim, fix_row(2));
     sim.input(fixer_pushed(first, "task/T-1", HEAD));
     let next = sim.current(2);
     sim.start(next);
@@ -1204,7 +1198,7 @@ fn scoped_stops() -> Sim {
     }
     sim.input(done);
     sim.input(pr_opened(7, HEAD));
-    let mut red = observation(HEAD, Some(Conclusion::Failure));
+    let mut red = observation(HEAD, STOPPED);
     red.changed_files = Some(vec!["src/a.rs".into()]);
     sim.input(observed(red));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
@@ -1416,9 +1410,13 @@ fn kept_directory() -> Sim {
     // One for each of the two reviews, and the first again.
     assert_eq!(requested.iter().filter(|asked| **asked == of).count(), 2);
     assert_eq!(requested.len(), 3);
-    // Of the second review, which blocks its pull request.
-    let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
-    assert_eq!(alerts, [AlertKind::PrRed]);
+    // The second review blocks its pull request, and a fix round starts for it.
+    let repairs = |row: &state::Task| row.fix_of.is_some();
+    assert_eq!(
+        sim.state.tasks.values().filter(|row| repairs(row)).count(),
+        1
+    );
+    assert_eq!(sim.state.alerts, []);
     sim
 }
 
@@ -1627,20 +1625,19 @@ fn dropped_after_a_refusal() -> Sim {
 
 /// A fix row starts on an armed pull request, which a person then merges or
 /// closes while the row runs. The next fix row waits, and the owner goes on. A
-/// source of the command line makes the row an input.
+/// source of the command line makes that row an input.
 fn ended_fix_rows(state: PrState) -> Sim {
     let mut sim = landing_on(&["ci"]);
     sim.input(green(HEAD));
     sim.input(armed(HEAD));
-    let fix = |n: u64| {
-        let mut row = fix_row(n);
-        row.footprint.area.clear();
-        EventBody::TaskCreated(row)
-    };
-    sim.input(fix(2));
+    let mut conflicting = observation(HEAD, Some(Conclusion::Success));
+    conflicting.mergeable = Mergeable::Conflicting;
+    sim.input(observed(conflicting));
     let at = sim.current(2);
     sim.start(at);
-    sim.input(fix(3));
+    let mut row = fix_row(3);
+    row.footprint.area.clear();
+    sim.input(EventBody::TaskCreated(row));
     sim.input(observed(PrObserved {
         state,
         ..observation(HEAD, Some(Conclusion::Success))
@@ -1664,7 +1661,6 @@ fn repaired_under_a_stop() -> Sim {
     let mut sim = Sim::ready_on_subscription();
     sim.input(sample(10, 10, sim.clock));
     open_pr(&mut sim, 1, 7, HEAD);
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
     sim.input(sample(85, 10, sim.clock));
     sim.input(EventBody::StopSet(StopSet {
         scope: StopScope::Hard,
@@ -1672,7 +1668,7 @@ fn repaired_under_a_stop() -> Sim {
         reason: "maintenance".into(),
     }));
     sim.input(add_task(2, Priority::P0));
-    sim.input(EventBody::TaskCreated(fix_row(3)));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
     let at = sim.current(3);
     sim.start(at);
     sim.input(sample(95, 10, sim.clock));
@@ -1683,6 +1679,107 @@ fn repaired_under_a_stop() -> Sim {
         hold.map(|hold| hold.binding.kind())
     });
     assert_eq!(held, [Some(BindingKind::Stop), Some(BindingKind::Usage)]);
+    sim
+}
+
+/// A STOP on the repairs holds the round of a red pull request, and then the
+/// relaunch of that round. A person clears it in between.
+fn repairs_under_their_own_stop() -> Sim {
+    let mut sim = Sim::ready();
+    open_pr(&mut sim, 1, 7, HEAD);
+    let set = |sim: &mut Sim| {
+        sim.input(EventBody::StopSet(StopSet {
+            scope: StopScope::Repairs,
+            until: sim.clock + Span::hours(1),
+            reason: "too many repairs".into(),
+        }));
+    };
+    set(&mut sim);
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    assert_eq!(sim.state.tasks.len(), 1);
+    let scope = StopScope::Repairs;
+    sim.input(EventBody::StopCleared(StopCleared { scope }));
+    let at = sim.current(2);
+    sim.start(at);
+    set(&mut sim);
+    sim.input(death(at, Cause::InvalidResult));
+    let held = sim.state.tasks[&TaskId(2)].held.as_ref();
+    assert_eq!(
+        held.map(|hold| hold.binding.kind()),
+        Some(BindingKind::Stop)
+    );
+    sim.wait(Span::hours(1));
+    assert_eq!(sim.current(2).attempt, 2);
+    sim
+}
+
+/// The three rounds of a pull request: for a block, for a conflict, and for a
+/// failed check once `main` is green. The last one is blocked until a person
+/// starts it again, and the head that it pushes is red as well.
+fn three_rounds() -> Sim {
+    let on_main = |sim: &mut Sim, sha: &str, run_id, conclusion| {
+        sim.input(EventBody::GhBranchRunObserved(BranchRunObserved {
+            repo: REPO.into(),
+            branch: "main".into(),
+            head_sha: sha.into(),
+            workflow: "ci".into(),
+            conclusion,
+            run_id,
+        }));
+    };
+    let show = |sim: &mut Sim, sha: &str, change: fn(&mut PrObserved)| {
+        let mut shown = seen(7, sha);
+        shown.observed_at = sim.clock;
+        change(&mut shown);
+        sim.input(observed(shown));
+    };
+    let is_red: fn(&mut PrObserved) = |shown| {
+        shown.checks[0].conclusion = Some(Conclusion::Failure);
+    };
+    let [head3, head4] = ["3", "4"].map(|digit| digit.repeat(40));
+    let mut sim = landing_on(&["ci", "review"]);
+    show(&mut sim, HEAD, |_| {});
+    block(&mut sim, head(7, HEAD));
+    repair(&mut sim, HEAD2);
+    show(&mut sim, HEAD2, |shown| {
+        shown.mergeable = Mergeable::Conflicting;
+    });
+    repair(&mut sim, &head3);
+    on_main(&mut sim, "b1", 1, Conclusion::Failure);
+    show(&mut sim, &head3, is_red);
+    assert_eq!(sim.state.tasks.len(), 3);
+    on_main(&mut sim, "b2", 2, Conclusion::Success);
+    block_round(&mut sim);
+    sim.input(unstick(4, "try again"));
+    repair(&mut sim, &head4);
+    show(&mut sim, &head4, is_red);
+    let rounds = sim.state.tasks.values().filter(|row| row.fix_of.is_some());
+    assert_eq!(rounds.count(), 3);
+    let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(alerts, [AlertKind::RelaunchCap, AlertKind::PrRed]);
+    sim
+}
+
+/// A person drops a round that pushed a head. The next red head gets no round,
+/// and he merges the pull request.
+fn dropped_round() -> Sim {
+    let mut sim = landing_on(&["ci"]);
+    let red = |sha| observed(observation(sha, Some(Conclusion::Failure)));
+    sim.input(red(HEAD));
+    repair(&mut sim, HEAD2);
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(2),
+        reason: "I repair it".into(),
+    }));
+    sim.input(red(HEAD2));
+    let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(alerts, [AlertKind::PrRed]);
+    sim.input(observed(PrObserved {
+        state: PrState::Merged,
+        ..observation(HEAD2, Some(Conclusion::Failure))
+    }));
+    assert_eq!(sim.state.tasks.len(), 2);
+    assert!([1, 2].iter().all(|n| sim.task_state(*n).is_terminal()));
     sim
 }
 
@@ -1923,7 +2020,7 @@ fn paced() -> Sim {
     sim.start(first);
     sim.input(finish_with_branch(first, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(row(3, Priority::P2));
     sim.input(row(4, Priority::P2));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
@@ -1960,7 +2057,7 @@ fn passes_the_pace() -> Sim {
     let first = sim.start_row(without_area(1));
     sim.input(finish_with_branch(first, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, STOPPED)));
     sim.input(sample(70, 10, T0));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
@@ -2064,7 +2161,7 @@ fn ordered() -> Sim {
 fn dropped_with_its_pr() -> Sim {
     let mut sim = landing_on(&["ci"]);
     let mut red = seen(7, HEAD);
-    red.checks[0].conclusion = Some(Conclusion::Failure);
+    red.checks[0].conclusion = STOPPED;
     sim.input(observed(red));
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
@@ -2308,8 +2405,11 @@ fn every_run() -> Vec<Sim> {
     runs.push(handed_over());
     runs.extend([PrState::Merged, PrState::Closed].map(ended_fix_rows));
     runs.push(repaired_under_a_stop());
+    runs.push(repairs_under_their_own_stop());
     runs.push(fix_round());
     runs.push(commands_on_no_decision());
+    runs.push(three_rounds());
+    runs.push(dropped_round());
     runs
 }
 

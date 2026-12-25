@@ -1,6 +1,6 @@
 //! Flow 1 §4 and flow 6 §4, §5, §7: a fix row, which repairs the pull request
-//! of another row. No rule and no command makes one yet, so these tests fold
-//! `task.created`.
+//! of another row. `rounds.rs` tests when the core starts one. A test that needs
+//! a row which the core would not start adds it with [`add_fix`].
 
 #![expect(
     clippy::indexing_slicing,
@@ -10,6 +10,7 @@
 
 mod common;
 use common::*;
+use fc_domain::binding::{Binding, RepairHold};
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::AttemptState;
@@ -36,7 +37,7 @@ fn fix_row(n: u64) -> TaskCreated {
 }
 
 fn add_fix(sim: &mut Sim, n: u64) -> Vec<EventBody> {
-    sim.input(EventBody::TaskCreated(fix_row(n)))
+    add_repair(sim, fix_row(n))
 }
 
 fn apply(state: &mut State, recorded_at: Timestamp, body: EventBody) {
@@ -112,6 +113,16 @@ fn show_red(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
     })
 }
 
+/// `ci` was stopped, and only a person starts it again (F6-J172).
+fn show_stopped(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
+    show(sim, sha, |shown| shown.checks[0].conclusion = STOPPED)
+}
+
+/// The core then makes the row that repairs it.
+fn show_conflict(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
+    show(sim, sha, |shown| shown.mergeable = Mergeable::Conflicting)
+}
+
 fn show_closed(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
     show(sim, sha, |shown| shown.state = PrState::Closed)
 }
@@ -147,11 +158,10 @@ fn armed_by_the_core() -> Sim {
     sim
 }
 
-/// PR 7 is red at `HEAD`, and T-2 runs to repair it.
+/// PR 7 is red at `HEAD`, and T-2, which the core made, runs to repair it.
 fn being_fixed() -> (Sim, AttemptRef) {
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
-    add_fix(&mut sim, 2);
     let at = sim.current(2);
     sim.start(at);
     (sim, at)
@@ -279,7 +289,10 @@ fn take_every_slot(sim: &mut Sim) {
 fn an_armed_head_is_disarmed_when_a_fix_row_starts_and_not_armed_while_it_runs() {
     let mut sim = armed_by_the_core();
 
-    let on_start = add_fix(&mut sim, 2);
+    let on_start = show(&mut sim, HEAD, |shown| {
+        shown.auto_merge = true;
+        shown.mergeable = Mergeable::Conflicting;
+    });
     let at = sim.current(2);
     sim.start(at);
     sim.input(EventBody::LanderDisarmed(disarm(
@@ -431,7 +444,6 @@ fn a_run_on_a_lost_host_holds_the_head_also_after_the_next_run_died() {
     let (mut sim, first) = being_fixed();
     silence(&mut sim, 11);
     let of_the_first = sim.attempt_state(first);
-    let while_lost = show_green(&mut sim, HEAD);
     sim.input(register("h1", 16, &[]));
     let second = sim.current(2);
     sim.start(second);
@@ -445,7 +457,6 @@ fn a_run_on_a_lost_host_holds_the_head_also_after_the_next_run_died() {
     };
     assert_eq!(of_the_first, lost);
     assert_eq!(second, at(first.job_id.0, 2));
-    assert_eq!(arms(&while_lost), NONE);
     assert_eq!(arms(&after_the_second), NONE);
     assert_eq!(sim.state.landing(&pr(7)).unwrap().refusal, {
         let binding_fact = "the last fix row, T-2, attested no head".into();
@@ -480,11 +491,10 @@ fn a_run_that_a_lost_host_did_not_accept_holds_the_head_when_its_order_went_out(
 fn a_run_that_its_host_never_started_holds_the_head() {
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
-    add_fix(&mut sim, 2);
     let at = sim.current(2);
     sim.input(minted(at));
     show_closed(&mut sim, HEAD);
-    show_red(&mut sim, HEAD);
+    show_stopped(&mut sim, HEAD);
     sim.wait(Span::mins(10));
 
     let on_green = show_green(&mut sim, HEAD);
@@ -517,15 +527,20 @@ fn the_old_head_is_not_armed_between_the_result_of_a_fix_row_and_its_attestation
 #[test]
 fn a_fix_row_takes_a_head_that_the_core_armed_out_of_the_merge_queue() {
     let mut sim = armed_by_the_core();
+    let entry = QueueEntry {
+        state: "QUEUED".into(),
+        commit_sha: None,
+    };
     show(&mut sim, HEAD, |shown| {
-        shown.queue_entry = Some(QueueEntry {
-            state: "QUEUED".into(),
-            commit_sha: None,
-        });
+        shown.queue_entry = Some(entry.clone());
     });
 
-    let on_start = add_fix(&mut sim, 2);
+    let on_start = show(&mut sim, HEAD, |shown| {
+        shown.queue_entry = Some(entry);
+        shown.mergeable = Mergeable::Conflicting;
+    });
 
+    assert!(has_job(&on_start));
     assert_eq!(
         disarms(&on_start),
         [disarm(HEAD, DisarmReason::LiveAttempt)]
@@ -542,7 +557,7 @@ fn an_arm_that_was_not_carried_out_is_withdrawn_when_a_fix_row_starts() {
     };
     let before = arms_owed(&sim);
 
-    let on_start = add_fix(&mut sim, 2);
+    let on_start = show_conflict(&mut sim, HEAD);
 
     assert_eq!((before, arms_owed(&sim)), (1, 0));
     assert_eq!(disarms(&on_start), []);
@@ -551,10 +566,9 @@ fn an_arm_that_was_not_carried_out_is_withdrawn_when_a_fix_row_starts() {
 #[test]
 fn the_end_of_another_row_leaves_the_head_that_a_fix_row_attested() {
     let mut sim = reviewed();
-    show_red(&mut sim, HEAD);
     let of_another_row = sim.start_row(without_area(3));
-    add_fix(&mut sim, 2);
-    let at = sim.current(2);
+    show_red(&mut sim, HEAD);
+    let at = sim.current(4);
     sim.start(at);
     pushes(&mut sim, at, HEAD2);
 
@@ -584,17 +598,18 @@ fn a_fix_row_that_dies_leaves_the_attested_head_and_vouches_for_no_other() {
     };
 
     let on_its_push = show_green(&mut sim, HEAD2);
-    let on_the_old_head = show_green(&mut sim, HEAD);
     let relaunched = sim.wait(Span(waits_until.0 - T0.0));
+    let second = sim.current(2);
+    sim.input(death(second, Cause::Network));
+    let on_the_old_head = show_green(&mut sim, HEAD);
 
     let fact = format!("the current attempt attested {HEAD}");
     assert_eq!(on_its_push[0], refused(HEAD2, fact));
     assert_eq!(arms(&on_its_push), NONE);
-    assert_eq!(arms(&on_the_old_head), [HEAD]);
-    assert_eq!(sim.current(2), self::at(at.job_id.0, 2));
+    assert_eq!(second, self::at(at.job_id.0, 2));
     assert_eq!(arms(&relaunched), NONE);
-    let record = sim.state.landing(&pr(7)).unwrap();
-    assert!(!record.arm_requested && !record.is_armed());
+    assert_eq!(arms(&on_the_old_head), [HEAD]);
+    assert_eq!(sim.task_state(2), DONE);
 }
 
 #[test]
@@ -632,9 +647,8 @@ fn only_an_attempt_that_repairs_the_pull_request_vouches_for_its_head() {
 fn the_second_of_two_fix_rows_ends_the_first_and_speaks_for_the_branch() {
     let (mut sim, first) = being_fixed();
     pushes(&mut sim, first, HEAD2);
-    show_red(&mut sim, HEAD2);
 
-    let on_second = add_fix(&mut sim, 3);
+    let on_second = show_red(&mut sim, HEAD2);
     let second = sim.current(3);
     sim.start(second);
     let while_it_runs = show_green(&mut sim, HEAD2);
@@ -643,15 +657,12 @@ fn the_second_of_two_fix_rows_ends_the_first_and_speaks_for_the_branch() {
     let on_verdict = pass(&mut sim, head(7, HEAD3));
     let on_old_head = show_green(&mut sim, HEAD2);
 
-    assert_eq!(
-        on_second[0],
-        changed(
-            2,
-            TaskState::Running,
-            finished_by(3),
-            TransitionCause::FinishedBy
-        )
-    );
+    assert!(on_second.contains(&changed(
+        2,
+        TaskState::Running,
+        finished_by(3),
+        TransitionCause::FinishedBy
+    )));
     assert_eq!(while_it_runs, vec![]);
     assert_eq!(arms(&on_new_head), NONE);
     assert_eq!(arms(&on_verdict), [HEAD3]);
@@ -677,7 +688,7 @@ fn a_fix_row_that_runs_ends_one_that_was_added_after_it() {
 fn an_unstick_of_the_owner_ends_a_fix_row_that_waits_and_then_speaks_for_the_branch() {
     let (mut sim, at) = being_fixed();
     pushes(&mut sim, at, HEAD2);
-    show_red(&mut sim, HEAD2);
+    show_stopped(&mut sim, HEAD2);
 
     let on_unstick = sim.input(unstick(1));
     let by_hand = sim.current(1);
@@ -773,9 +784,8 @@ fn a_run_that_attested_no_head_holds_no_head_of_a_later_run() {
 #[test]
 fn a_fix_row_that_waits_for_a_host_ends_when_the_owner_is_to_launch() {
     let mut sim = reviewed();
-    show_red(&mut sim, HEAD);
     take_every_slot(&mut sim);
-    add_fix(&mut sim, 2);
+    show_red(&mut sim, HEAD);
     assert_eq!(sim.task_state(2), queued(None));
 
     let decisions = sim.input(unstick(1));
@@ -787,7 +797,7 @@ fn a_fix_row_that_waits_for_a_host_ends_when_the_owner_is_to_launch() {
 #[test]
 fn an_owner_that_waits_for_its_relaunch_ends_a_fix_row() {
     let mut sim = reviewed();
-    show_red(&mut sim, HEAD);
+    show_stopped(&mut sim, HEAD);
     sim.input(unstick(1));
     let at = sim.current(1);
     sim.start(at);
@@ -848,10 +858,10 @@ fn the_core_waits_for_github_to_show_the_head_of_a_fix_row() {
 #[test]
 fn a_pull_request_being_fixed_is_not_stuck_and_gets_no_review() {
     let mut sim = landing_on(&["ci", "review"]);
-    show_red(&mut sim, HEAD);
+    show_stopped(&mut sim, HEAD);
     let before = kinds(&sim);
 
-    add_fix(&mut sim, 2);
+    show_red(&mut sim, HEAD);
     let at = sim.current(2);
     sim.start(at);
     let while_it_runs = kinds(&sim);
@@ -859,7 +869,7 @@ fn a_pull_request_being_fixed_is_not_stuck_and_gets_no_review() {
         shown.checks.truncate(1);
     });
     pushes(&mut sim, at, HEAD2);
-    show_red(&mut sim, HEAD2);
+    show_stopped(&mut sim, HEAD2);
 
     assert_eq!(before, [AlertKind::PrRed]);
     assert_eq!(while_it_runs, []);
@@ -869,14 +879,19 @@ fn a_pull_request_being_fixed_is_not_stuck_and_gets_no_review() {
 
 #[test]
 fn a_refused_pull_request_being_fixed_is_not_stuck() {
-    let mut sim = reviewed();
-    show_green(&mut sim, HEAD3);
-    assert_eq!(kinds(&sim), [AlertKind::PrRefused]);
+    let (mut sim, at) = being_fixed();
+    sim.input(death(at, Cause::Network));
 
-    let decisions = add_fix(&mut sim, 2);
+    // The run pushed before it died, and the next one attests the head.
+    show_green(&mut sim, HEAD2);
+    let state = sim.state.landing(&pr(7)).unwrap().state;
+    let while_it_waits = kinds(&sim);
+    sim.wait(Span::mins(6));
 
+    assert_eq!(state, LandingState::Refused);
+    assert_eq!(while_it_waits, []);
+    assert!(sim.attempt_state(sim.current(2)).is_live());
     assert_eq!(kinds(&sim), []);
-    assert!(has_job(&decisions));
 }
 
 // ---------- the other ends of a fix row ----------
@@ -884,9 +899,8 @@ fn a_refused_pull_request_being_fixed_is_not_stuck() {
 #[test]
 fn a_fix_row_that_never_ran_is_dropped_with_its_pull_request() {
     let mut sim = reviewed();
-    show_red(&mut sim, HEAD);
     take_every_slot(&mut sim);
-    add_fix(&mut sim, 2);
+    show_red(&mut sim, HEAD);
 
     let decisions = show_closed(&mut sim, HEAD);
 
@@ -903,7 +917,6 @@ fn a_fix_row_that_never_ran_is_dropped_with_its_pull_request() {
 fn a_fix_row_without_a_token_ends_in_the_pass_of_the_close() {
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
-    add_fix(&mut sim, 2);
     let at = sim.current(2);
 
     let decisions = show_closed(&mut sim, HEAD);
@@ -919,7 +932,7 @@ fn a_fix_row_without_a_token_ends_in_the_pass_of_the_close() {
 fn a_fix_row_that_was_told_to_stop_is_dropped_also_when_the_pull_request_opens_again() {
     let (mut sim, at) = being_fixed();
     show_closed(&mut sim, HEAD);
-    show_red(&mut sim, HEAD);
+    show_stopped(&mut sim, HEAD);
 
     sim.input(death(at, Cause::Cancelled));
 
@@ -956,7 +969,6 @@ fn a_fix_row_that_was_told_to_stop_is_dropped_whatever_ends_its_run() {
 fn a_fix_row_that_was_told_to_stop_is_dropped_when_its_host_rejects_the_run() {
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
-    add_fix(&mut sim, 2);
     let at = sim.current(2);
     sim.input(minted(at));
     let on_the_close = show_closed(&mut sim, HEAD);
@@ -1028,7 +1040,6 @@ fn a_merge_ends_a_fix_row_that_waits_for_its_relaunch() {
 fn a_merge_ends_a_blocked_fix_row() {
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
-    add_fix(&mut sim, 2);
     spend_relaunches(&mut sim, 2);
 
     show_merged(&mut sim, HEAD);
@@ -1071,6 +1082,42 @@ fn a_fix_row_waits_for_news_of_the_integration_branch() {
     assert_eq!(sim.task_state(2), DONE);
 }
 
+/// `core status` shows these words. Nothing else says why such a row is still
+/// there.
+#[test]
+fn a_fix_row_at_rest_says_what_it_waits_for() {
+    let (mut sim, at) = being_fixed();
+    let waits = |sim: &Sim, n| {
+        let row = &sim.state.tasks[&TaskId(n)];
+        sim.state.fix_waits_for(row).map(|wait| wait.to_string())
+    };
+    let mut said = vec![waits(&sim, 2)];
+    pushes(&mut sim, at, HEAD2);
+    said.push(waits(&sim, 2));
+    let of_the_owner = waits(&sim, 1);
+    sim.input(branch_run("ci", "b1", Conclusion::Success));
+    show_merged(&mut sim, HEAD2);
+    said.push(waits(&sim, 2));
+    sim.input(branch_run("ci", "b2", Conclusion::Success));
+    let of_a_done_row = waits(&sim, 2);
+
+    let (mut red, at) = being_fixed();
+    pushes(&mut red, at, HEAD2);
+    show_merged(&mut red, HEAD2);
+    red.input(branch_run("docs", "b2", Conclusion::Failure));
+    red.input(branch_run("ci", "b2", Conclusion::Success));
+    said.push(waits(&red, 2));
+
+    let words = [
+        "waits for the merge of acme/widgets#7",
+        "waits for the first new run on main",
+        "waits for docs to pass on main, where its run 5 failed",
+    ];
+    assert_eq!(said[0], None);
+    assert_eq!(said[1..], words.map(|wait| Some(wait.to_owned())));
+    assert_eq!((of_the_owner, of_a_done_row), (None, None));
+}
+
 /// A workflow that runs at night. It may be red for weeks.
 #[test]
 fn a_workflow_without_a_run_since_the_merge_says_nothing_of_the_fix() {
@@ -1090,7 +1137,7 @@ fn a_workflow_without_a_run_since_the_merge_says_nothing_of_the_fix() {
 /// The owner is blocked, with its red pull request open.
 fn owner_is_blocked() -> Sim {
     let mut sim = reviewed();
-    show_red(&mut sim, HEAD);
+    show_stopped(&mut sim, HEAD);
     sim.input(unstick(1));
     spend_relaunches(&mut sim, 1);
     sim
@@ -1142,7 +1189,6 @@ fn a_fix_row_that_waits_can_be_dropped_and_its_pull_request_stays_open() {
 fn a_blocked_fix_row_holds_nothing_and_an_unstick_makes_it_the_writer_again() {
     let mut sim = reviewed();
     show_red(&mut sim, HEAD);
-    add_fix(&mut sim, 2);
     spend_relaunches(&mut sim, 2);
     let armed_while_blocked = arms(&show_green(&mut sim, HEAD)).len();
 
@@ -1178,14 +1224,14 @@ fn a_fix_row_of_no_known_pull_request_is_dropped_before_it_launches() {
 #[test]
 fn a_fix_row_holds_no_file_and_no_place_in_its_area() {
     let mut sim = reviewed();
-    show_red(&mut sim, HEAD);
+    show_stopped(&mut sim, HEAD);
     let footprint = |file: &str| Footprint {
         files: vec![file.into()],
         area: "ui".into(),
     };
     let mut row = fix_row(2);
     row.footprint = footprint("src/a.rs");
-    let at = sim.start_row(row);
+    let at = start_repair(&mut sim, row);
     pushes(&mut sim, at, HEAD2);
     show(&mut sim, HEAD2, |shown| shown.changed_files = Some(vec![]));
 
@@ -1226,7 +1272,7 @@ fn a_fix_row_goes_on_by_itself_while_its_owner_does_and_the_other_way_round() {
 
     // The red head waits for T-2, which waits for a row that a STOP holds.
     let mut sim = reviewed();
-    show_red(&mut sim, HEAD);
+    show_stopped(&mut sim, HEAD);
     sim.input(EventBody::StopSet(StopSet {
         scope: StopScope::Area("ui".into()),
         until: T0 + Span::hours(9),
@@ -1249,9 +1295,8 @@ fn a_fix_row_goes_on_by_itself_while_its_owner_does_and_the_other_way_round() {
 #[test]
 fn the_end_of_the_pull_request_clears_the_wait_of_a_fix_row_for_room() {
     let mut sim = reviewed();
-    show_red(&mut sim, HEAD);
     sim.input(register("h1", 2, &[]));
-    add_fix(&mut sim, 2);
+    show_red(&mut sim, HEAD);
     sim.wait(Span::hours(5));
     let while_open = kinds(&sim).contains(&AlertKind::ReservationWait);
 
@@ -1271,8 +1316,10 @@ struct Hub {
     state: PrState,
     auto_merge: bool,
     ci: Option<Conclusion>,
+    conflicts: bool,
 }
 
+/// The core starts the fix rows here, for a block, a red check or a conflict.
 struct Walk {
     sim: Sim,
     dice: Dice,
@@ -1290,7 +1337,9 @@ struct Walk {
     heads: Vec<String>,
     /// The heads that a review of the core passed.
     passed: BTreeSet<String>,
-    next_row: u64,
+    main_commit: u64,
+    /// How many rounds there were when a person dropped one.
+    rounds_at_the_drop: Option<usize>,
     pushed: u64,
     reached: BTreeSet<&'static str>,
 }
@@ -1314,6 +1363,7 @@ impl Walk {
                 state: PrState::Open,
                 auto_merge: false,
                 ci: None,
+                conflicts: false,
             },
             is_reviewed,
             runs: Vec::new(),
@@ -1322,7 +1372,8 @@ impl Walk {
             runs_then: 0,
             heads: vec![HEAD.into()],
             passed: [].into(),
-            next_row: 2,
+            main_commit: 0,
+            rounds_at_the_drop: None,
             pushed: 0,
             reached: [].into(),
         }
@@ -1355,6 +1406,8 @@ impl Walk {
     }
 
     fn check(&mut self, decisions: &[EventBody]) {
+        self.check_rounds(decisions);
+        self.check_silence();
         let writers = self.writers();
         assert!(writers.len() <= 1, "two runs on one branch: {writers:?}");
         let Some(record) = self.sim.state.landing(&pr(7)) else {
@@ -1397,6 +1450,9 @@ impl Walk {
                 TaskState::Done {
                     finished_by: Some(_),
                 } => "a fix row that the next one ended",
+                TaskState::Done { finished_by: None } if record.is_open() => {
+                    "a fix row that nobody needs any more"
+                }
                 TaskState::Done { finished_by: None } => "a fix row that landed",
                 TaskState::Dropped { .. } => "a fix row that a person dropped",
                 TaskState::Queued { .. }
@@ -1418,6 +1474,175 @@ impl Walk {
         }
     }
 
+    /// Three rounds at most, one for a head, one at a time, and none after a
+    /// person dropped one. A row that ended before any run started is no round. No run
+    /// starts on a head that is not red any more.
+    fn check_rounds(&mut self, decisions: &[EventBody]) {
+        let tasks = &self.sim.state.tasks;
+        let rounds = || {
+            tasks
+                .values()
+                .filter_map(|row| Some((row, row.fix_of.as_ref()?)))
+        };
+        let jobs = &self.sim.state.jobs;
+        let has_run = |row: &state::Task| {
+            let mut attempts = row.jobs.iter().flat_map(|id| &jobs[id].attempts);
+            attempts.any(|attempt| attempt.run.is_some())
+        };
+        let counted = || rounds().filter(|(row, _)| !row.state.is_terminal() || has_run(row));
+        let count = counted().count();
+        assert!(count <= 3, "{count} rounds");
+        let heads: BTreeSet<&str> = counted().map(|(_, fix)| fix.head_sha.as_str()).collect();
+        assert_eq!(heads.len(), count, "two rounds for one head");
+        let unfinished = rounds().filter(|(row, _)| !row.state.is_terminal());
+        assert!(unfinished.count() <= 1, "two rounds at once");
+        let by_a_person = TaskState::Dropped {
+            reason: DropReason::User,
+        };
+        if rounds().any(|(row, _)| row.state == by_a_person) {
+            let rows = rounds().count();
+            let at_the_drop = *self.rounds_at_the_drop.get_or_insert(rows);
+            assert_eq!(rows, at_the_drop, "a round after the drop of one");
+        }
+        let is_stopped = self.sim.state.stop_is_on(&StopScope::Repairs);
+        for body in decisions {
+            if let EventBody::AttemptCreated(run) = body
+                && let Some(row) = self.sim.state.task_of(&self.sim.state.jobs[&run.at.job_id])
+                && let Some(fix) = &row.fix_of
+            {
+                assert!(!is_stopped, "{run:?} under a STOP on the repairs");
+                if run.reason == AttemptReason::Unstick {
+                    continue;
+                }
+                let record = self.sim.state.landing(&pr(7)).unwrap();
+                let is_red = matches!(record.state, LandingState::Red | LandingState::Conflict);
+                assert!(
+                    is_red || record.head_sha != fix.head_sha,
+                    "{run:?} for {record:?}"
+                );
+            }
+            let EventBody::TaskCreated(made) = body else {
+                continue;
+            };
+            assert!(!is_stopped, "{made:?} under a STOP on the repairs");
+            let owner = &tasks[&TaskId(1)];
+            let is_free = owner.state == TaskState::Running
+                && owner.unstick.is_none()
+                && !self.writers().iter().any(|(row, _)| *row == 1);
+            assert!(is_free, "a round beside a run of T-1: {owner:?}");
+            self.reached
+                .insert(match made.fix_of.as_ref().unwrap().reason {
+                    FixReason::Block { .. } => "a round for a block",
+                    FixReason::Checks => "a round for a check",
+                    FixReason::Conflict => "a round for a conflict",
+                    FixReason::QueueRemoval { .. } => "a round for a queue removal",
+                });
+            if count == 3 {
+                self.reached.insert("a third round");
+            }
+        }
+    }
+
+    /// A pull request that cannot land as it is has a run or a row that is to
+    /// launch for it, or a person was told. In between GitHub may have to show
+    /// a push.
+    fn check_silence(&mut self) {
+        let state = &self.sim.state;
+        let Some(record) = state.landing(&pr(7)) else {
+            return;
+        };
+        let is_stuck = matches!(
+            record.state,
+            LandingState::Red
+                | LandingState::Conflict
+                | LandingState::QueueFailed
+                | LandingState::Refused
+        );
+        let owner = &state.tasks[&TaskId(1)];
+        if !is_stuck || !owner.prs.contains(&pr(7)) || owner.state.is_terminal() {
+            return;
+        }
+        // The red integration branch holds the repair, and a person ends that.
+        let is_held = |row: &state::Task| {
+            let held = row.held.as_ref().map(|held| &held.binding);
+            let red = |hold: &RepairHold| matches!(hold, RepairHold::RedBranch { .. });
+            matches!(held, Some(Binding::Repair { hold, .. }) if red(hold))
+        };
+        let launches = |row: &state::Task| {
+            matches!(row.state, TaskState::Queued { .. }) && !is_held(row) || row.unstick.is_some()
+        };
+        let is_moving = !self.writers().is_empty() || state.tasks.values().any(launches);
+        let subject = Subject::Pr { pr: pr(7) };
+        let is_told = state.alerts.iter().any(|alert| alert.subject == subject);
+        // No round starts on what the core knows from before its start.
+        let seen = record.observation.as_ref().map(|seen| seen.observed_at);
+        let is_unread = seen < state.boot.as_ref().map(|boot| boot.at);
+        let is_awaited = state.awaits_head(record, self.sim.clock) || is_unread;
+        assert!(is_moving || is_told || is_awaited, "silence: {record:?}");
+        let alerts = &state.alerts;
+        if alerts
+            .iter()
+            .any(|told| told.detail.contains("`repairs` STOP"))
+        {
+            self.reached
+                .insert("a round that waits for the end of a STOP");
+        }
+        if is_told && self.rounds_at_the_drop.is_some() {
+            self.reached.insert("a drop that left the rest to a person");
+        }
+    }
+
+    /// The rows that wait with nobody at work and nobody told. A row that waits
+    /// for the integration branch after the merge says so in `core status`.
+    fn silent(&self) -> Vec<&state::Task> {
+        let state = &self.sim.state;
+        let is_held = [StopScope::Landing, StopScope::Repairs]
+            .iter()
+            .any(|scope| state.stop_is_on(scope));
+        let is_moving = state.live_attempts().next().is_some();
+        // The alert on a row tells of the moment when it was blocked, and stays.
+        let is_told = state.alerts.iter().any(|alert| {
+            let Subject::Task { task_id } = alert.subject else {
+                return true;
+            };
+            matches!(state.tasks[&task_id].state, TaskState::Blocked { .. })
+        });
+        if is_held || is_moving || is_told {
+            return vec![];
+        }
+        let rows = state.tasks.values();
+        rows.filter(|row| !row.state.is_terminal() && state.fix_waits_for(row).is_none())
+            .collect()
+    }
+
+    /// Nobody acts any more, GitHub merges what is armed, and the integration
+    /// branch is green. After the time that `idle` takes, whatever waits has
+    /// told a person.
+    fn ends_with_a_word(&mut self) {
+        self.sim.assert_replays();
+        self.effects();
+        if self.hub.auto_merge && self.hub.state == PrState::Open {
+            self.hub.state = PrState::Merged;
+        }
+        self.poll();
+        self.main_runs(Conclusion::Success);
+        if !self.silent().is_empty() {
+            let decisions = self.sim.wait(Span::hours(4));
+            self.check(&decisions);
+        }
+        let landing = self.sim.state.landing(&pr(7));
+        assert_eq!(self.silent(), Vec::<&state::Task>::new(), "{landing:?}");
+    }
+
+    /// The next core has the log and nothing else.
+    fn a_restart(&mut self) {
+        let state = replay::fold(&self.sim.log);
+        assert_eq!(state, self.sim.state);
+        self.sim.state = state;
+        let decisions = self.sim.boot(config_with_complex(None));
+        self.check(&decisions);
+    }
+
     fn one_of<T: Clone>(&mut self, of: &[T]) -> T {
         let n = self.dice.below(of.len() as u64);
         of[usize::try_from(n).unwrap()].clone()
@@ -1436,6 +1661,9 @@ impl Walk {
         shown.state = self.hub.state;
         shown.auto_merge = self.hub.auto_merge;
         shown.checks[0].conclusion = self.hub.ci;
+        if self.hub.conflicts {
+            shown.mergeable = Mergeable::Conflicting;
+        }
         self.input(observed(shown));
     }
 
@@ -1477,6 +1705,7 @@ impl Walk {
         self.over.insert(at);
         self.runs_then = self.runs.len();
         self.hub.ci = None;
+        self.hub.conflicts = false;
         if row == 1 {
             self.input(finish_with_branch(at, &sha));
             if self.sim.state.tasks[&TaskId(1)].pr_intent.is_some() {
@@ -1538,7 +1767,7 @@ impl Walk {
         if self.sim.attempt_state(at) != AttemptState::Running {
             return;
         }
-        let blocks = self.dice.below(4) == 0;
+        let blocks = self.dice.below(2) == 0;
         if !blocks {
             self.passed.insert(subject.head_sha.clone());
         }
@@ -1587,6 +1816,13 @@ impl Walk {
         }
     }
 
+    /// `ci` runs on the next commit of the integration branch.
+    fn main_runs(&mut self, conclusion: Conclusion) {
+        self.main_commit += 1;
+        let sha = format!("b{}", self.main_commit);
+        self.input(branch_run("ci", &sha, conclusion));
+    }
+
     fn somebody_acts(&mut self) {
         let rows: Vec<u64> = self.sim.state.tasks.keys().map(|id| id.0).collect();
         match self.dice.below(8) {
@@ -1605,33 +1841,46 @@ impl Walk {
                 self.hub.head = self.one_of(&heads);
             }
             5 => {
-                let on = self.sim.state.stop_is_on(&StopScope::Landing);
-                if on {
-                    let scope = StopScope::Landing;
-                    self.command(EventBody::StopCleared(StopCleared { scope }));
+                let scope = self.one_of(&[StopScope::Landing, StopScope::Repairs]);
+                self.command(if self.sim.state.stop_is_on(&scope) {
+                    EventBody::StopCleared(StopCleared { scope })
                 } else {
-                    stop_landings(&mut self.sim);
-                }
+                    let until = T0 + Span::hours(9);
+                    let reason = "maintenance".into();
+                    EventBody::StopSet(StopSet {
+                        scope,
+                        until,
+                        reason,
+                    })
+                });
             }
             6 if self.hub.state != PrState::Merged => {
-                let states = [PrState::Closed, PrState::Open, PrState::Merged];
+                let states = [
+                    PrState::Closed,
+                    PrState::Closed,
+                    PrState::Open,
+                    PrState::Merged,
+                ];
                 self.hub.state = self.one_of(&states);
             }
-            _ => self.input(branch_run(
-                "ci",
-                &self.pushed.to_string(),
-                Conclusion::Success,
-            )),
+            _ => {
+                let ends = [
+                    Conclusion::Success,
+                    Conclusion::Success,
+                    Conclusion::Failure,
+                ];
+                let conclusion = self.one_of(&ends);
+                self.main_runs(conclusion);
+            }
         }
     }
 
     fn step(&mut self) {
         match self.dice.below(14) {
+            0 if self.dice.below(3) == 0 => self.a_restart(),
             0 => {
-                let row = self.next_row;
-                self.next_row += 1;
-                let decisions = add_fix(&mut self.sim, row);
-                self.check(&decisions);
+                self.hub.conflicts = !self.hub.conflicts;
+                self.poll();
             }
             1..=3 => self.a_run(),
             4 | 5 => self.poll(),
@@ -1662,56 +1911,63 @@ fn no_head_is_armed_beside_a_run(seeds: Range<u64>) {
     let mut reached = BTreeSet::new();
     for seed in seeds {
         let mut walk = Walk::new(seed);
-        for _ in 0..120 {
+        for _ in 0..150 {
             walk.step();
         }
+        walk.ends_with_a_word();
         reached.append(&mut walk.reached);
     }
     let all = [
         "a close that waits for the end of a fix row",
+        "a drop that left the rest to a person",
         "a fix row of a closed pull request",
         "a fix row of an armed head",
         "a fix row that a person dropped",
         "a fix row that goes on",
         "a fix row that landed",
+        "a fix row that nobody needs any more",
         "a fix row that the next one ended",
         "a fix row that the owner overtook",
         "a lost run that holds a green head",
+        "a round for a block",
+        "a round for a check",
+        "a round for a conflict",
+        "a round that waits for the end of a STOP",
+        "a third round",
         "an arm",
     ];
     assert_eq!(reached, BTreeSet::from(all));
 }
 
 #[test]
-fn no_head_is_armed_beside_a_run_on_random_boards_0_to_19() {
-    no_head_is_armed_beside_a_run(0..20);
+fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_0_to_29() {
+    no_head_is_armed_beside_a_run(0..30);
 }
 
 #[test]
-fn no_head_is_armed_beside_a_run_on_random_boards_20_to_39() {
-    no_head_is_armed_beside_a_run(20..40);
+fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_30_to_59() {
+    no_head_is_armed_beside_a_run(30..60);
 }
 
 #[test]
-fn no_head_is_armed_beside_a_run_on_random_boards_40_to_59() {
-    no_head_is_armed_beside_a_run(40..60);
+fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_60_to_89() {
+    no_head_is_armed_beside_a_run(60..90);
 }
 
 #[test]
-fn no_head_is_armed_beside_a_run_on_random_boards_60_to_79() {
-    no_head_is_armed_beside_a_run(60..80);
+fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_90_to_125() {
+    no_head_is_armed_beside_a_run(90..126);
 }
 
 #[test]
-fn no_head_is_armed_beside_a_run_on_random_boards_80_to_99() {
-    no_head_is_armed_beside_a_run(80..100);
+fn no_head_is_armed_beside_a_run_and_no_red_one_is_silent_on_random_boards_120_to_149() {
+    no_head_is_armed_beside_a_run(120..150);
 }
 
-// ---------- nothing makes such a row yet ----------
+// ---------- who makes such a row ----------
 
-/// The change that brings the first rule that does takes this test out.
-/// `core task add` sends no `fix_of`: `fc-core/tests/operator.rs` compares its
-/// whole event.
+/// Only a round does. `core task add` sends no `fix_of`: `fc-core/tests/operator.rs`
+/// compares its whole event.
 #[test]
 fn no_result_makes_a_row_that_repairs_a_pull_request() {
     let row = json!({

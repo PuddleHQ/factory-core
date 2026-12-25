@@ -125,7 +125,12 @@ fn a_head_that_cannot_land_is_refused_before_its_review() {
             let on_the_same_answer = poll_after(&mut sim, Span::hours(1), seen);
             let on_the_end = poll(&mut sim, observation(HEAD, GREEN));
 
-            let alert = pr_refused(&format!("{rule:?} refuses {sha}: {fact}"));
+            let why = if rule == PrecheckRule::P1 {
+                unattested(&sha, fact)
+            } else {
+                format!("{rule:?} refuses {sha}: {fact}")
+            };
+            let alert = pr_refused(&why);
             let stuck = vec![
                 refused(&sha, rule, fact),
                 EventBody::AlertRaised(alert.clone()),
@@ -261,7 +266,7 @@ fn a_head_that_github_does_not_show_in_ten_minutes_is_refused() {
         after,
         [
             refused(HEAD, PrecheckRule::P1, &fact),
-            EventBody::AlertRaised(pr_refused(&format!("P1 refuses {HEAD}: {fact}"))),
+            EventBody::AlertRaised(pr_refused(&unattested(HEAD, &fact))),
         ]
     );
     assert_eq!(sim.state.can_unstick(TaskId(1)), Ok(()));
@@ -308,7 +313,7 @@ fn not_reproducible() -> serde_json::Value {
 fn red_then(checks: &[&str], payload: &serde_json::Value) -> Sim {
     let mut sim = landing_on(checks);
     sim.input(EventBody::TaskCreated(task(2, Priority::P2)));
-    poll(&mut sim, observation(HEAD, Some(Conclusion::Failure)));
+    poll(&mut sim, observation(HEAD, STOPPED));
     let run = run_unstick(&mut sim);
     sim.input(answers(run, payload));
     sim
@@ -334,7 +339,7 @@ fn a_blocked_row_whose_red_head_turns_green_names_its_two_ways_out() {
             EventBody::AlertCleared(Alert {
                 kind: AlertKind::PrRed,
                 subject: Subject::Pr { pr: pr(7) },
-                detail: HEAD.into(),
+                detail: left(HEAD, 0, "none starts, because T-1 is not running"),
             }),
         ]
     );
@@ -409,7 +414,7 @@ fn a_pull_request_opened_again_after_the_end_of_its_row_says_what_is_left_to_do(
 #[test]
 fn a_queued_row_raises_nothing_for_its_refused_head() {
     let mut sim = landing_on(&["ci"]);
-    poll(&mut sim, observation(HEAD, Some(Conclusion::Failure)));
+    poll(&mut sim, observation(HEAD, STOPPED));
     let run = run_unstick(&mut sim);
     sim.input(death(run, Cause::Network));
 
@@ -423,7 +428,7 @@ fn a_queued_row_raises_nothing_for_its_refused_head() {
 #[test]
 fn a_blocked_row_with_nothing_wrong_at_its_pull_request_takes_no_unstick() {
     let mut sim = landing_on(&["ci"]);
-    poll(&mut sim, observation(HEAD, Some(Conclusion::Failure)));
+    poll(&mut sim, observation(HEAD, STOPPED));
     let run = run_unstick(&mut sim);
     sim.input(answers(run, &not_reproducible()));
     let mut closed = observation(HEAD, None);

@@ -1,6 +1,7 @@
 //! Flow 4 §4, the column "P0 fixer" of the gates: what holds a repair, which is
-//! a fix row or the review of a head that one pushed, and what does not. No rule
-//! makes a fix row yet, so these tests fold `task.created` (`tests/fixes.rs`).
+//! a fix row or the review of a head that one pushed, and what does not. The
+//! core starts no round for the pull requests here, so that a test says when a
+//! row comes, and what it needs.
 
 #![expect(
     clippy::indexing_slicing,
@@ -81,8 +82,17 @@ fn show(sim: &mut Sim, number: u64, sha: &str, ci: Conclusion) -> Vec<EventBody>
     sim.input(observed(shown))
 }
 
-/// T-1 and T-2 of the area `core` are at their pull requests 7 and 8, which are
-/// red and change `FILE`. Every tier runs on `pool`, and `h1` has room for all.
+/// The core then makes the row that repairs it.
+fn in_conflict(sim: &mut Sim, number: u64, sha: &str) {
+    let mut shown = seen(number, sha);
+    shown.observed_at = sim.clock;
+    shown.mergeable = Mergeable::Conflicting;
+    shown.changed_files = Some(vec![FILE.into()]);
+    sim.input(observed(shown));
+}
+
+/// T-1 and T-2 of the area `core` are at their pull requests 7 and 8, whose `ci`
+/// was stopped (F6-J172), and which change `FILE`. Every tier runs on `pool`, and `h1` has room for all.
 fn two_red_prs(pool: Option<&str>) -> Sim {
     let mut sim = Sim::ready_with(config_with_complex(pool));
     sim.input(requiring(&["ci", "review"]));
@@ -92,7 +102,7 @@ fn two_red_prs(pool: Option<&str>) -> Sim {
     }
     for (n, number) in [(1, 7), (2, 8)] {
         open_pr(&mut sim, n, number, HEAD);
-        show(&mut sim, number, HEAD, Conclusion::Failure);
+        show(&mut sim, number, HEAD, Conclusion::Cancelled);
     }
     sim
 }
@@ -115,7 +125,11 @@ fn plain(n: u64, priority: Priority) -> TaskCreated {
 }
 
 fn add(sim: &mut Sim, row: TaskCreated) -> Vec<EventBody> {
-    sim.input(EventBody::TaskCreated(row))
+    if row.fix_of.is_some() {
+        add_repair(sim, row)
+    } else {
+        sim.input(EventBody::TaskCreated(row))
+    }
 }
 
 fn of_row(n: u64) -> Waiter {
@@ -155,17 +169,6 @@ fn unstick(sim: &mut Sim, n: u64) {
         task_id: TaskId(n),
         reason: "again".into(),
     }));
-}
-
-/// Folds an event that no rule decides yet.
-fn fold(sim: &mut Sim, body: EventBody) {
-    sim.state.apply(&Event {
-        seq: sim.state.last_seq + 1,
-        recorded_at: sim.clock,
-        actor: Actor::Core,
-        idem_key: None,
-        body,
-    });
 }
 
 /// The run of fix row `n` ends. It pushed `HEAD2` to the pull request of
@@ -218,7 +221,6 @@ fn no_stop_on_launches_holds_a_fix_row_and_each_holds_a_plain_p0_row() {
     }
 }
 
-/// The answer to `core stop set` names this way.
 #[test]
 fn a_person_stops_a_repair_under_a_hard_stop_by_closing_its_pull_request() {
     let mut sim = two_red_prs(None);
@@ -271,7 +273,7 @@ fn the_stop_of_the_pool_holds_a_fix_row_that_a_hard_stop_lets_pass() {
     let by_the_pool = usage(UsageHold::Stop {
         reset_at: Some(reset_at),
     });
-    assert_eq!(on_row[on_row.len() - 1], row_held(4, by_the_pool.clone()));
+    assert!(on_row.contains(&row_held(4, by_the_pool.clone())));
     // One row for each reason: the earlier gate is the one that is cited.
     assert_eq!(sim.state.fill.binding, Some(stopped(StopScope::Hard)));
     let view = sim.state.queue_view();
@@ -608,6 +610,9 @@ fn the_review_of_a_repaired_head_keeps_the_exemptions_after_a_later_lost_run() {
     host(&mut sim, "h2", 64, 9, &["gpu"]);
     let mut later = fix_row(5, 1);
     later.required_tags = ["gpu".to_owned()].into();
+    let fix = later.fix_of.as_mut().unwrap();
+    fix.head_sha = HEAD2.into();
+    show(&mut sim, 7, HEAD2, Conclusion::Cancelled);
     add(&mut sim, later);
     let at = sim.current(5);
     sim.start(at);
@@ -636,10 +641,11 @@ fn the_review_of_another_head_than_the_attested_one_is_no_repair() {
     show(&mut sim, 7, HEAD, Conclusion::Success);
     let old = review(&sim, 7);
     stop(&mut sim, StopScope::Hard);
-    add(&mut sim, fix_row(3, 1));
+    in_conflict(&mut sim, 7, HEAD);
     host(&mut sim, "h1", 64, 1, &["linux"]);
     let at = sim.current(3);
-    fold(&mut sim, head_attested(7, HEAD2, at));
+    sim.start(at);
+    sim.input(fixer_pushed(at, "task/T-1", HEAD2));
 
     assert_eq!(held(&sim, old), Some(stopped(StopScope::Hard)));
 }
@@ -964,9 +970,10 @@ impl Walk {
                     BindingKind::AreaCap => "another row waits for a place",
                     BindingKind::Usage => "another row waits for the pool",
                     BindingKind::Backoff => "another row in backoff",
-                    BindingKind::Deps | BindingKind::Runtime | BindingKind::Reservation => {
-                        "another row waits for something else"
-                    }
+                    BindingKind::Deps
+                    | BindingKind::Repair
+                    | BindingKind::Runtime
+                    | BindingKind::Reservation => "another row waits for something else",
                 });
             }
         }

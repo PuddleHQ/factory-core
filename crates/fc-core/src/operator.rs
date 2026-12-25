@@ -229,6 +229,16 @@ fn closes(events: &[Event]) -> Vec<String> {
     events.iter().filter_map(of).collect()
 }
 
+/// The pull request that gets no other fix round after the drop of the row
+/// (F6-J171). Empty for a row that repairs none.
+fn unrepaired(state: &State, task_id: TaskId) -> String {
+    let fix = state
+        .tasks
+        .get(&task_id)
+        .and_then(|row| row.fix_of.as_ref());
+    fix.map_or_else(String::new, |fix| fix.pr_ref().to_string())
+}
+
 pub(crate) fn task_kind(text: &str) -> Result<TaskKind, String> {
     match text {
         "worker" => Ok(TaskKind::Worker),
@@ -497,6 +507,7 @@ impl Operator for OperatorService {
             event_seq: input.seq,
             duplicate: matches!(appended, Appended::Duplicate(_)),
             closes: closes(appended.events()),
+            unrepaired: unrepaired(&self.writer.state(), task_id),
         }))
     }
 
@@ -1084,7 +1095,12 @@ fn status(state: &State) -> pb::StatusReply {
                 priority: format!("{:?}", task.priority),
                 state: state_name,
                 blocked_reason,
-                wait: waits.tasks.get(&task.task_id).cloned().unwrap_or_default(),
+                wait: waits
+                    .tasks
+                    .get(&task.task_id)
+                    .cloned()
+                    .or_else(|| Some(state.fix_waits_for(task)?.to_string()))
+                    .unwrap_or_default(),
                 current_job: current.map_or_else(String::new, |(job, _)| job.job_id.to_string()),
                 attempt: current.map_or(0, |(_, a)| a.no),
                 attempt_state: current.map_or_else(String::new, |(_, a)| wire_tag(&a.state)),

@@ -273,13 +273,20 @@ When a landing or a task goes red, the factory reacts before anything else (P0,
    A new round closes the earlier fixer row `done` with `finished_by` the new one, and
    one row at a time writes the branch ([flow 6 §7](flow-06-landing.md#7-done-semantics),
    **judgment**, F6-J161).
+   **Built** [MWE]: the core starts a round by itself for a `block`, a failed required check and a
+   conflict, in the pass that records it. A head gets one round, and a pull request at most 3
+   (`FIX_ROUNDS_MAX`; with 0 the core starts none). When a round starts, and which reds get none, is
+   in [flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red) (**judgment**, F6-J170 to F6-J176).
+   Not built: a round for a head that the merge queue took out, the investigator and the redesign
+   escalation. Until they are, the alert `pr-red` asks for a person after the third round.
 2. **Counting** (confirmed 2026-12-19 (defaults review), J11). The core counts the
    fixer rows it created for the PR (`fix_of`, J79) — per PR, across all of
    that PR's heads, not per head — from its own store; a dispatched
    investigator restarts the count. It never scans the brief (Q2's "no
    string-scanning anywhere", confirmed 2026-12-13). The experiment counted
    distinct `fix round` headings in the brief — a workaround for prose briefs,
-   which once counted one round's three headings as three (T-2278).
+   which once counted one round's three headings as three (T-2278). A row that ended before
+   its first run is no round (**judgment**, F6-J175).
 3. **The cap: an investigator, not the user.** After **3 fix rounds** since the last
    investigation, a fresh investigator (complex tier) goes first, as a `fix_of` row
    that may push to the PR's branch (**judgment**, J79): it reads every

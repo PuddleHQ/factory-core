@@ -552,7 +552,7 @@ fn a_blocked_pull_request_that_is_back_on_a_shared_head_fails_it_again() {
         .iter()
         .filter_map(Intent::effect)
         .collect();
-    due.retain(|effect| !matches!(effect, Effect::RevokeToken { .. }));
+    due.retain(|effect| matches!(effect, Effect::Arm { .. } | Effect::PostStatus { .. }));
     sim.input(posted(failure.clone()));
     let seen_again = sim.input(observed(seen(8, HEAD)));
     let away_again = sim.input(observed(seen(8, HEAD2)));

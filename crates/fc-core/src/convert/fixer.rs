@@ -7,7 +7,7 @@ use super::schema::{follow_ups_schema, object, pushed_branch_schema};
 use fc_domain::brief::Brief;
 use fc_domain::model::{FailedCheck, FixOf, FixReason};
 use fc_domain::payload::JudgmentRecorded;
-use fc_domain::state::Task;
+use fc_domain::state::{State, Task};
 use fc_proto::beside;
 use fc_proto::hostlink::v1 as pb;
 use serde_json::{Value, json};
@@ -43,6 +43,7 @@ pub struct Round<'a> {
     /// round itself.
     pub row: &'a Task,
     pub fix: &'a FixOf,
+    pub state: &'a State,
     /// The row that the pull request belongs to.
     pub owner: Option<&'a Task>,
     /// The review that blocks the head, when that is the reason.
@@ -67,8 +68,9 @@ pub(super) fn run(
     let mut files = Files::default();
 
     let mut wrong = what_is_wrong(round, base_branch, &dir, &mut files);
-    if matches!(fix.reason, FixReason::Checks) || !fix.checks.is_empty() {
-        wrong.push(failed_checks(fix, &dir, &mut files));
+    let checks = round.state.checks_to_fix(fix);
+    if matches!(fix.reason, FixReason::Checks) || !checks.is_empty() {
+        wrong.push(failed_checks(head, &checks, &dir, &mut files));
     }
     if let Some(owner) = round.owner {
         files.add(
@@ -228,8 +230,8 @@ fn what_is_wrong(round: Round<'_>, base_branch: &str, dir: &str, files: &mut Fil
 
 /// The paragraph on the required checks that failed. Their names are in the
 /// file only.
-fn failed_checks(fix: &FixOf, dir: &str, files: &mut Files) -> String {
-    let run_ids: BTreeSet<u64> = fix.checks.iter().filter_map(|check| check.run_id).collect();
+fn failed_checks(head: &str, checks: &[FailedCheck], dir: &str, files: &mut Files) -> String {
+    let run_ids: BTreeSet<u64> = checks.iter().filter_map(|check| check.run_id).collect();
     let run_ids: Vec<String> = run_ids.iter().map(u64::to_string).collect();
     let in_runs = if run_ids.is_empty() {
         String::new()
@@ -243,10 +245,9 @@ fn failed_checks(fix: &FixOf, dir: &str, files: &mut Files) -> String {
         format!("\n{run}\n{}", quote(check.name.as_str()))
     };
     let text = format!(
-        "The required checks that failed on the head {}. {}\n{}",
-        fix.head_sha,
+        "The required checks that failed on the head {head}. {}\n{}",
         whose("a name from GitHub"),
-        fix.checks.iter().map(entry).collect::<String>()
+        checks.iter().map(entry).collect::<String>()
     );
     files.add(CHECKS, "the names of the required checks that failed", text);
     format!(

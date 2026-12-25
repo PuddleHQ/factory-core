@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use fc_domain::binding::{Binding, UsageHold};
+use fc_domain::binding::{Binding, RepairHold, UsageHold};
 use fc_domain::model::{JobKind, StopScope, TaskClass};
 use fc_domain::pace::{PaceHold, PaceMode, PaceWindow};
 use fc_domain::*;
@@ -23,6 +23,26 @@ fn needs(decisions: &[&str]) -> Binding {
     Binding::Needs {
         decisions: decisions.iter().map(|d| DecisionId::from(*d)).collect(),
     }
+}
+
+fn repair(number: u64, hold: RepairHold) -> Binding {
+    let repo = "acme/widgets".into();
+    Binding::Repair {
+        pr: PrRef { repo, number },
+        hold,
+    }
+}
+
+fn red_branch(workflow: &str) -> RepairHold {
+    RepairHold::RedBranch {
+        workflow: workflow.into(),
+        branch: "main".into(),
+    }
+}
+
+fn after(n: u64) -> RepairHold {
+    let task_id = TaskId(n);
+    RepairHold::Behind { task_id }
 }
 
 fn stop(scope: StopScope, until: i64) -> Binding {
@@ -125,6 +145,15 @@ fn reasons() -> Vec<Binding> {
         deps(&[1, 2]),
         needs(&["D-1"]),
         needs(&["D-2"]),
+        repair(7, RepairHold::Unread),
+        repair(8, RepairHold::Unread),
+        repair(7, RepairHold::NotRed),
+        repair(7, RepairHold::TakenOut),
+        repair(7, RepairHold::Stopped),
+        repair(7, red_branch("ci")),
+        repair(7, red_branch("docs")),
+        repair(7, after(1)),
+        repair(7, after(2)),
         stop(StopScope::Hard, 1),
         stop(StopScope::Landing, 1),
         stop(StopScope::HostTag("ui".into()), 1),
@@ -206,6 +235,26 @@ fn each_binding_has_one_stored_form() {
         (
             needs(&["D-1"]),
             json!({"kind": "needs", "decisions": ["D-1"]}),
+        ),
+        (
+            repair(7, RepairHold::NotRed),
+            json!({
+                "kind": "repair", "pr": {"repo": "acme/widgets", "number": 7}, "state": "not-red"
+            }),
+        ),
+        (
+            repair(7, red_branch("ci")),
+            json!({
+                "kind": "repair", "pr": {"repo": "acme/widgets", "number": 7},
+                "state": "red-branch", "workflow": "ci", "branch": "main"
+            }),
+        ),
+        (
+            repair(7, after(3)),
+            json!({
+                "kind": "repair", "pr": {"repo": "acme/widgets", "number": 7}, "state": "behind",
+                "task_id": "T-3"
+            }),
         ),
         (
             stop(StopScope::Hard, 7),
@@ -377,6 +426,45 @@ fn a_binding_says_its_reason_in_words() {
         (
             reservation(4_000, &["linux"]),
             "no host with linux has 4000 mcores, 8192 MB RAM and 20480 MB disk free",
+        ),
+    ];
+
+    for (binding, expected) in words {
+        assert_eq!(
+            binding.words(&State::default(), |time| format!("{} ms", time.0)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_repair_that_is_held_says_why_in_words() {
+    let words = [
+        (
+            repair(7, RepairHold::Unread),
+            "waits for an answer of GitHub about acme/widgets#7",
+        ),
+        (
+            repair(7, RepairHold::NotRed),
+            "waits for the checks of acme/widgets#7, which is not red now",
+        ),
+        (
+            repair(7, RepairHold::TakenOut),
+            "the merge queue took the head out, and no repair starts for that",
+        ),
+        (
+            repair(7, RepairHold::Stopped),
+            "the checks that did not pass were stopped or never ran, and no change of the code \
+             helps against that. Start them again on GitHub",
+        ),
+        (
+            repair(7, red_branch("ci")),
+            "ci fails on main as well, so the fault can be there. The repair starts once it \
+             passes there",
+        ),
+        (
+            repair(7, after(3)),
+            "waits for T-3, which repairs failed checks of the same repo",
         ),
     ];
 

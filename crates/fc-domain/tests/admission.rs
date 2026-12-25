@@ -320,15 +320,6 @@ fn measured_on_two_hosts(peak: (u32, u64, u64), h2: u32) -> Sim {
     sim
 }
 
-/// Time goes on for `span`, and only `host` sends heartbeats.
-fn only_beats(sim: &mut Sim, host: &str, span: Span) {
-    let end = sim.clock + span;
-    while sim.clock < end {
-        sim.advance(Span::secs(30));
-        sim.input(heartbeat(host));
-    }
-}
-
 const NO_BOUND: (u32, u64, u64) = (u32::MAX, u64::MAX, u64::MAX);
 
 fn is_unfittable(sim: &Sim) -> bool {

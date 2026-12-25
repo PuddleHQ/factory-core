@@ -46,6 +46,7 @@ impl<'a> Assigned<'a> {
                     Self::Fix(fixer::Round {
                         row,
                         fix,
+                        state,
                         owner: state.tasks.get(&fix.task_id),
                         judgment,
                     })

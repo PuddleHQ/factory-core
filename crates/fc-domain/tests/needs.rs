@@ -371,7 +371,7 @@ fn idle_names_the_decision_of_a_blocked_row_and_not_that_of_a_running_one() {
     sim.start(at);
     sim.input(finish_with_branch(at, HEAD));
     sim.input(pr_opened(7, HEAD));
-    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Cancelled))));
     blocked(&mut sim, 2, "D-4");
     sim.input(fundamental("D-4"));
     sim.input(fundamental("D-5"));

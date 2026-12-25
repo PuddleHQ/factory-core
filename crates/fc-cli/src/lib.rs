@@ -123,11 +123,13 @@ pub enum JudgmentCommand {
 pub enum StopCommand {
     /// Stop launching or landing until a time, for all work or for a part of
     /// it. The repairs of pull requests go on, with the reviews of what they
-    /// push. It replaces the STOP of its scope that is on. Only the user may.
+    /// push, until a STOP with the scope `repairs`. It replaces the STOP of its
+    /// scope that is on. Only the user may.
     Set {
         /// `hard`: nothing new is launched, but repairs. `landing`: the core
         /// arms nothing, also no repaired pull request, and takes out what it
-        /// armed.
+        /// armed. `repairs`: the core starts no repair of a pull request, and
+        /// launches none that waits. With `hard` beside it nothing is launched.
         /// `host-tag=<tag>`: no host with the tag gets a new job, but for a
         /// repair that no other host takes. `area=<area>` and
         /// `task-class=<kind>:<area>:<tag,tag>`, as `worker:ui:linux`: no such
@@ -163,7 +165,8 @@ pub enum TaskCommand {
         reason: String,
     },
     /// End a queued, paused or blocked task whose work is not needed. This is
-    /// final.
+    /// final. The drop of a task that repairs a pull request also ends the
+    /// automatic repairs of that pull request, and leaves it open.
     Drop {
         task: String,
         /// Write a text that starts with a hyphen as `--reason=-x`.
@@ -396,8 +399,13 @@ async fn task(
                 let prs = reply.closes.join(" and ");
                 format!(": the core closes {prs}, and deletes no branch")
             };
+            let repairs = if reply.unrepaired.is_empty() {
+                String::new()
+            } else {
+                format!(": the core repairs {} no more by itself", reply.unrepaired)
+            };
             vec![format!(
-                "dropped {task} as event {}{}{closes}",
+                "dropped {task} as event {}{}{closes}{repairs}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
             )]

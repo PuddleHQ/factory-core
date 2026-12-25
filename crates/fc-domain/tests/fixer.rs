@@ -18,7 +18,7 @@ const OWNERS_BRANCH: &str = "task/T-1";
 /// T-1 waits for its pull request 7 at `HEAD`, and T-2 repairs it.
 fn repairing() -> (Sim, AttemptRef) {
     let mut sim = landing_on(&["ci"]);
-    let at = sim.start_row(fix_row(2));
+    let at = start_repair(&mut sim, fix_row(2));
     (sim, at)
 }
 
@@ -63,6 +63,9 @@ fn a_fixer_works_on_the_branch_of_the_row_that_it_repairs() {
 fn a_fixer_that_moved_the_head_ends_its_job_and_names_the_head() {
     let (mut sim, at) = repairing();
     let owner = sim.state.tasks[&TaskId(1)].clone();
+    // The end is later than the last answer of GitHub, as it always is.
+    sim.input(turn(at, 1));
+    sim.advance(Span::secs(1));
 
     let decisions = sim.input(fixer_pushed(at, OWNERS_BRANCH, HEAD2));
 
@@ -279,10 +282,12 @@ fn a_fixer_is_told_to_hand_over_and_the_fifth_alert_names_what_ends_a_repair() {
     assert_eq!(told, [directive]);
     let detail = format!(
         "5 runs of {} handed over, and the branch task/T-1 has not moved since the first of them. \
-         No number of handovers ends a job. No STOP holds a repair. To help, push to task/T-1. The \
-         run that works now has to merge your push before its own, and the next run starts from \
-         the remote head of that branch. To end the repair, close {} on \
-         GitHub: the core then stops the run and drops T-2, which is final, and T-1 starts again",
+         No number of handovers ends a job. To step in, hold T-2 back with `core stop set --scope \
+         'repairs' --until <time> --reason <text>`, which holds every other repair too, and wait \
+         until its run ends. Then push the help to task/T-1: the next run starts from the remote \
+         head of that branch. Or give the task up with `core task drop T-2 --reason <text>`, which \
+         ends the automatic repairs of {}. After either one, clear the STOP with `core stop clear \
+         --scope 'repairs'`",
         first.job_id,
         pr(7)
     );
@@ -368,7 +373,7 @@ fn a_fixer_is_placed_only_on_a_daemon_that_writes_its_files() {
     older.protocol.minor = 3;
     sim.input(EventBody::HostRegistered(older));
 
-    let decisions = sim.input(EventBody::TaskCreated(fix_row(2)));
+    let decisions = add_repair(&mut sim, fix_row(2));
 
     assert!(!names(&decisions).contains(&"attempt.created"));
     let details: Vec<&str> = decisions
@@ -393,7 +398,7 @@ fn a_fixer_is_placed_only_on_a_daemon_that_writes_its_files() {
     assert!(names(&decisions).contains(&"attempt.created"));
 }
 
-/// F2 is dark: until the core opens rounds, no result makes a fix row.
+/// Only the core starts a repair (`rounds.rs`), so no result makes a fix row.
 #[test]
 fn no_result_makes_a_row_that_repairs_a_pull_request() {
     let mut sim = landing_on(&["ci"]);
@@ -403,7 +408,7 @@ fn no_result_makes_a_row_that_repairs_a_pull_request() {
         "footprint": {"files": [], "area": ""}, "required_tags": [], "kind": "fixer", "source": {"kind": "fix"}, "fix_of": {"task_id": "T-1", "repo": REPO,
             "pr": 7, "head_sha": HEAD, "reason": {"kind": "conflict"}, "checks": []}}]});
     decisions.extend(sim.input(result(worker, worker_payload(&payload), None)));
-    let fixer = sim.start_row(fix_row(8));
+    let fixer = start_repair(&mut sim, fix_row(8));
     decisions.extend(sim.input(result(fixer, fixer_payload(&payload), None)));
 
     let made: Vec<_> = rows(&decisions)
