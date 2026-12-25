@@ -64,7 +64,12 @@ pub fn bins() -> &'static Bins {
     static BINS: OnceLock<Bins> = OnceLock::new();
     BINS.get_or_init(|| {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-        let mut nested = Command::new(cargo);
+        // The mutants gate limits the memory of a test's processes (soft
+        // RLIMIT_DATA), and the compiler needs more than a test may take.
+        let mut nested = Command::new("sh");
+        nested
+            .args(["-c", r#"ulimit -S -d "$(ulimit -H -d)" && exec "$0" "$@""#])
+            .arg(cargo);
         // A test runs with the variables cargo sets for its own package.
         // Build scripts that watch them (ring's does) would take them for a
         // change and rebuild every crate above them.

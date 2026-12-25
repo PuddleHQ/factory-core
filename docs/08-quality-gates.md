@@ -229,6 +229,29 @@ fit in that time. A change with too many of them has to be split. A shard of 30
 took up to 26 minutes before the runs again, so this reason comes before the
 job's limit of 60 minutes, which gives none.
 
+**A test process has a memory limit.** A mutant can make a loop that adds to a
+string without end. On 2026-12-25 such loops took all the memory of CI runners
+(#150, #151). Each shard ended with "The runner has received a shutdown signal"
+and named no mutant. The gate now starts each test through cargo's target
+runner, `prlimit --data`, with `mutants_memory_mib` of `scripts/check.sh`.
+
+- The limit is 1,024 MiB of writable memory (`RLIMIT_DATA`) for each process.
+  The processes that a test starts inherit it. The highest use on 2026-12-25 was
+  161 MiB, by the core's own process. A CI runner has 16 GiB and runs four tests at once.
+- A process that asks for more aborts, its test fails, and the mutant counts as
+  caught. The gate prints the logs, which carry the mutant's place in their name.
+- The unmutated tree runs under the same limit. When it fails, the gate names
+  the limit and `mutants_memory_mib`.
+- `ulimit -v` does not fit. It counts reserved address space, of which the
+  same tests take up to 1.3 GiB.
+- The compiler is outside the limit, because it needs more (1.5 GiB for `rustc`).
+  The build that `daemon_e2e` and `review_faults` start themselves lifts it.
+- The limit holds for one process. It does not count files in a `/tmp` that is
+  memory, and it does not stop a mutant that starts processes without end.
+- A local run has more tests at once: one per core for each of `MUTANTS_JOBS`
+  mutants. The first test that dies ends its mutant's run. Lower `MUTANTS_JOBS`
+  on a machine with little memory.
+
 **What a test must do.** The rule sees only failures that take time, and it can
 only tell a slow failure from a time limit when the test itself is quick.
 

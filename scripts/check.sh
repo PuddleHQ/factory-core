@@ -22,6 +22,8 @@
 # MUTANTS_SHARD=k/n runs one shard of the mutants gate (CI runs n of them);
 # MUTANTS_FULL=1 tests every mutant, not only the changed lines (nightly).
 # MUTANTS_OUT names the folder for its results, target/mutants without it.
+# Each process that its tests start may hold `mutants_memory_mib` of data
+# memory; one that asks for more dies alone, and its test fails.
 set -euo pipefail
 # bash drops errexit inside $(...) unless told to keep it; without this a
 # failing command in a function called as $(fn) is ignored.
@@ -63,6 +65,13 @@ cov_wobble=0.05
 # Caps on written-reason exclusions (docs/08-quality-gates.md, "Exclusions").
 cov_exclusion_cap=40
 mutants_exclusion_cap=40
+
+# The data memory (RLIMIT_DATA) of one process under the mutants gate, in MiB.
+# A mutant can make a loop that adds to a string without end, and one such
+# process took a CI runner down with it (#150, #151, 2026-12-25). The highest
+# use of today's tests is 161 MiB, by the core's own process. A CI runner has
+# 16 GiB and runs 4 tests at once, so 4 such loops leave it 12.
+mutants_memory_mib=1024
 
 cov_target=$root/target/cov
 
@@ -314,6 +323,35 @@ mutants_scope() {
     fi
 }
 
+# Has cargo, nextest and cargo-mutants start each test under the memory limit,
+# through cargo's target runner. The compiler and the linker are no tests and
+# need more (rustc took 1.5 GiB). RLIMIT_DATA counts the memory a process can
+# write; `ulimit -v` would also count what it only reserves, 1.3 GiB in tests
+# that use under 0.2.
+limit_test_memory() {
+    local host
+    host=$(rustc -vV | sed -n 's/^host: //p')
+    [ -n "$host" ] || die "rustc -vV names no host"
+    host=${host//-/_}
+    command -v prlimit >/dev/null || die "prlimit is not on PATH: install util-linux"
+    export "CARGO_TARGET_${host^^}_RUNNER=prlimit --data=$((mutants_memory_mib * 1024 * 1024)):"
+}
+
+# Names the logs in the folder $1 of a test process that the memory limit
+# ended. $2 is the exit code of cargo mutants, which is 4 when the unmutated
+# tree failed.
+report_memory() {
+    local logs limit="the memory limit of $mutants_memory_mib MiB for each test process (mutants_memory_mib in scripts/check.sh)"
+    logs=$(cd "$1" && grep -rlE --include='*.log' 'memory allocation of [0-9]+ bytes failed' . | sort) || [ -z "$logs" ]
+    if [ -n "$logs" ]; then
+        echo "mutants: a test process died at $limit. The logs in $1:"
+        echo "$logs"
+    fi
+    if [ "$2" -eq 4 ]; then
+        echo "mutants: the unmutated tree failed. If a test failed and not the build: tests run under $limit"
+    fi
+}
+
 gate_mutants() {
     require_tool cargo-mutants cargo-mutants
     require_tool cargo-nextest cargo-nextest
@@ -340,8 +378,12 @@ gate_mutants() {
         # Without a mutant in scope cargo-mutants writes nothing, and the verdict
         # below must not read the run before this one.
         rm -f "$out/mutants.out/outcomes.json"
+        limit_test_memory
+        local rc=0
         # shellcheck disable=SC2086 # scope is two words on purpose
-        cargo mutants "${common[@]}" "${args[@]}" $scope
+        cargo mutants "${common[@]}" "${args[@]}" $scope || rc=$?
+        [ ! -f "$out/mutants.out/outcomes.json" ] || report_memory "$out/mutants.out" "$rc"
+        [ "$rc" -eq 0 ] || return "$rc"
         # A test that ran out of time on a busy machine counts as a catch above.
         # shellcheck disable=SC2086 # scope is two words on purpose
         python3 -I scripts/mutants-verdict.py "$out/mutants.out" -- "${common[@]}" $scope
@@ -507,6 +549,39 @@ gate_fixture_committed() {
     ) || die "the committed tree fixture failed: $out"
     rm -rf "$fixture"
     [ -z "$out" ] || die "the tree that coverage counts: $out"
+    end_of_gate
+}
+
+# A test that asks for more memory than the mutants gate allows dies and is
+# named, and one that asks for half of it passes. The memory is asked for and
+# never written, so a limit that does not hold costs the machine nothing.
+gate_fixture_memory() {
+    local fixture out rc=0
+    fixture=$(mktemp -d)
+    mkdir -p "$fixture/tests" "$fixture/out"
+    printf '[package]\nname = "memory"\nedition = "2024"\n[lib]\npath = "lib.rs"\n[workspace]\n' >"$fixture/Cargo.toml"
+    : >"$fixture/lib.rs"
+    cat >"$fixture/tests/memory.rs" <<RUST
+const LIMIT: usize = $mutants_memory_mib << 20;
+#[test]
+fn half() { std::hint::black_box(Vec::<u8>::with_capacity(LIMIT / 2)); }
+#[test]
+fn whole() { std::hint::black_box(Vec::<u8>::with_capacity(LIMIT)); }
+RUST
+    limit_test_memory
+    export CARGO_TARGET_DIR=$fixture/target
+    cargo test -q --offline --manifest-path "$fixture/Cargo.toml" half >"$fixture/half" 2>&1 ||
+        die "a test that asks for half the memory limit failed: $(cat "$fixture/half")"
+    cargo test -q --offline --manifest-path "$fixture/Cargo.toml" whole >"$fixture/out/whole.log" 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || die "a test that asks for more than the memory limit passed: $(cat "$fixture/out/whole.log")"
+    out=$(report_memory "$fixture/out" 4)
+    { grep -q "died at the memory limit of $mutants_memory_mib MiB" <<<"$out" && grep -qx './whole.log' <<<"$out" &&
+        grep -q "the unmutated tree failed. If a test failed and not the build: tests run under the memory limit of $mutants_memory_mib MiB" <<<"$out"; } ||
+        die "the report does not name the memory limit: $out; the test: $(cat "$fixture/out/whole.log")"
+    rm "$fixture/out/whole.log"
+    out=$(report_memory "$fixture/out" 0)
+    [ -z "$out" ] || die "the report names a memory limit that no test met: $out"
+    rm -rf "$fixture"
     end_of_gate
 }
 
@@ -708,12 +783,13 @@ SHIM
     { [ "$rc" -eq 1 ] && grep -q 'the scope is unknown' <<<"$out" && grep -q '^  mutants  *FAIL' <<<"$out"; } ||
         fail "the mutants gate passed a git diff that failed (exit $rc): $out"
     # The mutants gate hands its run to the verdict. This cargo tests no mutant,
-    # though many are in scope, and only the verdict can tell.
+    # though many are in scope, and only the verdict can tell. It refuses a run
+    # without the memory limit, which the verdict would not reach.
     shim=$(mktemp -d)
     cat >"$shim/cargo" <<SHIM
 #!/usr/bin/env bash
 case " \$* " in
-" mutants "*" --output "*) exit 0 ;;
+" mutants "*" --output "*) env | grep -q '^CARGO_TARGET_.*_RUNNER=prlimit --data=' || exit 9; exit 0 ;;
 esac
 exec $(command -v cargo) "\$@"
 SHIM
@@ -740,6 +816,7 @@ SHIM
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -qx 'not/committed.rs' <<<"$out" && grep -q '^  coverage  *FAIL' <<<"$out"; } ||
         fail "the coverage gate passed a tree that is not committed (exit $rc): $out"
+    out=$(bash "$self" fixture-memory 2>&1) || fail "fixture-memory: $out"
     # A git hook in a linked worktree runs this script with GIT_DIR and
     # GIT_INDEX_FILE set. A fixture's git must not follow them, or its commits
     # land on the caller's branch.
