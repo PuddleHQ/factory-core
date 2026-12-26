@@ -44,8 +44,9 @@ PATIENCE_S = 30
 # time. Without it, a test that took 39 s of its 60 s on the unmutated tree "proved" a mutant that no
 # test catches, on a machine with a load of 120 (2026-12-24).
 CONTROL_SHARE = 0.5
-# A CI shard has 60 minutes, and one of 30 mutants took up to 26 (2026-12-24). It has 15 now, so that
-# those that hang fit in here. Past the job's limit no line would say which mutants held it up.
+# A CI shard has 60 minutes. Its mutants take about 12 by their cost (scripts/nightly-mutants.py), so
+# that is about 10 of fc-core, 14 of fc-domain or 72 of fc-github, and those that hang should fit in
+# here. Past the job's limit no line would say which mutants held it up.
 AGAIN_MAX_S = 20 * 60
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")

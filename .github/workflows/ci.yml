@@ -51,7 +51,6 @@ jobs:
     timeout-minutes: 15
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
-      count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,7 +63,6 @@ jobs:
         run: |
           shards=$(scripts/check.sh --mutants-plan)
           echo "shards=$shards" >>"$GITHUB_OUTPUT"
-          echo "count=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' "$shards")" >>"$GITHUB_OUTPUT"
 
   mutants:
     needs: mutants-plan
@@ -72,9 +70,12 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # The other runners stay free for the other pull requests. From about 480
+      # mutants the shards run in two waves.
+      max-parallel: 40
       matrix:
         shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
-    name: mutants (${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }})
+    name: mutants (${{ matrix.shard.package || 'no mutant' }} ${{ matrix.shard.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,18 +83,26 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
+          # The plan job saved this one, and it holds no build. A cache of the
+          # build for each crate saves a shard 44 s at most, and the caches of
+          # the repository are over their limit of 10 GB: it would push out the
+          # one of `checks`.
           cache-key: mutants
       - name: scripts/check.sh mutants
         env:
+          # As in the nightly run: no verdict reads the debug information. In
+          # the env of the job it would change the key of the cache.
+          CARGO_PROFILE_DEV_DEBUG: "0"
           GITHUB_TOKEN: ${{ github.token }}
-          MUTANTS_SHARD: ${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}
+          MUTANTS_PACKAGE: ${{ matrix.shard.package }}
+          MUTANTS_SHARD: ${{ matrix.shard.shard }}
           MUTANTS_IN_PLACE: "1"
         run: scripts/check.sh mutants
       - name: Mutants report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-${{ matrix.shard }}
+          name: mutants-${{ matrix.shard.id }}
           path: target/mutants/mutants.out
           if-no-files-found: ignore
 

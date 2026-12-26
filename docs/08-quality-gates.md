@@ -188,13 +188,30 @@ fails the gate. So does a mutant whose tests time out. The merge queue runs
 the gate too, unlike puddle's `mutants.yml`, which had no `merge_group`
 trigger, could not be required, and produced 18 late reds after merges (F3).
 
-CI splits the mutants into shards. The `mutants-plan` job counts the mutants in
-scope and starts one shard per 15 mutants, at most 80 shards. Mutants are
-dealt to the shards round-robin, so every shard gets its share of each crate:
-on a CI runner an `fc-core` mutant costs about 75 s (it runs the core's
-end-to-end tests), an `fc-daemon` mutant about 40 s and an `fc-domain` mutant
-about 10 s. Each shard mutates its checkout in place and reuses the cached
-build.
+CI splits the mutants into shards. The `mutants-plan` job deals the mutants in
+scope to shards of one crate each, by the measured time of a mutant of that crate
+(`scripts/nightly-mutants.py --change`). A shard gets about 12 minutes of
+mutants. Its setup, its build, its unmutated tests and the second look below come
+on top, and it should be done in 35.
+
+The merge queue drops an entry after 60 minutes, the wait for a runner included.
+40 shards run at a time, so other pull requests find runners. From about 480
+mutants the shards therefore run in two waves. A change of about 1,500 mutants
+does not fit in the 60 minutes: split it.
+
+Shards once had 15 mutants of any crate. The slowest of #168 took 58 of its 60
+minutes: 12 for the unmutated tests of three crates, 15 to build its 15 mutants,
+25 to test them and 6 for the second look. All 20 took 790 runner-minutes. Three
+things take that away, and each mutant still meets every test of its crate:
+
+- A shard has one crate, so it does not run the unmutated tests of the others.
+- The slow tests run last (`priority` in `.config/nextest.toml`), and a failing
+  quick test ends the run of its mutant before they start.
+- The build has no debug information (`CARGO_PROFILE_DEV_DEBUG`).
+
+Computed from the logs of #168, the same mutants take 25 shards. The longest
+takes 27 minutes, or about 42 at worst with the second look. All take 410 to 615
+runner-minutes (estimates, no run of CI has had it yet).
 
 **A time limit alone is no proof.** cargo-mutants counts a mutant as caught
 when any test fails. On a busy machine a test also fails because it ran out of
@@ -229,10 +246,10 @@ again, for an estimated 3 minutes more. It was mostly `status -> Default` in
 s. One such mutant took 155 s more in place and 210 s in a copy of the tree,
 measured on a developer's machine. The runs again of one shard take 20 minutes
 together at most (`AGAIN_MAX_S`). Past that the gate fails and names the
-mutants that it did not settle. A shard has 15 mutants so that those that hang
-fit in that time. A change with too many of them has to be split. A shard of 30
-took up to 26 minutes before the runs again, so this reason comes before the
-job's limit of 60 minutes, which gives none.
+mutants that it did not settle. A shard has about 12 minutes of mutants: 10 of
+`fc-core`, 14 of `fc-domain` or 72 of `fc-github`. So those that hang should fit
+in that time, and this reason comes before the job's limit of 60 minutes, which
+gives none. A change with too many that hang has to be split.
 
 **The copies go to a disk.** A local run builds the mutants in copies of the
 tree, in `TMPDIR`. When that is memory (a `tmpfs`), the gate uses

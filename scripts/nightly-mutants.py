@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Plan the nightly mutants run: which part of the mutants tonight, in which shards.
+"""Plan the mutants runs: the shards of a change, and which part of all mutants tonight.
 
 Usage:
   cargo mutants --list --workspace | python3 -I scripts/nightly-mutants.py [<part>]
+  cargo mutants --list --workspace --in-diff <diff> | python3 -I scripts/nightly-mutants.py --change
   cargo mutants --list --package <crate> | python3 -I scripts/nightly-mutants.py --others <part> <shard>
   python3 -I scripts/nightly-mutants.py --self-test
+
+A shard has the mutants of one crate, because it first runs the unmutated tests of every crate that it
+has a mutant of. `--change` prints the shards of a change, each of about CHANGE_MIN minutes. Without a
+mutant that is one shard of no crate, in which the gate says so.
 
 The whole sweep is more than one night can hold, so the mutants are dealt to parts, and a night takes
 one. What a mutant is decides its part: its file, its function and its change, and not its line or its
@@ -25,12 +30,20 @@ import datetime
 import hashlib
 import json
 import math
+import pathlib
 import re
 import sys
+import tomllib
 
 # What a shard spends on its mutants. It also needs up to 15 minutes for its setup, its build, the
 # tests of the unmutated tree and the mutants that scripts/mutants-verdict.py runs again.
 SHARD_MIN = 30
+# The same for a shard of a change. Its pull request waits for the last one, and the merge queue drops an
+# entry after 60 minutes, the wait for a runner included. A shard of 12 minutes should be done in 35, and
+# in 42 at worst (docs/08-quality-gates.md). A shorter one spends more on its setup than on its mutants.
+CHANGE_MIN = 12
+# A larger change gets longer shards, not more.
+CHANGE_MAX_SHARDS = 80
 # The shards that a night aims at. Each crate rounds up, so a part has a few more. The account has 60
 # runners, and pull requests need the others.
 NIGHT_SHARDS = 36
@@ -70,6 +83,22 @@ def in_part(mutants, k, n):
     return [mutant for mutant in mutants if part_of(mutant) == k]
 
 
+def deal(mutants, shard_min):
+    """Shards of one crate each, that take about `shard_min` minutes."""
+    dealt = []
+    for package, count in sorted(collections.Counter(map(package_of, mutants)).items()):
+        of = math.ceil(minutes(package, count) / shard_min)
+        dealt += [{"package": package, "shard": f"{i}/{of}", "id": f"{package}-{i}"} for i in range(of)]
+    return dealt
+
+
+def change(mutants):
+    shard_min = CHANGE_MIN
+    while len(dealt := deal(mutants, shard_min)) > CHANGE_MAX_SHARDS:
+        shard_min += 1
+    return dealt or [{"package": "", "shard": "0/1", "id": "none"}]
+
+
 def plan(mutants, part, day):
     """`day` is the number of a day. An argument that names no part is a ValueError."""
     if part == "all":
@@ -80,10 +109,7 @@ def plan(mutants, part, day):
         whole = sum(minutes(package_of(mutant), 1) for mutant in mutants)
         n = max(1, math.ceil(whole / (SHARD_MIN * NIGHT_SHARDS)))
         k = day % n + 1
-    dealt = []
-    for package, count in sorted(collections.Counter(map(package_of, in_part(mutants, k, n))).items()):
-        of = math.ceil(minutes(package, count) / SHARD_MIN)
-        dealt += [{"package": package, "shard": f"{i}/{of}", "id": f"{package}-{i}"} for i in range(of)]
+    dealt = deal(in_part(mutants, k, n), SHARD_MIN)
     if not dealt:
         raise ValueError(f"part {k}/{n} has no mutant")
     if len(dealt) > MATRIX_MAX:
@@ -137,6 +163,23 @@ def self_test():
     now = in_part(moved[:50] + listed("other", 9) + moved[50:], 2, 3)
     check("the part of a mutant that moved", [m for m in now if m in moved], [moved[large.index(m)] for m in in_part(large, 2, 3)])
 
+    short = CHANGE_MIN * 60 // COST_NEW_S
+    check("a change", change(listed("new", short + 1) + listed("other", 1)), three)
+    check("a change without a mutant", change([]), [{"package": "", "shard": "0/1", "id": "none"}])
+    vast = change(listed("new", short * CHANGE_MAX_SHARDS + 1) + listed("other", 1))
+    check("the crates of a vast change", {s["package"] for s in vast}, {"new", "other"})
+    check("the shards of a vast change", CHANGE_MAX_SHARDS // 2 < len(vast) <= CHANGE_MAX_SHARDS, True)
+
+    check("GitHub starts the shards of a vast change", CHANGE_MAX_SHARDS <= MATRIX_MAX, True)
+
+    # A shard names its crate by the folder, and cargo-mutants wants the name of the package.
+    crates = pathlib.Path(__file__).resolve().parent.parent / "crates"
+    manifests = sorted(crates.glob("*/Cargo.toml"))
+    check("the crates are found", len(manifests) > 1, True)
+    for manifest in manifests:
+        with manifest.open("rb") as f:
+            check(f"the package in crates/{manifest.parent.name}", tomllib.load(f)["package"]["name"], manifest.parent.name)
+
     for part in ("0/2", "3/2", "2", "1/2/3", "-1/2", "1/0", "x"):
         check(f"the part {part}", refused(part, plan, small, part, 7), f"`{part}` does not say which of how many")
     check("the shard past the last", refused("2/2", others, small, "1/1", "2/2"), "`2/2` does not say which of how many")
@@ -157,6 +200,9 @@ def self_test():
 def main(argv):
     if argv == ["--self-test"]:
         return self_test()
+    if argv == ["--change"]:
+        print(json.dumps(change([line for line in sys.stdin.read().splitlines() if line])))
+        return 0
     skip = argv[:1] == ["--others"]
     if len(argv) != 3 if skip else len(argv) > 1:
         sys.exit(__doc__)
