@@ -106,14 +106,6 @@ fn authed(helper: &str) -> [String; 4] {
     ]
 }
 
-/// `git -c credential.helper= -c credential.helper=<ours> <args>`.
-async fn git_authed(dir: &Path, helper: &str, args: &[&str]) -> anyhow::Result<String> {
-    let authed = authed(helper);
-    let mut all: Vec<&str> = authed.iter().map(String::as_str).collect();
-    all.extend_from_slice(args);
-    git(dir, &all).await
-}
-
 /// The empty tree, which every repository has. Named as the source of
 /// attributes, it makes git read no `.gitattributes` of the commit it checks
 /// out or compares.
@@ -221,9 +213,9 @@ type Locks = LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>;
 
 /// Held by a placement from its clone to its end.
 static MIRROR_LOCKS: Locks = LazyLock::new(Default::default);
-/// Held while the worktrees of the mirror and their branches change. A
-/// removal takes this one only, so it never waits for a fetch, which has no
-/// limit.
+/// Held while the worktrees of the mirror, their branches and its config
+/// change. A removal takes this one only, so it never waits for a fetch, which
+/// has no limit.
 static WORKTREE_LOCKS: Locks = LazyLock::new(Default::default);
 
 async fn locked(locks: &Locks, mirror: &Path) -> tokio::sync::OwnedMutexGuard<()> {
@@ -234,6 +226,46 @@ async fn locked(locks: &Locks, mirror: &Path) -> tokio::sync::OwnedMutexGuard<()
         .or_default()
         .clone();
     lock.lock_owned().await
+}
+
+/// How often a command is tried when a run writes to the mirror beside it.
+const COLLISION_TRIES: u32 = 5;
+const COLLISION_PAUSE: Duration = Duration::from_millis(500);
+
+/// A git command that writes to the config of the mirror or to its refs of
+/// origin. A `git push -u` of a run writes both, and no lock of the daemon
+/// holds it back. So a command that met such a write is tried again
+/// (F5-J158). Any other error is returned at once.
+async fn git_beside_runs(mirror: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let mut tries_left = COLLISION_TRIES;
+    loop {
+        // `collided` reads what git says, and git translates that.
+        let mut git = command(mirror, args);
+        let out = git.env("LC_ALL", "C").output().await;
+        let out = out.context("running git")?;
+        tries_left -= 1;
+        if out.status.success() || tries_left == 0 || !collided(&out) {
+            return answer(mirror, args, &out);
+        }
+        crate::log(&format!(
+            "another git wrote to {} at the same time, so this is tried again: {}",
+            mirror.display(),
+            failure(&out)
+        ));
+        tokio::time::sleep(COLLISION_PAUSE).await;
+    }
+}
+
+/// Whether git failed because another one held the config, or moved or made a
+/// ref after this one had read it.
+fn collided(out: &Output) -> bool {
+    let said = String::from_utf8_lossy(&out.stderr);
+    said.lines().any(|line| {
+        let config = line.contains("could not lock config file") && line.ends_with(": File exists");
+        let moved = line.contains("': is at ");
+        let made = line.ends_with("': reference already exists");
+        config || (line.contains("cannot lock ref '") && (moved || made))
+    })
 }
 
 #[must_use]
@@ -312,23 +344,11 @@ pub async fn prepare(
         )
         .await?;
     }
-    // With per-worktree config on, a shared `core.bare = true` would make
-    // every linked worktree bare too; it moves to the mirror's own
-    // `config.worktree` (git-worktree(1), "CONFIGURATION FILE").
-    git(&mirror, &["config", "extensions.worktreeConfig", "true"]).await?;
-    if git(&mirror, &["config", "--local", "--get", "core.bare"])
-        .await
-        .is_ok()
-    {
-        git(&mirror, &["config", "--local", "--unset", "core.bare"]).await?;
-        git(&mirror, &["config", "--worktree", "core.bare", "true"]).await?;
-    }
-    // `drop_old_commits` reads the date of a ref from its reflog.
-    for key in ["reflogExpire", "reflogExpireUnreachable"] {
-        let key = format!("gc.{LEFT}/*.{key}");
-        git(&mirror, &["config", &key, "never"]).await?;
-    }
-    git_authed(&mirror, helper, &["fetch", "--prune", "origin"]).await?;
+    configure(&mirror).await?;
+    let authed = authed(helper);
+    let mut fetch: Vec<&str> = authed.iter().map(String::as_str).collect();
+    fetch.extend(["fetch", "--prune", "origin"]);
+    git_beside_runs(&mirror, &fetch).await?;
     let start = start_of(&mirror, wt).await?;
 
     let _moving = locked(&WORKTREE_LOCKS, &mirror).await;
@@ -375,20 +395,9 @@ pub async fn prepare(
         ],
     )
     .await?;
-    git(
-        &mirror,
-        &["config", &format!("branch.{}.remote", wt.branch), "origin"],
-    )
-    .await?;
-    git(
-        &mirror,
-        &[
-            "config",
-            &format!("branch.{}.merge", wt.branch),
-            &format!("refs/heads/{}", wt.branch),
-        ],
-    )
-    .await?;
+    let of_branch = |key: &str| format!("branch.{}.{key}", wt.branch);
+    git_beside_runs(&mirror, &["config", &of_branch("remote"), "origin"]).await?;
+    git_beside_runs(&mirror, &["config", &of_branch("merge"), &branch]).await?;
     git(
         &path,
         &[
@@ -420,6 +429,29 @@ pub async fn prepare(
         branch: wt.branch.clone(),
         base_sha: start,
     })
+}
+
+/// Writes the config that every worktree of the mirror needs. A removal edits
+/// the same file, and git fails at once when another one has it.
+async fn configure(mirror: &Path) -> anyhow::Result<()> {
+    let _configuring = locked(&WORKTREE_LOCKS, mirror).await;
+    // With per-worktree config on, a shared `core.bare = true` would make
+    // every linked worktree bare too; it moves to the mirror's own
+    // `config.worktree` (git-worktree(1), "CONFIGURATION FILE").
+    git_beside_runs(mirror, &["config", "extensions.worktreeConfig", "true"]).await?;
+    if git(mirror, &["config", "--local", "--get", "core.bare"])
+        .await
+        .is_ok()
+    {
+        git_beside_runs(mirror, &["config", "--local", "--unset", "core.bare"]).await?;
+        git(mirror, &["config", "--worktree", "core.bare", "true"]).await?;
+    }
+    // `drop_old_commits` reads the date of a ref from its reflog.
+    for key in ["reflogExpire", "reflogExpireUnreachable"] {
+        let key = format!("gc.{LEFT}/*.{key}");
+        git_beside_runs(mirror, &["config", &key, "never"]).await?;
+    }
+    Ok(())
 }
 
 /// The commit that a worktree starts from, by the refs of the last fetch.
