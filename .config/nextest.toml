@@ -67,14 +67,23 @@ slow-timeout = { period = "60s", terminate-after = 5, grace-period = "2s" }
 
 # The first failure ends the run of a mutant, so the slow tests come last: the
 # random walks of fc-domain, the core and the daemon as whole processes, and the
-# probe with its waits. In the order of the names a mutant of fc-domain waited
-# 30 s on average for its failing test, and 16 s in this one (computed from the
-# nightly run of 2026-12-25).
+# probe with its waits. Before them come the tests of the core with a database,
+# 370 s in all, and before those everything quick. In the order of the names, a
+# mutant of fc-core that fails a test of 0.01 s waited 160 to 200 s for that test
+# to start. The times of 585 mutants of four runs (2026-12-26) give the mean wait
+# of this order: 26 s for fc-domain and not 44 s, 30 s for fc-core and not 75 s.
 [[profile.mutants.overrides]]
 filter = """
-(package(fc-domain) & (binary(gate) | binary(holds_walk) | binary(questions_walk)
+(package(fc-domain) & (binary(gate) | binary(/_walk$/)
     | test(/random|^whatever_the_|_on_any_board$|^a_draft_is_accepted_only_/)))
 | (package(fc-core) & (binary(e2e) | binary(daemon_e2e) | binary(review_faults)))
 | (package(fc-daemon) & binary(/^probe/))
+"""
+priority = -90
+
+[[profile.mutants.overrides]]
+filter = """
+package(fc-core) & (binary(github) | binary(operator) | binary(hostlink)
+    | binary(decisions) | binary(decision_views))
 """
 priority = -50

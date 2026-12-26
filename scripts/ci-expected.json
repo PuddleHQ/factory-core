@@ -121,8 +121,7 @@
         "runs-on": "ubuntu-latest",
         "timeout-minutes": "15",
         "outputs": {
-          "shards": "${{ steps.plan.outputs.shards }}",
-          "count": "${{ steps.plan.outputs.count }}"
+          "shards": "${{ steps.plan.outputs.shards }}"
         },
         "steps": [
           {
@@ -140,7 +139,7 @@
           },
           {
             "id": "plan",
-            "run": "shards=$(scripts/check.sh --mutants-plan)\necho \"shards=$shards\" >>\"$GITHUB_OUTPUT\"\necho \"count=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' \"$shards\")\" >>\"$GITHUB_OUTPUT\"\n"
+            "run": "shards=$(scripts/check.sh --mutants-plan)\necho \"shards=$shards\" >>\"$GITHUB_OUTPUT\"\n"
           }
         ]
       },
@@ -150,11 +149,12 @@
         "timeout-minutes": "60",
         "strategy": {
           "fail-fast": "false",
+          "max-parallel": "40",
           "matrix": {
             "shard": "${{ fromJSON(needs.mutants-plan.outputs.shards) }}"
           }
         },
-        "name": "mutants (${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }})",
+        "name": "mutants (${{ matrix.shard.package || 'no mutant' }} ${{ matrix.shard.shard }})",
         "steps": [
           {
             "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -172,8 +172,10 @@
           {
             "name": "scripts/check.sh mutants",
             "env": {
+              "CARGO_PROFILE_DEV_DEBUG": "\"0\"",
               "GITHUB_TOKEN": "${{ github.token }}",
-              "MUTANTS_SHARD": "${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}",
+              "MUTANTS_PACKAGE": "${{ matrix.shard.package }}",
+              "MUTANTS_SHARD": "${{ matrix.shard.shard }}",
               "MUTANTS_IN_PLACE": "\"1\""
             },
             "run": "scripts/check.sh mutants"
@@ -183,7 +185,7 @@
             "if": "always()",
             "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
             "with": {
-              "name": "mutants-${{ matrix.shard }}",
+              "name": "mutants-${{ matrix.shard.id }}",
               "path": "target/mutants/mutants.out",
               "if-no-files-found": "ignore"
             }

@@ -379,9 +379,8 @@ gate_mutants() {
         echo "mutants: no Rust line changed since the base"
     else
         python3 -I scripts/mutants-exclusions.py --check-stale
-        # Round-robin spreads each crate over every shard: an fc-core mutant runs
-        # the core's end-to-end tests (about 75 s on a CI runner), an fc-domain
-        # one about 10 s, and a slice of fc-core alone outran the job's hour.
+        # Round-robin spreads the mutants of a file, which can all be slow, over
+        # every shard.
         local -a args=(--output "$out")
         local -a common=(--no-shuffle)
         if [ -n "${MUTANTS_PACKAGE:-}" ]; then
@@ -431,26 +430,17 @@ gate_mutants() {
     end_of_gate
 }
 
-# Prints the JSON list of shard indexes for CI's mutants matrix: one shard per
-# MUTANTS_PER_SHARD mutants in scope, at least one, at most MUTANTS_MAX_SHARDS.
-# At 15 the mutants of a shard that hang can run again within the 20 minutes of
-# scripts/mutants-verdict.py: 7 of 19 did in hostlink.rs, and one takes about 3
-# minutes on a CI runner (an estimate, 2026-12-24). More shards would keep the
-# runners from the other pull requests. The nightly run has a plan of its own.
+# Prints the shards of the change for CI's mutants matrix (scripts/nightly-mutants.py).
 mutants_plan() {
-    local scope count n
+    local scope listed=""
     mkdir -p "$root/target/mutants"
     scope=$(mutants_scope "$root/target/mutants/change.diff")
-    count=0
     if [ "$scope" != none ]; then
         # shellcheck disable=SC2086 # scope is two words on purpose
-        count=$(cargo mutants --list --workspace $scope | wc -l)
+        listed=$(CARGO_TERM_COLOR=never cargo mutants --list --workspace $scope)
     fi
-    n=$(((count + ${MUTANTS_PER_SHARD:-15} - 1) / ${MUTANTS_PER_SHARD:-15}))
-    [ "$n" -ge 1 ] || n=1
-    [ "$n" -le "${MUTANTS_MAX_SHARDS:-80}" ] || n=${MUTANTS_MAX_SHARDS:-80}
-    echo "mutants: $count in scope, $n shard(s)" >&2
-    python3 -c "import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))" "$n"
+    echo "mutants: $(grep -c . <<<"$listed" || true) in scope" >&2
+    python3 -I scripts/nightly-mutants.py --change <<<"$listed"
 }
 
 # Prints the shards of a part of the nightly mutants run (scripts/nightly-mutants.py).
@@ -986,15 +976,52 @@ SHIM
     out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_PACKAGE=fc-nope bash "$self" mutants 2>&1) || rc=$?
     { [ "$rc" -eq 1 ] && grep -q 'no mutant is in fc-nope' <<<"$out"; } ||
         fail "the mutants gate passed a crate that is not there (exit $rc): $out"
-    # A list of the mutants that broke off plans no night.
+    # A shard of a change tests its own mutants: the gate hands its number on.
     shim=$(mktemp -d)
-    printf '#!/bin/sh\necho "crates/fc-proto/src/lib.rs:1:1: replace f with ()"\nexit 1\n' >"$shim/cargo"
+    cat >"$shim/cargo" <<SHIM
+#!/usr/bin/env bash
+case " \$* " in " mutants "*" --output "*) echo "asked:\$*"; exit 0 ;; esac
+exec $(command -v cargo) "\$@"
+SHIM
     chmod +x "$shim/cargo"
-    rc=0
-    out=$(PATH=$shim:$PATH bash "$self" --nightly-plan 2>&1) || rc=$?
+    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_PART='' MUTANTS_PACKAGE=fc-proto MUTANTS_SHARD=3/7 \
+        MUTANTS_OUT=$shim/out PATH=$shim:$PATH bash "$self" mutants 2>&1) || true
     rm -rf "$shim"
+    { grep -q '^asked:.* --package fc-proto .*--shard 3/7 ' <<<"$out" && ! grep -q '^asked:.* --iterate' <<<"$out"; } ||
+        fail "the mutants gate does not test the shard that MUTANTS_SHARD names: $out"
+    # A list of the mutants that broke off plans no night and no change, and the
+    # plan of a change asks for the changed lines of every crate.
+    shim=$(mktemp -d)
+    cat >"$shim/git" <<SHIM
+#!/usr/bin/env bash
+if [ "\${1:-}" = diff ]; then
+    echo "a changed line"
+    exit
+fi
+exec $(command -v git) "\$@"
+SHIM
+    cat >"$shim/cargo" <<SHIM
+#!/usr/bin/env bash
+echo "\$*" >"$shim/asked"
+echo "crates/fc-proto/src/lib.rs:1:1: replace f with ()"
+exit "\$STATUS"
+SHIM
+    chmod +x "$shim/cargo" "$shim/git"
+    rc=0
+    out=$(STATUS=1 PATH=$shim:$PATH bash "$self" --nightly-plan 2>&1) || rc=$?
     { [ "$rc" -ne 0 ] && grep -q '1 mutants; part 1/1' <<<"$out"; } ||
-        fail "--nightly-plan passed a list that broke off (exit $rc): $out"
+        { rm -rf "$shim"; fail "--nightly-plan passed a list that broke off (exit $rc): $out"; }
+    rc=0
+    out=$(STATUS=1 MUTANTS_FULL='' DIFF_BASE=HEAD PATH=$shim:$PATH bash "$self" --mutants-plan 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] ||
+        { rm -rf "$shim"; fail "--mutants-plan passed a list that broke off: $out"; }
+    out=$(STATUS=0 MUTANTS_FULL='' DIFF_BASE=HEAD PATH=$shim:$PATH bash "$self" --mutants-plan 2>/dev/null) || true
+    n=$(cat "$shim/asked")
+    rm -rf "$shim"
+    [ "$out" = '[{"package": "fc-proto", "shard": "0/1", "id": "fc-proto-0"}]' ] ||
+        fail "--mutants-plan does not deal the one mutant in its list: $out"
+    [ "$n" = "mutants --list --workspace --in-diff $root/target/mutants/change.diff" ] ||
+        fail "--mutants-plan does not ask for the changed lines of every crate: $n"
     out=$(bash "$self" fixture-committed 2>&1) || fail "the committed tree fixture failed: $out"
     # The coverage gate itself asks it, before it looks for a test run.
     shim=$(mktemp -d)
