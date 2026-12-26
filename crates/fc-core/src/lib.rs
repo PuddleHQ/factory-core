@@ -3,6 +3,7 @@
 //! gRPC servers, the effect runner, the GitHub poller and the timer send it
 //! inputs.
 
+pub mod backup;
 pub mod boot;
 pub mod config;
 pub mod convert;
@@ -81,7 +82,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
     let identity = Identity::from_pem(std::fs::read(&tls.cert)?, std::fs::read(&tls.key)?);
 
     let mut store = boot::connect(&config.database_url).await?;
-    store.migrate().await?;
+    boot::migrate(&mut store).await?;
     store.on_before_commit(Box::new(|events, state| {
         for event in events {
             if let EventBody::JobAssignPending(pending) = &event.body {

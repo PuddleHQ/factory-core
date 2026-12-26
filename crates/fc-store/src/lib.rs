@@ -6,8 +6,11 @@
 //! each, and the new projection, and commits them together or not at all.
 
 mod deep;
+mod export;
 mod nul;
 mod schema;
+
+pub use export::{Export, client_env};
 
 use deep::Deep;
 use fc_domain::payload::{InputRefused, TickClock, TickTrigger};

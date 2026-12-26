@@ -13,7 +13,7 @@ use postgresql_embedded::{PostgreSQL, Settings};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::sync::OnceCell;
@@ -43,6 +43,12 @@ impl TestServer {
         let mut server = Self { postgres };
         server.start_again().await;
         server
+    }
+
+    /// The folder of `pg_dump` and `pg_restore`.
+    #[must_use]
+    pub fn bin_dir(&self) -> PathBuf {
+        self.postgres.settings().binary_dir()
     }
 
     /// Ends every connection and stops the server. Its databases stay.
@@ -236,5 +242,10 @@ impl TestDb {
 
 /// Creates a fresh database on the server of this test binary and migrates it.
 pub async fn test_db() -> TestDb {
-    SERVER.get_or_init(TestServer::start).await.db().await
+    test_server().await.db().await
+}
+
+/// The server that the tests of this binary share. Do not stop it.
+pub async fn test_server() -> &'static TestServer {
+    SERVER.get_or_init(TestServer::start).await
 }

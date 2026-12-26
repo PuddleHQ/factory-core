@@ -306,6 +306,46 @@ async fn the_core_boots_on_the_http_backend_and_says_where_it_listens() {
     );
 }
 
+/// As a migration that alters a table does while `pg_dump` runs.
+#[tokio::test]
+async fn a_boot_whose_migration_waits_for_a_lock_says_so() {
+    const MIGRATION_LOCK: i64 = 0x0066_635f_6d69_6772;
+    let db = fc_testkit::test_db().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &db.url);
+    let (other, connection) = tokio_postgres::connect(&db.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let lock = "select pg_advisory_lock($1)";
+    other.execute(lock, &[&MIGRATION_LOCK]).await.unwrap();
+
+    let mut child = factory_core()
+        .args(["run", "--config"])
+        .arg(&config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = BufReader::new(child.stderr.take().unwrap());
+    let listening = BufReader::new(child.stdout.take().unwrap());
+    let first_line = tokio::task::spawn_blocking(|| said.lines().next().unwrap().unwrap());
+    let waits = first_line.await.unwrap();
+    let unlock = "select pg_advisory_unlock($1)";
+    other.execute(unlock, &[&MIGRATION_LOCK]).await.unwrap();
+    let first_line = tokio::task::spawn_blocking(|| listening.lines().next().unwrap().unwrap());
+    let listening = first_line.await.unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert_eq!(
+        waits,
+        "factory-core: the boot waits in the migration of the schema: a dump or another core can \
+         hold a lock"
+    );
+    assert!(listening.contains(" listening on "), "{listening}");
+}
+
 #[tokio::test]
 async fn a_boot_behind_the_open_pass_of_another_core_says_that_it_waits() {
     let db = fc_testkit::test_db().await;

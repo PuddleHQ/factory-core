@@ -15,13 +15,14 @@ fc-domain.workspace = true
 fc-github.workspace = true
 fc-proto.workspace = true
 fc-store.workspace = true
+nix = { version = "=0.30.1", features = ["dir", "fs"] }
 prost-types.workspace = true
 rcgen.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time", "net", "process", "signal"] }
+tokio = { workspace = true, features = ["io-util", "time", "net", "process", "signal"] }
 tokio-stream.workspace = true
 toml.workspace = true
 tonic = { workspace = true, features = ["tls-ring"] }
@@ -29,6 +30,7 @@ tonic = { workspace = true, features = ["tls-ring"] }
 [dev-dependencies]
 fc-cli.workspace = true
 fc-testkit.workspace = true
+nix = { version = "=0.30.1", features = ["inotify"] }
 prost.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

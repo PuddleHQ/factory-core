@@ -17,6 +17,12 @@ enum Command {
         #[arg(long, env = "FC_CONFIG")]
         config: PathBuf,
     },
+    /// Dump the database into the folder of `[backup]` in the config, and remove
+    /// the oldest dumps over its `keep`. The core may run meanwhile.
+    Dump {
+        #[arg(long, env = "FC_CONFIG")]
+        config: PathBuf,
+    },
     /// Print the hash of a token read from stdin, for `operator_tokens`.
     TokenHash,
 }
@@ -26,6 +32,10 @@ async fn main() -> std::process::ExitCode {
     let outcome = match Args::parse().command {
         Command::Run { config } => match fc_core::config::Config::load(&config) {
             Ok(config) => fc_core::run(config).await,
+            Err(e) => Err(e.into()),
+        },
+        Command::Dump { config } => match fc_core::config::backup(&config) {
+            Ok((url, backup)) => fc_core::backup::dump(&url, &backup, fc_core::writer::now()).await,
             Err(e) => Err(e.into()),
         },
         Command::TokenHash => {

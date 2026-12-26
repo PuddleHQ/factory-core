@@ -403,6 +403,37 @@ too. The dump's details and the restore are **judgment**, F8-J13.)
   the Windows drive, outside the WSL disk image, and keeps 14 dumps. A failed or
   missing dump raises the alert `backup-stale` after 48 h. The timer reports
   each dump with `core backup report`, which records `store.dumped`.
+- `factory-core dump` makes one dump, with the core running or not (**judgment**, F8-J17).
+  `[backup]` in `core.toml` says how: `dir` is the folder of the dumps and has no default,
+  `pg_bin` is the folder of `pg_dump` and `pg_restore`, and `keep` is how many dumps stay, 14
+  when it is left out and at least 2.
+- A dump is `factory-<last event>-<UTC time>.dump`, and `<dump>.json` beside it is its mark:
+  its last event, how many events it has, a hash over all of them, and the size and the hash of
+  the file. `pg_restore` first reads the whole dump, and the events that it finds must be as many
+  as the log had. Until the mark is there the file ends in `.partial`. A dump without a mark
+  that fits does not count. The reading proves the number of events, and not that the dump
+  restores: of 60 dumps with one damaged byte, 11 passed it and did not restore (measured
+  2026-12-26). Only a restore into a database proves that. The hash of the file catches
+  every damage that comes after the mark.
+- Only then does the command remove dumps: its own oldest ones over `keep`, by their last event,
+  so a clock that went back changes nothing. It removes a dump only when the new one **contains**
+  it: the first events of the new log, as many as the old dump has, give the hash in the mark of
+  the old dump. A last event number, or the last boot, would not do. After a restore, or on a
+  copy of the database, another log has other events under the same numbers, and a lost event
+  leaves both as they were. The hash is of what the events say, so it holds in every order.
+- A dump that the new one does not contain stays, is not counted in `keep`, and is named in the
+  output. It may be the only copy of what a restore lost. A person removes it.
+- A log with a hole, so with fewer events than its last number, is dumped, but removes nothing,
+  and the command ends with code 1.
+- The file must also still have the size and the hash of its mark, and be the same file at the
+  moment that it goes. Everything else in the folder stays. No part of the folder's path may be
+  a link, and a link in the folder is never followed.
+- One dump of a database runs at a time. A signal ends the command and `pg_dump` with it, and
+  the half dump goes. After a `kill -9` the half dump stays, and the next run names it, as it
+  names every file that has the name of a dump and no mark that fits.
+- `pg_dump` holds a read lock on every table until it ends. The core goes on, but a migration
+  that alters `events` waits for it. The boot says so in its log after 2 s.
+- The password goes to `pg_dump` in its environment. It is in no argument, log line or name.
 - No second copy goes to another machine. Losing the PC's disk therefore loses the state.
 - The secrets in the dump are encrypted. Their key is not in the dump, so the
   user keeps a copy of it elsewhere.
@@ -542,6 +573,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J16**: a URL that does not parse or names no host, a refused user or password and a
   missing database end the start with code 1. Everything else counts as an outage, and the
   boot waits, also when the URL has no password or asks for TLS that the server has not.
+- **F8-J17**: a dump counts only with a mark beside it that fits its name, size and hash. It is
+  removed only when the hash over its events proves that the new dump contains it.
 
 ## 13. UI view
 
