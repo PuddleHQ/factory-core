@@ -11,12 +11,17 @@ use fc_domain::decision::Decision;
 use fc_domain::ids::DecisionId;
 use fc_domain::model::TaskSource;
 use fc_domain::state::Task;
+use fc_domain::surgery::Surgery;
 use fc_proto::link;
 
-/// The most bytes of each of the four parts after the task. The largest set of files
-/// of a fixer has no room for more (`fc_proto::checkout`). A longer part loses its
-/// end, and says how much. Of too long options each is cut.
+/// The most bytes of each of the parts after the task. The largest set of files of a
+/// fixer has room for four of them and no more (`fc_proto::checkout`). A fifth, the
+/// surgeries, comes only with the text of a bug that the core wrote, which is short. A
+/// longer part loses its end, and says how much. Of too long options or surgeries each
+/// is cut.
 const PART_MAX: usize = 30 * 1024;
+/// The least of a surgery that is shown: its id, how far it is, and a note of the cut.
+const SURGERY_MIN: usize = 300;
 /// The most bytes of one question or one other task in those parts, before its lines
 /// are marked.
 const ENTRY_MAX: usize = 2_000;
@@ -55,9 +60,70 @@ pub(super) fn beyond_its_text(state: &State, task: &Task) -> Option<String> {
              start with `{QUOTE}` quote those runs.\n\n{texts}"
         )
     });
-    let parts = [chosen, of_others, questions, left_to_others(state, task)];
+    let parts = [
+        surgeries(state, task),
+        chosen,
+        of_others,
+        questions,
+        left_to_others(state, task),
+    ];
     let parts: String = parts.into_iter().flatten().collect();
     (!parts.is_empty()).then_some(parts)
+}
+
+/// What each run is told that works on the bug of a surgery.
+pub(super) const HANDS_OFF: &str = "do not touch the running factory: not its processes, its \
+    database, its files, or its `core` commands";
+
+/// The surgeries for the fault of the task, the newest first: how far each is, and
+/// what a later one adds to the text. `None` for a task that is no bug of a surgery.
+pub(super) fn surgeries(state: &State, task: &Task) -> Option<String> {
+    let mut known: Vec<String> = state.surgeries_for(task).map(surgery).collect();
+    known.reverse();
+    if known.is_empty() {
+        return None;
+    }
+    // As for the options: a long one takes no other one out.
+    if known.iter().map(String::len).sum::<usize>() > PART_MAX {
+        let share = (PART_MAX / known.len()).max(SURGERY_MIN);
+        for one in &mut known {
+            // The note of a cut is shorter than the room that it gets, so a line end fits.
+            link::cut(one, share);
+            if !one.ends_with('\n') {
+                one.push('\n');
+            }
+        }
+    }
+    let texts = part(known.into_iter())?;
+    Some(format!(
+        "\n## Surgery on the factory\n\nA person or the driver works on the running factory \
+         itself to get over this fault. That is not the work of this task. Change this repository, \
+         and {HANDS_OFF}. The lines that start with `{QUOTE}` quote who did it.\n\n{texts}"
+    ))
+}
+
+/// What was tried comes last, because it can be the longest and loses its end first.
+fn surgery(surgery: &Surgery) -> String {
+    let id = surgery.surgery_id;
+    let stands = match &surgery.closed {
+        None => "is still open".to_owned(),
+        Some(closed) => format!("ended as `{}`", super::wire_name(closed.outcome)),
+    };
+    let detail = match &surgery.closed {
+        Some(closed) if !closed.detail.is_empty() => {
+            format!("  How it ended:\n{}", quote(&closed.detail))
+        }
+        _ => String::new(),
+    };
+    if !surgery.is_same_fault {
+        return format!("- {id} {stands}. The task above has its reason.\n{detail}");
+    }
+    format!(
+        "- {id} was opened later for the same fault, and {stands}. Its reason:\n{}{detail}  What was \
+         tried before it:\n{}",
+        quote(&surgery.reason),
+        quote(&surgery.tried)
+    )
 }
 
 /// The tasks that got a part of this one.

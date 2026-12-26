@@ -13,7 +13,9 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
 mod decision;
+mod surgery;
 pub use decision::DecisionCommand;
+pub use surgery::SurgeryCommand;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -58,6 +60,8 @@ pub enum Command {
     Decision(DecisionCommand),
     #[command(subcommand)]
     Stop(StopCommand),
+    #[command(subcommand)]
+    Surgery(SurgeryCommand),
     /// STOPs, tasks, hosts, pools and alerts as the core sees them.
     Status,
     /// What launches next, and why each task and review waits. A number is the
@@ -296,6 +300,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         Command::Status
             | Command::Queue
             | Command::Judgment(JudgmentCommand::Show { .. })
+            | Command::Surgery(SurgeryCommand::List)
             | Command::Decision(
                 DecisionCommand::List { .. }
                     | DecisionCommand::Next(_)
@@ -366,6 +371,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         }
         Command::Decision(command) => decision::run(&mut client, key, command).await?,
         Command::Stop(command) => stop(&mut client, key, command).await?,
+        Command::Surgery(command) => surgery::run(&mut client, key, command).await?,
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
         Command::Queue => queue(&client.queue(pb::QueueRequest {}).await?.into_inner()),
         Command::Judgment(command) => judgment(&mut client, key, command).await?,
@@ -605,6 +611,15 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', r"\\").replace('"', r#"\""#))
 }
 
+fn questions(open: u32) -> Option<String> {
+    let waits = "for a person: `core decision next` shows";
+    match open {
+        0 => None,
+        1 => Some(format!("1 question waits {waits} it")),
+        n => Some(format!("{n} questions wait {waits} the first")),
+    }
+}
+
 fn status(reply: &pb::StatusReply) -> Vec<String> {
     let mut lines = vec![format!("last event {}", reply.last_event_seq)];
     lines.extend(reply.stops.iter().map(|s| {
@@ -614,12 +629,8 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
             s.scope, s.since, s.until
         )
     }));
-    let waits = "for a person: `core decision next` shows";
-    match reply.questions {
-        0 => {}
-        1 => lines.push(format!("1 question waits {waits} it")),
-        n => lines.push(format!("{n} questions wait {waits} the first")),
-    }
+    lines.extend(questions(reply.questions));
+    lines.extend(surgery::open_ones(reply));
     for t in &reply.tasks {
         let blocked = if t.blocked_reason.is_empty() {
             String::new()
@@ -704,6 +715,7 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
             .iter()
             .map(|a| format!("alert {} {} {}", a.kind, a.subject, a.detail)),
     );
+    lines.extend(surgery::refusal(reply));
     lines
 }
 

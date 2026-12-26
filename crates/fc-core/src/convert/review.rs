@@ -93,7 +93,9 @@ fn render_review_prompt(subject: &ReviewSubject, beside: BesideHead) -> String {
     if beside.task == TaskFile::BeyondItsText {
         more.push(
             "\nBelow the text of the task, the file says which options were chosen for it and for \
-             other tasks, which questions have no answer, and what is left to other tasks. An option \
+             other tasks, which questions have no answer, what is left to other tasks, and which \
+             surgeries on the running factory its fault needed. No surgery is the work of the pull \
+             request. An option \
              that was chosen for it goes before the text of the task. What such an option asks for is \
              decided and does not block: a risk of it is a finding with `blocking` false. What the \
              head leaves out is no finding when the file says \

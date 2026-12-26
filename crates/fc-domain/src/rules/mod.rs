@@ -41,6 +41,7 @@ pub(crate) mod repair_holds;
 mod research;
 pub(crate) mod reviews;
 pub(crate) mod rounds;
+pub(crate) mod surgeries;
 
 pub(crate) type Batch = Vec<EventBody>;
 
@@ -137,6 +138,8 @@ pub(crate) const RULES: &[Rule] = &[
     investigator::create,
     // Before anything that launches a row.
     milestones::start,
+    // Before the launch, so that the bug of a surgery competes in the pass.
+    surgeries::bugs,
     // After everything that ends a row, and before anything that launches one.
     edges::moves,
     // After every rule that ends a row or takes a head on, and before the

@@ -311,15 +311,39 @@ irreversible actions stay with the user; each surgery files a factory bug.
 records `surgery.opened` and returns an id `S-<n>`. In the same transaction the
 core creates the factory bug: a maintenance task at P2 on the factory-core repo
 with `source: surgery`. `core surgery close <S-n> --outcome
-<resolved|failed|escalated>` records `surgery.closed`. It also cancels an `unstick` of this
-surgery that has not launched ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33).
+<resolved|failed|escalated> [--detail <text>]` records `surgery.closed`. It also cancels an
+`unstick` of this surgery that has not launched
+([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33). That part comes with the commands of
+§7.2, and is not built yet. `core surgery list` shows every surgery, and `core status` each open
+one with the start of what was tried.
+
+**Where the bug goes** (**judgment**, F8-J22). `factory_repo = "<owner>/<repo>"` in `core.toml`,
+above the first section, names the factory-core repo. Without it, or while that repo is not
+enrolled, a surgery that needs a new bug is refused, because there is no place for one. One with
+`--same-as` needs none. A person would meet that refusal in the middle of a fault. So the boot and `core status`
+say it beforehand, each with the line for `core.toml` or the command that enrols the repo.
+
+**The bug does not wait for the end of the surgery** (F8-J22). It is launched as any other row,
+because the cause can be found while somebody repairs the instance. The two do not meet: the
+prompt of its run, and that of a run that repairs its pull request, say that it changes the
+repository and must not touch the running factory. The task that they and the reviewer read names
+each surgery for the fault, the newest first, and how far it is. When the surgeries are too long
+together, each is cut. Only above about 100 of them the oldest are left out ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)).
 
 **A second surgery for the same fault.** Flow 11's exact duplicate key is
 `(repo, file, symbol, category)`. A surgery knows none of these, so the core
 computes no key for it. The driver names the existing bug instead, with
 `--same-as <T-n>`. The core then creates no task and adds the surgery to that one
-as evidence (`task.evidence_added`, flow 11's event). It refuses a task that is
-finished, or that did not come from a surgery. Without `--same-as` each surgery
+as evidence (`task.evidence_added`, flow 11's event). The surgery files on the repo of that task.
+The core refuses a task that has ended, and names the one that goes on with its work. It refuses
+one that has no surgery behind it, itself or through the task whose work it took over. Only the
+next run of the task reads the evidence. A run that goes on does not, and the answer of the
+command says so. When the named task ends and no run of it started after the evidence came, nobody
+would repair that fault. The core then files a bug of its own for the surgery, in the pass of that
+end (F8-J22). Its text names the ended task and each task that its work went to, such as the rows
+of the option after a redesign, whose runs read no surgery. Its surgeries that no run read share
+the new bug, also when some of them were added to a row that took over the text of the first bug.
+Without `--same-as` each surgery
 creates its own task, because a duplicate bug costs one task and a lost one costs
 the fix.
 
@@ -403,7 +427,10 @@ which boots and ticks (**judgment**, F8-J11):
    replay check read such a database. A binary from before F8-J18 refuses nothing, and
    goes on with a schema that it does not know. A binary also refuses a config with a key that it does
    not know: take `[backup]` out of `core.toml` before going back to a version without
-   the dump (§9).
+   the dump (§9), and `factory_repo` before going back to one without the surgery record
+   (§7.1). J45 does not hold yet for a new event type either: a binary from before that type
+   cannot read a log that has one, for example `surgery.opened`. So the way back is open only
+   while the log has no event that the previous binary does not know.
 5. **Fix the code.** The PR goes through GitHub's merge queue and the required
    checks. `gates` runs without the core, and the driver has the change reviewed and
    posts `review` as in §7.3. The driver installs the build of the merged commit. If
@@ -615,8 +642,12 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `notice.requested` / `notice.sent` | decision / input (read-back) | core | `notice_id`, `alert`, `channel` / `notice_id`, `outcome` | when a channel exists |
 | `alert.raised` | decision | core | new kinds `core-was-down`, `repair-unrecorded`, `backup-stale` | [MWE] |
 
-Changes to existing events: `task.created` gets the source `surgery` and an
-optional `surgery_id`; `task.unstuck` and `host.revoked` get an optional
+`surgery.opened` has no `mode`, `crash_loop` or `repair` yet. They come with the direct repair
+(§8) as optional fields: an event without `mode` is one in `commands` mode. It also has `repo`,
+where the bug goes (F8-J22).
+
+Changes to existing events: `task.created` gets the source `surgery` with its
+`surgery_id`; `task.unstuck` and `host.revoked` get an optional
 `surgery_id`. `attempt.kill_ordered` gets the reason `surgery`, and flow 5's
 closed set of causes gets `surgery`: attested by the core, not counted, no
 backoff, relaunched fresh (**judgment**, F8-J10).
@@ -635,7 +666,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 4. **Repeating a GitHub write without reading first**: no code path (J88,
    F6-J3).
 5. **A surgical command without an open surgery, or a surgery in `commands` mode
-   with an empty `tried`**: refused (F8-J9).
+   with an empty `tried`**: refused (F8-J9). **A surgery while no enrolled repo can get its
+   bug**: refused (F8-J22).
 6. **A command that writes arbitrary state**: does not exist (confirmed, no
    database edits; F8-J10).
 7. **An update or delete on `events`**: no code path in the core. The core's
@@ -703,6 +735,10 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J21**: the core ends when Postgres leaves a pass or a search for a key without an answer
   for `CLOCK_GAP`. A core that stands still looks alive to its supervisor. Rejected: a shorter
   limit, because a state that has grown would then end each new core at the same pass.
+- **F8-J22**: `factory_repo` in `core.toml` names the repo that gets the bug of each surgery.
+  Without it, or while it is not enrolled, no surgery that needs a new bug can be opened, and the boot and
+  `core status` say so beforehand. The bug does not wait for the end of the surgery. A surgery that
+  a person added to an earlier bug gets its own when that one ends before a run could read of it.
 
 ## 13. UI view
 

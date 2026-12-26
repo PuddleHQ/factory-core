@@ -8,6 +8,7 @@ use crate::decisions;
 use crate::hostlink::{bearer, write_status};
 use crate::queue;
 use crate::stops::{self, End, utc};
+use crate::surgeries;
 use crate::writer::{Build, Writer, keyed, now};
 use fc_domain::binding::Waiter;
 use fc_domain::decision::DraftSubject;
@@ -38,15 +39,22 @@ pub struct OperatorService {
     writer: Writer,
     tokens: Vec<OperatorToken>,
     dev_mode: bool,
+    pub(crate) factory_repo: Option<RepoName>,
 }
 
 impl OperatorService {
     #[must_use]
-    pub fn new(writer: Writer, tokens: Vec<OperatorToken>, dev_mode: bool) -> Self {
+    pub fn new(
+        writer: Writer,
+        tokens: Vec<OperatorToken>,
+        dev_mode: bool,
+        factory_repo: Option<RepoName>,
+    ) -> Self {
         Self {
             writer,
             tokens,
             dev_mode,
+            factory_repo,
         }
     }
 
@@ -120,7 +128,7 @@ impl OperatorService {
     }
 
     /// As `record`, with everything that the core decided on the command.
-    async fn append(
+    pub(crate) async fn append(
         &self,
         idem_key: &str,
         actor: Actor,
@@ -172,10 +180,10 @@ pub(crate) fn judgment_id(text: &str) -> Result<JudgmentId, Status> {
 /// The longest reason that `core status` shows on a line, of a drop or a STOP,
 /// in characters. The reason of an `unstick`, which a worker reads as its
 /// instructions, may be far longer.
-const MAX_SHOWN_REASON: usize = 1_000;
+pub(crate) const MAX_SHOWN_REASON: usize = 1_000;
 
 /// Checks the reason of `command`, which `core status` shows.
-fn check_shown_reason(command: &str, reason: &str) -> Result<(), Status> {
+pub(crate) fn check_shown_reason(command: &str, reason: &str) -> Result<(), Status> {
     if reason.trim().is_empty() {
         return Err(invalid(format!("{command} needs --reason")));
     }
@@ -207,7 +215,7 @@ fn same_command(recorded: &Event, requested: &EventBody) -> Result<(), Status> {
     Err(key_is_taken(recorded))
 }
 
-fn key_is_taken(recorded: &Event) -> Status {
+pub(crate) fn key_is_taken(recorded: &Event) -> Status {
     Status::failed_precondition(format!(
         "this request did nothing: the key was first used by event {}, with another command or \
          other arguments. Use a new key",
@@ -311,7 +319,7 @@ const MAX_REPO: usize = 100;
 /// call could reach. Only this
 /// command holds a name to the rule: a log that enrolled another name
 /// before the rule replays as it was recorded (F6-J21).
-fn check_repo(repo: &str) -> Result<(), String> {
+pub(crate) fn check_repo(repo: &str) -> Result<(), String> {
     let (owner, name) = repo
         .split_once('/')
         .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
@@ -739,7 +747,12 @@ impl Operator for OperatorService {
         request: Request<pb::StatusRequest>,
     ) -> Result<Response<pb::StatusReply>, Status> {
         self.actor(&request)?;
-        Ok(Response::new(status(&self.writer.state())))
+        let state = self.writer.state();
+        let bug_repo = surgeries::bug_repo(&state, self.factory_repo.as_ref());
+        Ok(Response::new(pb::StatusReply {
+            no_surgery: bug_repo.err().unwrap_or_default(),
+            ..status(&state)
+        }))
     }
 
     async fn queue(
@@ -769,6 +782,29 @@ impl Operator for OperatorService {
         request: Request<pb::DecisionShowRequest>,
     ) -> Result<Response<pb::DecisionPage>, Status> {
         decisions::show(self, &request).map(Response::new)
+    }
+
+    async fn surgery_open(
+        &self,
+        request: Request<pb::SurgeryOpenRequest>,
+    ) -> Result<Response<pb::SurgeryOpenReply>, Status> {
+        surgeries::open(self, request).await.map(Response::new)
+    }
+
+    async fn surgery_close(
+        &self,
+        request: Request<pb::SurgeryCloseRequest>,
+    ) -> Result<Response<pb::SurgeryCloseReply>, Status> {
+        surgeries::close(self, request).await.map(Response::new)
+    }
+
+    async fn surgery_list(
+        &self,
+        request: Request<pb::SurgeryListRequest>,
+    ) -> Result<Response<pb::SurgeryListReply>, Status> {
+        self.actor(&request)?;
+        let surgeries = surgeries::list(&self.writer.state());
+        Ok(Response::new(pb::SurgeryListReply { surgeries }))
     }
 
     async fn judgment_show(
@@ -1306,6 +1342,8 @@ fn status(state: &State) -> pb::StatusReply {
         alerts,
         stops: stops::on(state),
         questions: u32::try_from(state.questions_to_answer()).unwrap_or(u32::MAX),
+        surgeries: surgeries::open_ones(state),
+        no_surgery: String::new(),
     }
 }
 

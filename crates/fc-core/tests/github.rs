@@ -3511,7 +3511,7 @@ async fn status_of_core(writer: &Writer) -> StatusReply {
         actor: OperatorActor::User,
         hash: token_hash("fco_user"),
     };
-    let service = OperatorService::new(writer.clone(), vec![token], true);
+    let service = OperatorService::new(writer.clone(), vec![token], true, None);
     let mut request = tonic::Request::new(StatusRequest {});
     request
         .metadata_mut()

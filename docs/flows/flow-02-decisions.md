@@ -412,13 +412,15 @@ anything makes no decision.
 - **A question in the wrong place is refused** (**judgment**, F2-J141): `questions` inside `payload`, `questions` of a
   run that is no worker, and a `needs_decision` beside another outcome than `finish-needs-decision`.
 - **The runs that review or repair the pull request know what waits** (**judgment**, F2-J142). Their `task.txt` has, below the
-  text of the task, four parts ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)):
+  text of the task, five parts ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)):
   - the options that hold for it, each with the note of the person. An answer to a question of the task is
     there also when no task waited for it, so that no run was told it;
   - the options that answered the questions of other tasks of the same work. Such an option holds for this task only where it meets
     the same question;
   - its questions without an answer, those that a person closed included;
-  - the parts that other tasks have, and the rows of those options.
+  - the parts that other tasks have, and the rows of those options;
+  - the surgeries on the running factory for its fault
+    ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)). None is the work of the pull request.
 
   The pages of both have one rule. A part that the head leaves out is no finding when the file names it. A fault in what
   the head does is a finding, and so is a test that it lacks, also when another task is to do that. What an option asks for

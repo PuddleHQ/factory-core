@@ -31,7 +31,7 @@ pub mod ids;
 pub mod knobs;
 mod landing;
 mod later_milestone;
-mod line;
+pub mod line;
 pub mod model;
 mod needs;
 pub mod pace;
@@ -43,6 +43,7 @@ pub mod replay;
 pub mod result;
 mod rules;
 pub mod state;
+pub mod surgery;
 mod views;
 
 pub use decide::{Unsettled, decide, decide_with, step, step_with};

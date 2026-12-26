@@ -1,7 +1,7 @@
 //! The prompt of a worker, and what the prompts and files of every kind share.
 
 use super::questions::questions;
-use super::task::left_to_others;
+use super::task::{left_to_others, surgeries};
 use fc_domain::brief::{Brief, LastFailure};
 use fc_domain::decision::{Decision, Person, Ruling, RulingSource};
 use fc_domain::state::{State, Task};
@@ -28,8 +28,10 @@ const OPTION_SHOWN_MIN: usize = 1_024;
 pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
     let decisions = decisions(state, task);
     let findings = findings(state, task);
-    let left = left_to_others(state, task)
-        .map_or_else(String::new, |texts| format!("{}\n", texts.trim_start()));
+    let section =
+        |texts: Option<String>| texts.map_or_else(String::new, |t| format!("{}\n", t.trim_start()));
+    let surgeries = section(surgeries(state, task));
+    let left = section(left_to_others(state, task));
     let questions = questions(state, task);
     let brief = brief_json(brief, BRIEF_SHOWN_MAX);
     let branch = task.branch();
@@ -43,7 +45,7 @@ pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
          after each verified step with `git push`. Do not open a pull request: the factory opens \
          it from the pushed branch.\n\nWhen the work is pushed, return the structured result: \
          `outcome` is `finish`, `branch.name` is {branch} and `branch.head_sha` is what \
-         `git rev-parse HEAD` prints.\n\n{decisions}{findings}{merged}{left}{questions}## Brief\n\n{brief}\n{unstick}",
+         `git rev-parse HEAD` prints.\n\n{surgeries}{decisions}{findings}{merged}{left}{questions}## Brief\n\n{brief}\n{unstick}",
         task.task_id, task.title, task.text,
     )
 }
@@ -240,26 +242,4 @@ pub(super) fn last_failure_file(failure: &LastFailure) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-/// What each line of somebody else's text starts with in a file for a run.
-/// So no such text can pass for a line of the core's, whatever it holds.
-pub(super) const QUOTE: &str = "| ";
-
-/// `text` with [`QUOTE`] before each line. Every character that can end a
-/// line for some reader ends one here. The other control characters are left
-/// out: with a NUL in it, a file is binary for the tools of the run.
-pub(super) fn quote(text: &str) -> String {
-    let ends_line = |c: char| {
-        matches!(
-            c,
-            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-        )
-    };
-    let is_shown = |c: &char| *c == '\t' || !c.is_control();
-    let mut out = String::new();
-    for line in text.replace("\r\n", "\n").split(ends_line) {
-        out.push_str(QUOTE);
-        out.extend(line.chars().filter(is_shown));
-        out.push('\n');
-    }
-    out
-}
+pub(super) use fc_domain::line::{QUOTE, quote};

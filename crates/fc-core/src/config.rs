@@ -57,6 +57,9 @@ struct File {
     /// Where daemons clone and push a repo, when not GitHub: a path or URL.
     #[serde(default)]
     remotes: BTreeMap<String, String>,
+    /// The repository of factory-core, which gets the bug of each surgery.
+    #[serde(default)]
+    factory_repo: Option<String>,
     /// Only `factory-core dump` uses it.
     #[serde(default)]
     backup: Option<Backup>,
@@ -223,6 +226,8 @@ pub struct Config {
     pub operator_tokens: Vec<OperatorToken>,
     pub runtime: CoreConfig,
     pub remotes: BTreeMap<RepoName, String>,
+    /// Without it no surgery can be opened that needs a new bug (flow 8 §7.1).
+    pub factory_repo: Option<RepoName>,
 }
 
 impl Config {
@@ -278,6 +283,10 @@ impl Config {
                 "required_checks must name at least one check, and none may be empty".into(),
             ));
         }
+        if let Some(repo) = &file.factory_repo {
+            crate::operator::check_repo(repo)
+                .map_err(|why| ConfigError::Invalid(format!("factory_repo: {why}")))?;
+        }
         let tiers = file
             .tiers
             .into_iter()
@@ -309,6 +318,7 @@ impl Config {
                 .into_iter()
                 .map(|(repo, remote)| (RepoName(repo), remote))
                 .collect(),
+            factory_repo: file.factory_repo.map(RepoName),
         })
     }
 
@@ -424,6 +434,16 @@ mod tests {
             "{:?}",
             config.github
         );
+    }
+
+    #[test]
+    fn the_repository_of_the_factory_is_optional_and_checked() {
+        let with = |repo: &str| format!("factory_repo = \"{repo}\"\n{BASE}{FAKE}");
+        assert_eq!(load(&format!("{BASE}{FAKE}")).factory_repo, None);
+        let repo = load(&with("acme/factory")).factory_repo;
+        assert_eq!(repo, Some("acme/factory".into()));
+        let refused = try_load(&with("factory")).unwrap_err().to_string();
+        assert!(refused.contains("factory_repo: "), "{refused}");
     }
 
     #[test]

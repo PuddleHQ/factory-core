@@ -15,6 +15,7 @@ pub mod operator;
 pub mod poller;
 mod queue;
 mod stops;
+mod surgeries;
 pub mod tls;
 pub mod writer;
 
@@ -108,6 +109,12 @@ pub async fn run(config: Config) -> Result<(), Error> {
         rules_version: fc_domain::RULES_VERSION,
     };
     let writer = Writer::start(store, state, booted).await?;
+    // Said before a person needs one in the middle of a fault.
+    if let Err(why) = surgeries::bug_repo(&writer.state(), config.factory_repo.as_ref()) {
+        diag(format_args!(
+            "no surgery that needs a new bug can be opened: {why}"
+        ));
+    }
     match &config.github {
         GitHubBackend::Http(credentials) => {
             let gh = HttpGitHub::new(credentials.clone())?;
@@ -135,6 +142,7 @@ async fn serve<G: GitHub>(
         writer.clone(),
         config.operator_tokens.clone(),
         config.dev_mode(),
+        config.factory_repo.clone(),
     );
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let local_addr = listener.local_addr()?;
