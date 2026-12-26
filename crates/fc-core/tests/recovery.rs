@@ -20,14 +20,14 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 async fn wait_for(what: &str, h: &Harness, mut done: impl AsyncFnMut(&Harness) -> bool) {
-    let deadline = Instant::now() + HANG;
-    while !done(h).await {
-        assert!(Instant::now() < deadline, "no {what}:\n{}", h.log());
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    assert!(
+        holds(HANG, async || done(h).await).await,
+        "no {what}:\n{}",
+        h.log()
+    );
 }
 
 fn boots(events: &[Event]) -> usize {

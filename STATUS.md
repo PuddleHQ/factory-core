@@ -108,7 +108,6 @@ the part give the verdict.
 | U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk | `replace-ruling`, `mwe/replace-u2` | waits for U1, then the build goes on |
 | R3 of unit 16: `factory-core restore` into a new database | `recovery`, `mwe/recovery-4` | review |
 | mutants shards of a pull request that end in about 35 min | `pr-shards`, `mwe/pr-shards` | the build ends, then review |
-| the CI job that stood still, see [known gaps](#known-gaps) | `e2e-hang`, `mwe/e2e-hang` | review |
 
 A worktree with `review` in its name belongs to a reviewer. `live-trial` holds the data of the trial of 2026-12-23.
 
@@ -224,10 +223,6 @@ To run one: `tools/dev-live.sh` starts a local instance, and starts its core aga
 
 These have no issue yet.
 
-- **A CI job on `master` stood still once.** In run 51871424760 (7e6fd98), mutants shard 3/4, four `daemon_e2e` tests hung for 300 s
-  on the tree without a mutant. The second run was green. The commit on `mwe/e2e-hang` gives
-  this cause: the first of these tests builds the workspace, the others wait for cargo's lock, and on a slow runner that build is longer
-  than the time of a test. Take it as a proposal until its review has passed.
 - **Until the run in parts lands, every nightly run is red** (03:17 UTC), and 1,173 mutants of the last one were not tested. The one
   mutant that it missed is caught by a test on `mwe/nightly-squash`. Until the new plan is merged, cancel the scheduled nightly run
   when it starts (`gh run cancel <id>`), or it holds up the merge queue.

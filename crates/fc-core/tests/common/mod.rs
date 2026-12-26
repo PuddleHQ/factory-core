@@ -28,8 +28,21 @@ pub const USER_TOKEN: &str = "fco_test_user_token";
 
 /// How long the core may take to start or to die. Only one that hangs reaches
 /// it, also on a loaded machine. It is under the 120 s after which nextest ends
-/// a test, so that the failure still shows the core's log.
+/// a test, so that the failure still shows the core's log. In the `mutants`
+/// profile nextest ends the tests of `e2e` and `recovery` at 60 s too, so there
+/// a wait of this length can end without the log.
 pub const HANG: Duration = Duration::from_secs(60);
+
+/// Whether `done` says yes within this time. A `done` that waits for an answer
+/// that never comes does not hold it up.
+pub async fn holds(within: Duration, mut done: impl AsyncFnMut() -> bool) -> bool {
+    let polls = async {
+        while !done().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(within, polls).await.is_ok()
+}
 
 pub const CI: &str = r#"["ci"]"#;
 pub const CI_AND_REVIEW: &str = r#"["ci", "review"]"#;
@@ -180,7 +193,9 @@ model = "scripted"
             if self.port == 0 {
                 self.learn_port(logged);
             }
-            if self.port != 0 && self.cli(&["status"]).await.is_ok() {
+            // A core that takes the connection and says nothing is not up.
+            let up = async || self.cli(&["status"]).await.is_ok();
+            if self.port != 0 && tokio::time::timeout(HANG, up()).await == Ok(true) {
                 return;
             }
             if self.exited() {

@@ -31,6 +31,35 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+/// The core takes the connection and never answers, as one that hangs does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "the answer of the core did not happen; core:\nfactory-core")]
+async fn a_wait_for_a_core_that_hangs_ends_with_the_logs() {
+    let rig = Rig::reviewing([None, None]).await;
+    let stopped = Command::new("kill")
+        .args(["-STOP", &rig.h.core_pid().to_string()])
+        .status();
+    assert!(stopped.unwrap().success());
+    let within = Duration::from_secs(1);
+    rig.until("the answer of the core", within, async |rig| {
+        rig.h.cli(&["status"]).await.is_ok()
+    })
+    .await;
+}
+
+/// The port takes the connection and never answers, as a Postgres that hangs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[should_panic(expected = "\nevents: the events could not be read: no answer")]
+async fn a_failed_wait_shows_the_logs_when_postgres_hangs() {
+    let mut rig = Rig::reviewing([None, None]).await;
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    rig.h.db.url = format!("postgresql://t@{}/t", silent.local_addr().unwrap());
+    rig.until("an event", Duration::from_secs(1), async |rig| {
+        !rig.h.events().await.is_empty()
+    })
+    .await;
+}
+
 /// Flow 5 §8.2, through both processes: the run is told on its stdin once it
 /// has had 75 turns, hands over, and a fresh run goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

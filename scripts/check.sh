@@ -154,6 +154,8 @@ gate_selftest() {
     bash "$self" --self-test
     python3 -I scripts/follow.py --self-test
     python3 -I scripts/reasons.py --self-test
+    python3 -I scripts/built-first.py --self-test
+    python3 -I scripts/built-first.py "$root"
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
     python3 -I scripts/mutants-verdict.py --self-test
@@ -665,6 +667,49 @@ RUST
     end_of_gate
 }
 
+# A run of some packages builds the workspace before a test's time starts. Of the
+# mutants gate, only the first in a target folder and one with MUTANTS_ALONE do. The
+# package `other` stands for the ones that cargo-mutants does not build: its build
+# script says that it was built.
+gate_fixture_workspace_build() {
+    local fixture
+    fixture=$(mktemp -d)
+    mkdir -p "$fixture/core/tests" "$fixture/other"
+    printf '[workspace]\nmembers = ["core", "other"]\nresolver = "3"\n' >"$fixture/Cargo.toml"
+    printf '[package]\nname = "fc-core"\nedition = "2024"\n[lib]\npath = "lib.rs"\n' >"$fixture/core/Cargo.toml"
+    printf '[package]\nname = "other"\nedition = "2024"\n[lib]\npath = "lib.rs"\n' >"$fixture/other/Cargo.toml"
+    : >"$fixture/core/lib.rs"
+    : >"$fixture/other/lib.rs"
+    printf 'fn main() { std::fs::write("../built", "").unwrap(); }\n' >"$fixture/other/build.rs"
+    # Every test binary that the build filter names. nextest refuses a filter that
+    # names a package or a binary which is not there, and those of the overrides do.
+    local binary binaries
+    binaries=$(python3 -I scripts/built-first.py --names "$root")
+    [ -n "$binaries" ] || die "no test binary has the workspace built before it"
+    for binary in $binaries; do
+        printf '#[test]\nfn built() { assert!(std::path::Path::new("../built").exists()); }\n' \
+            >"$fixture/core/tests/$binary.rs"
+    done
+    awk '/^\[/ { overrides = /^\[\[profile\..*\.overrides\]\]/ } !overrides' "$root/.config/nextest.toml" \
+        >"$fixture/nextest.toml"
+    unset CARGO_TARGET_DIR MUTANTS_ALONE
+    # From this folder: on CI only a folder with the mise.toml of the project has a nextest.
+    run() {
+        cargo nextest run --offline --manifest-path "$fixture/Cargo.toml" \
+            --config-file "$fixture/nextest.toml" --profile "$1" -p fc-core >"$fixture/log" 2>&1
+    }
+    run mutants || die "the first run did not build the workspace before its tests: $(cat "$fixture/log")"
+    rm "$fixture/built"
+    touch "$fixture/other/build.rs"
+    ! run mutants || die "a later run built the workspace, which each mutant would pay for: $(cat "$fixture/log")"
+    MUTANTS_ALONE=1 run mutants || die "a run with MUTANTS_ALONE did not build the workspace first: $(cat "$fixture/log")"
+    rm "$fixture/built"
+    touch "$fixture/other/build.rs"
+    run ci || die "a run of the ci profile did not build the workspace before its tests: $(cat "$fixture/log")"
+    rm -rf "$fixture"
+    end_of_gate
+}
+
 # A gate passes only when it reaches its last statement, which is this call:
 # an early `return 0` or `exit 0` leaves no marker, and the run fails the gate.
 end_of_gate() {
@@ -969,6 +1014,7 @@ SHIM
         fail "the coverage gate passed a tree that is not committed (exit $rc): $out"
     out=$(bash "$self" fixture-tmpdir 2>&1) || fail "fixture-tmpdir: $out"
     out=$(bash "$self" fixture-memory 2>&1) || fail "fixture-memory: $out"
+    out=$(bash "$self" fixture-workspace-build 2>&1) || fail "fixture-workspace-build: $out"
     # A git hook in a linked worktree runs this script with GIT_DIR and
     # GIT_INDEX_FILE set. A fixture's git must not follow them, or its commits
     # land on the caller's branch.
