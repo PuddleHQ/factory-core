@@ -1143,6 +1143,10 @@ fn a_page_says_how_the_task_of_the_question_ended() {
             }),
             "dropped, because another option of D-7 replaced the one it was for",
         ),
+        (
+            dropped(DropReason::GoalWithdrawn { goal_id: GoalId(3) }),
+            "dropped, because its goal GL-3 was withdrawn",
+        ),
     ] {
         let page = ended(state);
         assert_has(

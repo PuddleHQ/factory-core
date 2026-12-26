@@ -330,3 +330,5 @@ pub const GOAL_NAME_MAX: usize = 200;
 /// with more is several goals.
 pub const CRITERIA_MAX: usize = 50;
 pub const CRITERION_TEXT_MAX: usize = 2_000;
+/// The most characters of the reason why a goal is withdrawn.
+pub const WITHDRAWAL_REASON_MAX: usize = 1_000;

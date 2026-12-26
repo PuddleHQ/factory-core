@@ -3,9 +3,9 @@
 
 use crate::binding::Binding;
 use crate::ids::{CriterionId, GoalId, MilestoneId, RepoName};
-use crate::knobs::{CRITERIA_MAX, CRITERION_TEXT_MAX, GOAL_NAME_MAX};
+use crate::knobs::{CRITERIA_MAX, CRITERION_TEXT_MAX, GOAL_NAME_MAX, WITHDRAWAL_REASON_MAX};
 use crate::line::{is_control, is_visible};
-use crate::payload::{GoalCreated, MilestoneCreated};
+use crate::payload::{GoalChanged, GoalCreated, GoalWithdrawn, MilestoneCreated};
 use crate::state::{Refused, State, Task};
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,35 @@ pub struct Goal {
     pub acceptance: Vec<Criterion>,
     pub exit_check: ExitCheck,
     pub source: GoalSource,
+    pub state: GoalState,
+    /// The highest criterion that it ever had. A new one comes after it, so a task that covered
+    /// a criterion which is gone never counts for another one (F11-J36).
+    pub last_criterion: CriterionId,
+    /// Why somebody gave it up.
+    pub withdrawal: Option<String>,
+}
+
+/// Flow 11 §6.1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GoalState {
+    /// It takes tasks and edits.
+    Open,
+    /// Its exit check decides.
+    Closing,
+    Closed,
+    /// Somebody gave it up.
+    Withdrawn,
+}
+
+/// What a person asks to change of a goal. [`State::edited`] makes the event of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoalEdit {
+    pub name: Option<String>,
+    pub milestone: Option<MilestoneId>,
+    /// The texts of new criteria.
+    pub add: Vec<String>,
+    pub remove: Vec<CriterionId>,
 }
 
 /// What a goal has to reach, in the words of whoever asked for it.
@@ -84,7 +113,40 @@ pub enum ExitCheck {
     Agent,
 }
 
+impl Goal {
+    pub(crate) fn is_open(&self) -> bool {
+        self.state == GoalState::Open
+    }
+
+    pub(crate) fn change(&mut self, e: &GoalChanged) {
+        if let Some(name) = &e.name {
+            self.name.clone_from(name);
+        }
+        if let Some(milestone) = e.milestone {
+            self.milestone = milestone;
+        }
+        if let Some(spec_ids) = &e.spec_ids {
+            self.spec_ids.clone_from(spec_ids);
+        }
+        if let Some(acceptance) = &e.acceptance {
+            let ids = acceptance.iter().map(|criterion| criterion.id);
+            self.last_criterion = ids.fold(self.last_criterion, CriterionId::max);
+            self.acceptance.clone_from(acceptance);
+        }
+        if let Some(exit_check) = &e.exit_check {
+            self.exit_check.clone_from(exit_check);
+        }
+    }
+}
+
 impl State {
+    /// The goal of a row that the core makes for the work of `row`. The new row is maintenance
+    /// when that goal takes no tasks any more (F11-J28).
+    pub(crate) fn open_goal(&self, row: &Task) -> Option<GoalId> {
+        let goal = self.goals.get(&row.goal?)?;
+        goal.is_open().then_some(goal.goal_id)
+    }
+
     /// The place of the current milestone in the sequence: the first that is not `done`, or
     /// behind the last one.
     pub(crate) fn current_milestone(&self) -> usize {
@@ -160,19 +222,105 @@ impl State {
         if !self.repos.contains_key(&e.repo) {
             return refuse(format!("{} is not an enrolled repo", e.repo));
         }
+        self.takes_a_goal(e.milestone)?;
+        check_spec_ids(&e.spec_ids)?;
+        if e.acceptance.is_empty() {
+            return refuse("a goal needs at least one criterion".into());
+        }
+        check_criteria(&e.acceptance, &[], CriterionId(0))
+    }
+
+    fn takes_a_goal(&self, id: MilestoneId) -> Result<(), Refused> {
         let mut sequence = self.milestones.iter();
-        let milestone = sequence.find(|m| m.milestone_id == e.milestone);
+        let milestone = sequence.find(|m| m.milestone_id == id);
         match milestone.map(|milestone| milestone.state) {
-            None => return refuse(format!("{} is not a milestone", e.milestone)),
-            Some(MilestoneState::Done) => {
-                return refuse(format!("{} is done, so it takes no goal", e.milestone));
+            None => refuse(format!("{id} is not a milestone")),
+            Some(MilestoneState::Done) => refuse(format!("{id} is done, so it takes no goal")),
+            Some(MilestoneState::Pending | MilestoneState::Active) => Ok(()),
+        }
+    }
+
+    /// The goal, when a person can still change it or give it up.
+    fn goal_in_hand(&self, id: GoalId) -> Result<&Goal, Refused> {
+        let Some(goal) = self.goals.get(&id) else {
+            return Err(Refused(format!("{id} is not a goal")));
+        };
+        let why = match goal.state {
+            GoalState::Open => return Ok(goal),
+            GoalState::Closing => "is closing: wait for the end of its exit check",
+            GoalState::Closed => "is closed already",
+            GoalState::Withdrawn => "is withdrawn already",
+        };
+        Err(Refused(format!("{id} {why}")))
+    }
+
+    /// The event of an edit. It has the whole list of criteria, so it is made of the goal as it
+    /// is when the event is recorded: a list that somebody made of an older goal would take back
+    /// what another person added since.
+    pub fn edited(&self, goal_id: GoalId, edit: &GoalEdit) -> Result<GoalChanged, Refused> {
+        let goal = self.goal_in_hand(goal_id)?;
+        let is_there = |id: &&CriterionId| goal.acceptance.iter().any(|had| had.id == **id);
+        if let Some(id) = edit.remove.iter().find(|id| !is_there(id)) {
+            return Err(Refused(format!("{id} is not a criterion of {goal_id}")));
+        }
+        let kept = goal.acceptance.iter();
+        let kept = kept.filter(|criterion| !edit.remove.contains(&criterion.id));
+        let new = (goal.last_criterion.0 + 1..).zip(&edit.add);
+        let new = new.map(|(n, text)| Criterion {
+            id: CriterionId(n),
+            text: text.clone(),
+            from: ItemFrom::Driver,
+        });
+        let acceptance: Vec<Criterion> = kept.cloned().chain(new).collect();
+        Ok(GoalChanged {
+            goal_id,
+            name: edit.name.clone(),
+            milestone: edit.milestone,
+            spec_ids: None,
+            acceptance: (acceptance != goal.acceptance).then_some(acceptance),
+            exit_check: None,
+            source: GoalSource::Driver,
+        })
+    }
+
+    pub(crate) fn can_change_goal(&self, e: &GoalChanged) -> Result<(), Refused> {
+        let (id, goal) = (e.goal_id, self.goal_in_hand(e.goal_id)?);
+        if let Some(name) = &e.name {
+            check_name(name)?;
+        }
+        if let Some(milestone) = e.milestone {
+            self.takes_a_goal(milestone)?;
+        }
+        check_spec_ids(e.spec_ids.as_deref().unwrap_or_default())?;
+        if let Some(acceptance) = &e.acceptance {
+            if acceptance.is_empty() {
+                return refuse(format!(
+                    "a goal needs at least one criterion: `core goal withdraw {id} --reason \
+                     <text>` gives {id} up"
+                ));
             }
-            Some(MilestoneState::Pending | MilestoneState::Active) => {}
+            check_criteria(acceptance, &goal.acceptance, goal.last_criterion)?;
         }
-        if !e.spec_ids.is_empty() {
-            return refuse("the core reads no spec yet, so a goal has criteria only".into());
+        let mut after = goal.clone();
+        after.change(e);
+        if after == *goal {
+            return refuse(format!("the edit changes nothing of {id}"));
         }
-        check_criteria(&e.acceptance)
+        self.strands_no_task(e)
+    }
+
+    pub(crate) fn can_withdraw_goal(&self, e: &GoalWithdrawn) -> Result<(), Refused> {
+        self.goal_in_hand(e.goal_id)?;
+        if !e.reason.contains(is_visible) {
+            return refuse(format!("say why {} is given up", e.goal_id));
+        }
+        let characters = e.reason.chars().count();
+        if characters > WITHDRAWAL_REASON_MAX {
+            return refuse(format!(
+                "the reason has {characters} characters, at most {WITHDRAWAL_REASON_MAX}"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -193,22 +341,49 @@ fn check_name(name: &str) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Each needs evidence before the goal can close (F11-J4, F11-J17), so there is
-/// at least one.
-fn check_criteria(criteria: &[Criterion]) -> Result<(), Refused> {
-    if criteria.is_empty() {
-        return refuse("a goal needs at least one criterion".into());
+fn check_spec_ids(spec_ids: &[SpecItem]) -> Result<(), Refused> {
+    if spec_ids.is_empty() {
+        return Ok(());
     }
+    refuse("the core reads no spec yet, so a goal has criteria only".into())
+}
+
+/// The criteria that a goal gets. It `had` some, and `last` is the highest that it ever had: a
+/// kept one is as it was, and each new one takes the next number.
+fn check_criteria(
+    criteria: &[Criterion],
+    had: &[Criterion],
+    last: CriterionId,
+) -> Result<(), Refused> {
     if criteria.len() > CRITERIA_MAX {
         return refuse(format!(
             "the goal has {} criteria, at most {CRITERIA_MAX}",
             criteria.len()
         ));
     }
-    for (next, Criterion { id, text, .. }) in (1..).map(CriterionId).zip(criteria) {
-        if *id != next {
-            return refuse(format!("{id} is not the next criterion id, {next} is"));
+    let mut before = CriterionId(0);
+    let mut highest = last;
+    for criterion in criteria {
+        let Criterion { id, text, .. } = criterion;
+        if let Some(kept) = had.iter().find(|kept| kept.id == *id) {
+            if kept != criterion {
+                return refuse(format!(
+                    "criterion {id} is not as it was: a criterion that changes gets a new id"
+                ));
+            }
+            if *id <= before {
+                return refuse(format!(
+                    "criterion {id} is twice there, or not in its place"
+                ));
+            }
+        } else {
+            let next = CriterionId(highest.0 + 1);
+            if *id != next {
+                return refuse(format!("{id} is not the next criterion id, {next} is"));
+            }
+            highest = next;
         }
+        before = *id;
         let characters = text.chars().count();
         if characters > CRITERION_TEXT_MAX {
             return refuse(format!(

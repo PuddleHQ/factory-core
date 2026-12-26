@@ -114,6 +114,32 @@ pub struct GoalCreated {
     pub source: GoalSource,
 }
 
+/// What an edit of a goal leaves (flow 11 §6.1). A field that is `None` stays as it was. A list
+/// is whole, so the log says what the goal is after each event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalChanged {
+    pub goal_id: GoalId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<MilestoneId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec_ids: Option<Vec<SpecItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Vec<Criterion>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_check: Option<ExitCheck>,
+    pub source: GoalSource,
+}
+
+/// Somebody gives the goal up (F11-J15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalWithdrawn {
+    pub goal_id: GoalId,
+    pub reason: String,
+    pub source: GoalSource,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCreated {
     pub task_id: TaskId,

@@ -31,8 +31,8 @@ pub(super) fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> 
 /// somebody opens again after that stays open (F6-J141).
 pub(super) fn closes(state: &State, task: &Task, reason: CloseReason) -> Batch {
     let linked = task.prs.iter().filter_map(|pr| state.landing(pr));
-    // Nothing of a replaced ruling lands, also not what somebody opened again.
-    let is_old = state.is_of_a_replaced_ruling(task);
+    // Nobody goes on with such a row, also not with what somebody opened again.
+    let is_old = state.unwanted(task).is_some();
     let lost = redesign::prs(state, task).filter(|it| is_old && !task.prs.contains(&it.pr));
     let open = linked.chain(lost).filter(|record| record.is_open());
     let open: Vec<&LandingRecord> = open.collect();

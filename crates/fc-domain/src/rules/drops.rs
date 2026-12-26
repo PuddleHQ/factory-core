@@ -15,8 +15,9 @@ impl State {
     /// one waits or runs: the tick of the drop can create that one. It has no
     /// live attempt, no pull request that the core still opens, and none that it
     /// lost at a close and that somebody opened again (F4-J45): the core closes
-    /// neither. For a row of a replaced ruling it closes both, so that row is taken once
-    /// there is no pull request that a person can close. A refusal says what to do first.
+    /// neither. For a row of a replaced ruling or a withdrawn goal it closes both, so that row
+    /// is taken once there is no pull request that a person can close. A refusal says what to do
+    /// first.
     pub(crate) fn can_drop(&self, task_id: TaskId) -> Result<(), Refused> {
         let Some(task) = self.tasks.get(&task_id) else {
             return Err(Refused(format!("{task_id} is not a task")));
@@ -33,7 +34,7 @@ impl State {
             (TaskState::Done { .. }, _) => format!("{task_id} is done already"),
             (TaskState::Dropped { .. }, _) => format!("{task_id} is dropped already"),
             // Nobody needs its work, so no retry has to come first (F2-J164).
-            _ if self.is_of_a_replaced_ruling(task) && self.has_no_pr_to_close(task) => {
+            _ if self.unwanted(task).is_some() && self.has_no_pr_to_close(task) => {
                 return Ok(());
             }
             _ if self.is_to_open(task) && self.gave_up_opening(task_id) => format!(

@@ -118,7 +118,7 @@ impl Redesign<'_> {
 /// Raises the decision about the first task that needs a redesign, and blocks the task.
 /// The row that repairs its pull request ends: whatever is chosen, that pull request
 /// does not land. A task of a replaced ruling is dropped instead, because the option that
-/// applies now has its work (flow 2 §7.1).
+/// applies now has its work (flow 2 §7.1), and so is one of a withdrawn goal (F11-J28).
 pub(crate) fn raise(state: &State) -> Batch {
     let due = rounds::redesign(state).or_else(|| of_dead_runs(state));
     let dropped = due

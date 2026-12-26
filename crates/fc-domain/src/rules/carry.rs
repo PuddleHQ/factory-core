@@ -85,9 +85,9 @@ fn rows(state: &State, decision: &Decision, ruling: &Ruling) -> Vec<TaskCreated>
                 // them could be accepted.
                 TaskKind::Worker | TaskKind::Fixer | TaskKind::Investigator => TaskKind::Worker,
             },
-            // No goal is open before goals are built, so what the entry names
-            // is the maintenance lane.
-            goal: original.and_then(|original| original.goal),
+            // Nothing reads the goal that the entry names yet (F11-J39), so without an
+            // original the row is maintenance.
+            goal: original.and_then(|original| state.open_goal(original)),
             priority,
             footprint: entry.footprint.normalised(),
             required_tags: entry.required_tags.clone(),

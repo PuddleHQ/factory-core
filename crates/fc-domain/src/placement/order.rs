@@ -54,17 +54,21 @@ impl<'a> Board<'a> {
     }
 
     /// A review goes with the row of its pull request, and an investigator with
-    /// the row whose deaths it looks into, but never behind the current milestone. One without such a row, and any other
-    /// job, has its own priority and age. The id of a job is the number of the event
-    /// that created it (F5-J1).
+    /// the row whose deaths it looks into. Both finish work that is there already, as a
+    /// repair does. No milestone holds that work, so it never goes behind the current one.
+    /// A job without such a row, and any other job, has its own priority and age. The id
+    /// of a job is the number of the event that created it (F5-J1).
     pub(super) fn sort_key(&self, candidate: &Candidate<'_>) -> SortKey {
         let id = candidate.waiter();
+        let finishes = |place: usize| place.min(self.state.current_milestone());
         let of_row = |row: &Task| {
             let band = self.band(row);
             let of_goal = self.state.milestone_of(row).map(|(place, _)| place);
+            let place = self.place_in(band, of_goal);
+            let is_repair = row.fix_of.is_some();
             SortKey {
                 band,
-                milestone: self.place_in(band, of_goal),
+                milestone: if is_repair { finishes(place) } else { place },
                 priority: row.priority,
                 goal_not_started: row.goal.is_some_and(|goal| !self.started.contains(&goal)),
                 created_seq: row.created_seq,
@@ -75,11 +79,9 @@ impl<'a> Board<'a> {
             Candidate::Row(row) => of_row(row),
             Candidate::Job(job, taskless) => {
                 if let Some(row) = self.state.row_behind(taskless) {
-                    // It finishes work that is there already, and no milestone holds it.
                     let of_row = of_row(row);
-                    let milestone = of_row.milestone.min(self.state.current_milestone());
                     return SortKey {
-                        milestone,
+                        milestone: finishes(of_row.milestone),
                         ..of_row
                     };
                 }

@@ -11,7 +11,7 @@ mod common;
 use common::deaths::*;
 use common::decisions::*;
 use common::drafts::{draft, judge_draft};
-use common::goals::{goal, milestone, milestone_done};
+use common::goals::{goal, goal_changed, goal_withdrawn, milestone, milestone_done};
 use common::*;
 use fc_domain::binding::{Binding, BindingKind, Waiter};
 use fc_domain::decision::{DecisionState, Person, ReleaseOutcome};
@@ -3189,6 +3189,8 @@ fn not_recorded_yet() -> Vec<EventBody> {
         EventBody::MilestoneCreated(milestone(1, None)),
         milestone_done(1),
         EventBody::GoalCreated(goal(1, 1, &["it works"])),
+        EventBody::GoalChanged(goal_changed(1)),
+        goal_withdrawn(1),
     ];
     let is_shut = !knobs::DEFAULTS_APPLY;
     bodies.extend(is_shut.then(|| defaulted("D-1", 1, "A")));

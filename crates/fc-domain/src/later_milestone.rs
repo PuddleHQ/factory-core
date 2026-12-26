@@ -4,10 +4,10 @@
 
 use crate::decision::listed;
 use crate::event::EventBody;
-use crate::goal::{Milestone, MilestoneState};
-use crate::ids::{MilestoneId, TaskId};
+use crate::goal::{GoalSource, Milestone, MilestoneState};
+use crate::ids::{GoalId, MilestoneId, TaskId};
 use crate::model::{Alert, AlertKind, Subject};
-use crate::payload::TaskCreated;
+use crate::payload::{GoalChanged, TaskCreated};
 use crate::placement::Taken;
 use crate::rules::edges;
 use crate::state::{Refused, State, Task};
@@ -41,6 +41,17 @@ struct Stuck<'a> {
     wait: Wait<'a>,
     later: TaskId,
     later_milestone: MilestoneId,
+}
+
+/// A row that a move of a goal would keep from ever starting.
+struct Stranded {
+    row: TaskId,
+    /// The first task that it waits for.
+    on: TaskId,
+    /// What the row waits for, and why that does not end.
+    words: String,
+    /// The goal at the other end of the wait. It has to go along.
+    other: GoalId,
 }
 
 impl State {
@@ -193,6 +204,90 @@ impl State {
         let stuck = self.stuck_behind_later_milestones(Ways::Edges);
         stuck.into_iter().find(|stuck| stuck.wait.row == row)
     }
+
+    /// Refuses to move a goal when a task would never start after that. One that never starts
+    /// as it is does not count, or no edit could free the others.
+    pub(crate) fn strands_no_task(&self, e: &GoalChanged) -> Result<(), Refused> {
+        let Some(milestone) = e.milestone else {
+            return Ok(());
+        };
+        let Some(stranded) = self.stranded(e) else {
+            return Ok(());
+        };
+        let Stranded {
+            row,
+            on,
+            words,
+            other,
+        } = stranded;
+        let goal = e.goal_id;
+        let way_out = if self.moves_go_round(goal, other, milestone) {
+            let remove = self.remove_dep(row, on);
+            let remove = remove.map_or_else(String::new, |command| format!("{command} or "));
+            format!(
+                "{other} cannot move first either. What lets {goal} move: {remove}a `core task \
+                 drop` of one of the tasks"
+            )
+        } else {
+            format!("Move {other} to {milestone} first")
+        };
+        Err(Refused(format!(
+            "{goal} cannot move to {milestone}, because {row} would never start: it waits for \
+             {words}. {way_out}"
+        )))
+    }
+
+    /// The first row that would never start after the edit, and would start as it is.
+    fn stranded(&self, e: &GoalChanged) -> Option<Stranded> {
+        let before = self.stuck_behind_later_milestones(Ways::Edges);
+        let before: BTreeSet<TaskId> = before.iter().map(|stuck| stuck.wait.row).collect();
+        let mut after = self.clone();
+        after.apply_next(&EventBody::GoalChanged(e.clone()));
+        let stuck = after.stuck_behind_later_milestones(Ways::Edges).into_iter();
+        let mut stuck = stuck.filter(|it| !before.contains(&it.wait.row));
+        stuck.find_map(|stuck| {
+            // Only the move made it stuck, so one of the two is of the goal that moves.
+            let both = [stuck.wait.row, stuck.later].into_iter();
+            let mut goals = both.filter_map(|row| after.tasks.get(&row)?.goal);
+            Some(Stranded {
+                row: stuck.wait.row,
+                on: stuck.wait.on,
+                words: stuck.words(),
+                other: goals.find(|goal| *goal != e.goal_id)?,
+            })
+        })
+    }
+
+    /// Whether no order of the moves works, because each goal on the way names another one
+    /// that has to go first.
+    fn moves_go_round(&self, goal: GoalId, other: GoalId, milestone: MilestoneId) -> bool {
+        let mut seen = BTreeSet::from([goal]);
+        let mut next = other;
+        while seen.insert(next) {
+            let first = self.stranded(&GoalChanged {
+                goal_id: next,
+                name: None,
+                milestone: Some(milestone),
+                spec_ids: None,
+                acceptance: None,
+                exit_check: None,
+                source: GoalSource::Driver,
+            });
+            let Some(first) = first else {
+                return false;
+            };
+            next = first.other;
+        }
+        true
+    }
+
+    /// The command that takes the edge away. `None` for an edge of the core, which no command
+    /// removes, and for a wait for a file.
+    fn remove_dep(&self, row: TaskId, dep: TaskId) -> Option<String> {
+        let can = self.can_remove_dep(row, dep);
+        can.is_ok()
+            .then(|| format!("`core task remove-dep {row} {dep}`"))
+    }
 }
 
 /// The step on a shortest way from each row to one of `later`, with that one and its
@@ -244,10 +339,8 @@ pub(crate) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
     let stuck = state.stuck_behind_later_milestones(Ways::EdgesAndFiles);
     stuck.into_iter().map(|stuck| {
         let Wait { row, on, .. } = stuck.wait;
-        let remove = match state.can_remove_dep(row, on) {
-            Ok(()) => format!("`core task remove-dep {row} {on}`, "),
-            Err(_) => String::new(),
-        };
+        let remove = state.remove_dep(row, on);
+        let remove = remove.map_or_else(String::new, |command| format!("{command}, "));
         Alert {
             kind: AlertKind::DepLaterMilestone,
             subject: Subject::Task { task_id: row },

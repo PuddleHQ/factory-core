@@ -132,7 +132,8 @@ impl Walk {
                         DropReason::User
                         | DropReason::PrClosed
                         | DropReason::Redesign
-                        | DropReason::RulingReplaced { .. },
+                        | DropReason::RulingReplaced { .. }
+                        | DropReason::GoalWithdrawn { .. },
                 }
                 | TaskState::Queued { .. }
                 | TaskState::Running

@@ -1,8 +1,11 @@
 //! The fold of the events of milestones and goals (flow 11 §11). An id that is
-//! taken changes nothing, and neither does a new state of an unknown milestone.
+//! taken changes nothing, and neither does an event of an unknown milestone or goal.
 
-use crate::goal::{Goal, Milestone, MilestoneState};
-use crate::payload::{GoalCreated, MilestoneCreated, MilestoneStateChanged};
+use crate::goal::{Goal, GoalState, Milestone, MilestoneState};
+use crate::ids::CriterionId;
+use crate::payload::{
+    GoalChanged, GoalCreated, GoalWithdrawn, MilestoneCreated, MilestoneStateChanged,
+};
 use crate::state::State;
 
 impl State {
@@ -41,6 +44,26 @@ impl State {
             acceptance: e.acceptance.clone(),
             exit_check: e.exit_check.clone(),
             source: e.source.clone(),
+            state: GoalState::Open,
+            last_criterion: e
+                .acceptance
+                .iter()
+                .map(|criterion| criterion.id)
+                .fold(CriterionId(0), CriterionId::max),
+            withdrawal: None,
         });
+    }
+
+    pub(super) fn goal_changed(&mut self, e: &GoalChanged) {
+        if let Some(goal) = self.goals.get_mut(&e.goal_id) {
+            goal.change(e);
+        }
+    }
+
+    pub(super) fn goal_withdrawn(&mut self, e: &GoalWithdrawn) {
+        if let Some(goal) = self.goals.get_mut(&e.goal_id) {
+            goal.state = GoalState::Withdrawn;
+            goal.withdrawal = Some(e.reason.clone());
+        }
     }
 }
