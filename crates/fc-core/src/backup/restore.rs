@@ -44,7 +44,17 @@ pub async fn restore(
     let made_as = DatabaseName::parse(&made_as).ok_or("the clock gives no time for a name")?;
 
     let server = Server::connect(url).await?;
-    for name in server.databases().await? {
+    let databases = server.databases().await?;
+    // Below, what has this name is taken for the one that this run makes.
+    if databases.iter().any(|name| name == made_as.as_str()) {
+        return Err(format!(
+            "the database {} exists, so another restore into {into} began in this second. Run it \
+             again",
+            made_as.as_str()
+        )
+        .into());
+    }
+    for name in databases {
         if name.to_lowercase() == into {
             return Err(format!(
                 "the database {name} exists. A restore only makes a new one: give another name"
@@ -90,6 +100,7 @@ pub async fn restore(
         Err(error) => Some((error, false)),
     };
     if let Some((error, can_be_done)) = failed {
+        let can_be_done = can_be_done.then_some(mark.file.as_str());
         give_up(url, &made_as, made, &to, error, can_be_done).await?;
     }
     say(&format!(
@@ -237,33 +248,41 @@ async fn fill(
 /// Drops what this run made. An answer can get lost with the connection, so it
 /// asks on a new one.
 ///
-/// `can_be_done` when Postgres got the rename and nobody knows what became of it.
-/// It is `Ok` when that came through after all. Without it the wanted name says
-/// nothing: somebody else gave it, and the database is not whole.
+/// `can_be_done` names the dump when Postgres got the rename and nobody knows what
+/// became of it. It is `Ok` when that came through after all. Without it the wanted
+/// name says nothing: somebody else gave it, and the database is not whole.
 async fn give_up(
     url: &str,
     made_as: &DatabaseName,
     made: Made,
     to: &DatabaseName,
     error: Error,
-    can_be_done: bool,
+    can_be_done: Option<&str>,
 ) -> Result<(), Error> {
     let left = left(url, made_as, made).await;
     let (made_as, to) = (made_as.as_str(), to.as_str());
-    let end = match left {
-        Ok(None) => "Nothing is restored, and nothing is left behind".to_owned(),
-        Ok(Some((name, _))) if can_be_done && name == to => return Ok(()),
-        Ok(Some((name, why))) => format!(
+    // A second restore to the same name, of another dump, can have made `to`. A dump
+    // of a restored database brings the rows of the earlier restores.
+    let unknown = |why: &str, dump: &str| {
+        format!(
+            "It is not known how the restore ended: {why}. Postgres can still be at the rename. \
+             Once it is not: if the newest row of the table restore_pending in the database {to} \
+             names {dump}, the restore is done. If not, nothing is restored. If {made_as} is there \
+             then, this drops it: {}",
+            drop_statement(made_as)
+        )
+    };
+    let end = match (left, can_be_done) {
+        (Ok(None), _) => "Nothing is restored, and nothing is left behind".to_owned(),
+        (Ok(Some((name, _))), Some(_)) if name == to => return Ok(()),
+        // The rename waits at a lock, and somebody ended the drop behind it.
+        (Ok(Some((name, why))), Some(dump)) if name == made_as => unknown(&why, dump),
+        (Ok(Some((name, why))), _) => format!(
             "Nothing is restored, and the database {name} is left: {why}. This drops it: {}",
             drop_statement(&name)
         ),
-        Err(e) if can_be_done => format!(
-            "It is not known how the restore ended: {e}. If the database {to} is there with the \
-             table restore_pending, the restore is done. If {made_as} is there, nothing is \
-             restored, and this drops it: {}",
-            drop_statement(made_as)
-        ),
-        Err(e) => format!(
+        (Err(e), Some(dump)) => unknown(&e.to_string(), dump),
+        (Err(e), None) => format!(
             "Nothing is restored, and the database {made_as} is left: {e}. This drops it: {}",
             drop_statement(made_as)
         ),

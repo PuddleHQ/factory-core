@@ -588,10 +588,17 @@ database can only be checked and looked at.
      names, with the statement that does. When the connection breaks, Postgres still carries out
      what it got. So a database can come after the command has ended, and the message names
      it. A rename that comes through late ends the restore well. When Postgres cannot be asked
-     what became of the rename, the message says how to see it. A signal does nothing while
-     the command makes, renames or drops the database, and each of these can wait at a lock of
-     another session. A person then ends that session with `pg_terminate_backend`
-     (`pg_blocking_pids` names it), or ends the command with `kill -9`. After a `kill -9` the
+     what became of the rename, or still waits to do it, the message says how to see the end. The
+     restore is done when the newest row of `restore_pending` in the wanted database names this
+     dump. The name of the database alone does not show it, because a second restore can have
+     made that one.
+   - **What a signal does not end.** A signal does nothing while the command makes, renames or
+     drops the database, and each of these can wait at a lock of another session. A person then
+     looks in `pg_stat_activity`: `pg_blocking_pids(pid)` names who holds up a session, and
+     `pg_terminate_backend` ends the one that has the lock. After a lost connection the drop can
+     wait for the restore's own rename, and `pg_blocking_pids` names that session too. Leave the
+     session at `alter database … rename to …` alone: when it comes through, the restore is done.
+     `kill -9` ends the command as well. After a `kill -9` the
      temporary database stays, unless Postgres was at the rename and did it. The next restore
      names one that stays the same way. A person drops it.
    - **A dump that is refused for its schema** needs a person. When the old database still
