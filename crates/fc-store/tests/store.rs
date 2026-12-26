@@ -881,6 +881,55 @@ async fn refusal(url: &str) -> (bool, String) {
     (error.refuses_the_connection(), error.to_string())
 }
 
+#[tokio::test]
+async fn one_core_holds_a_database_until_its_connection_ends() {
+    let (db, other) = (test_db().await, test_db().await);
+    let mut core = Store::connect_as_core(&db.url).await.unwrap();
+    let client = raw(&db).await;
+    let row = client
+        .query_one(
+            "select pid, to_char(backend_start at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+             from pg_locks join pg_stat_activity using (pid)
+             where locktype = 'advisory' and datname = current_database()",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (pid, since): (i32, String) = (row.get(0), row.get(1));
+
+    let refused = Store::connect_as_core(&db.url).await.err().unwrap();
+    assert_eq!(
+        (refused.to_string(), refused.refuses_the_connection()),
+        (
+            format!(
+                "another core holds this database, with process {pid} of Postgres since {}Z",
+                since.replace(' ', "T")
+            ),
+            false
+        )
+    );
+    assert!(Store::connect_as_core(&other.url).await.is_ok());
+    // Neither a reader nor a dump is a core.
+    db.store().await.snapshot().await.unwrap();
+    assert!(db.store().await.lock_for_dump().await.unwrap());
+
+    client
+        .execute("select pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
+    assert_eq!(
+        core.connection_ended().await.unwrap().to_string(),
+        "postgres: db error: FATAL: terminating connection due to administrator command"
+    );
+    assert!(core.connection_ended().await.is_none());
+    core.load_events().await.unwrap_err();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while Store::connect_as_core(&db.url).await.is_err() {
+        assert!(std::time::Instant::now() < deadline, "the lock is free");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// The parser quotes what it does not know, and that can be the whole URL.
 #[tokio::test]
 async fn a_url_that_does_not_parse_is_not_shown() {
@@ -984,4 +1033,75 @@ async fn a_connection_that_a_person_has_to_put_right_is_told_from_an_outage() {
         )
     );
     assert!(!StoreError::Refused("a command".into()).refuses_the_connection());
+}
+
+/// The one connection that the listener takes, passed on to the test server.
+async fn over_tcp(db: &TestDb) -> (String, tokio::task::JoinHandle<std::net::SocketAddr>) {
+    let config: tokio_postgres::Config = db.url.parse().unwrap();
+    let [tokio_postgres::config::Host::Unix(dir)] = config.get_hosts() else {
+        unreachable!("a test server listens on a socket");
+    };
+    let socket = dir.join(".s.PGSQL.5432");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let password = std::str::from_utf8(config.get_password().unwrap()).unwrap();
+    let url = format!(
+        "postgresql://{}:{password}@{}/{}",
+        config.get_user().unwrap(),
+        listener.local_addr().unwrap(),
+        db.name
+    );
+    let taken = tokio::spawn(async move {
+        let (mut client, address) = listener.accept().await.unwrap();
+        let mut server = tokio::net::UnixStream::connect(socket).await.unwrap();
+        tokio::spawn(async move {
+            tokio::io::copy_bidirectional(&mut client, &mut server)
+                .await
+                .ok();
+        });
+        address
+    });
+    (url, taken)
+}
+
+/// Else a core goes on for hours beside the one that has its lock.
+#[tokio::test]
+async fn the_kernel_asks_after_seconds_whether_the_other_end_of_a_core_is_there() {
+    let db = test_db().await;
+    let (url, taken) = over_tcp(&db).await;
+    let _core = Store::connect_as_core(&url).await.unwrap();
+    let port = format!(":{:04X}", taken.await.unwrap().port());
+
+    // The timer is another one for as long as data waits for its receipt.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let due = loop {
+        let sockets = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let socket = sockets.lines().find_map(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            fields.next()?.ends_with(&port).then(|| fields.nth(3))?
+        });
+        if let Some(due) = socket.and_then(|timer| timer.strip_prefix("02:")) {
+            break u32::from_str_radix(due, 16).unwrap();
+        }
+        assert!(std::time::Instant::now() < deadline, "{socket:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    // In hundredths of a second.
+    assert!(due <= 500, "{due}");
+}
+
+#[tokio::test]
+async fn a_server_that_ends_quiet_sessions_leaves_a_core_alone() {
+    let db = test_db().await;
+    let short = format!("alter database {} set idle_session_timeout = 200", db.name);
+    raw(&db).await.batch_execute(&short).await.unwrap();
+    let core = Store::connect_as_core(&db.url).await.unwrap();
+
+    // Younger than the core, and its time is up first all the same.
+    let mut quiet = db.store().await;
+    assert_eq!(
+        quiet.connection_ended().await.unwrap().to_string(),
+        "postgres: db error: FATAL: terminating connection due to idle-session timeout"
+    );
+
+    assert_eq!(core.load_events().await.unwrap(), []);
 }

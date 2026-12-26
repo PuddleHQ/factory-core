@@ -41,6 +41,8 @@ const MIGRATIONS: &[&str] = &[
 /// An arbitrary constant: the advisory lock that serialises migrators.
 const MIGRATION_LOCK: i64 = 0x0066_635f_6d69_6772;
 
+/// Refuses a schema that a newer version made. This one would read and write
+/// past what it does not know, such as a mark that a boot has to heed.
 pub(crate) async fn migrate(client: &mut Client) -> Result<(), StoreError> {
     client
         .batch_execute(
@@ -50,6 +52,17 @@ pub(crate) async fn migrate(client: &mut Client) -> Result<(), StoreError> {
              )",
         )
         .await?;
+    let found: i32 = client
+        .query_one(
+            "select coalesce(max(version), 0) from schema_migrations",
+            &[],
+        )
+        .await?
+        .get(0);
+    let known = i32::try_from(MIGRATIONS.len())?;
+    if found > known {
+        return Err(StoreError::NewerSchema { found, known });
+    }
     for (index, migration) in MIGRATIONS.iter().enumerate() {
         let version = i32::try_from(index + 1)?;
         let tx = client.transaction().await?;

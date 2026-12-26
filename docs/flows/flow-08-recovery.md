@@ -74,8 +74,8 @@ Steps 2 to 6 are J88's order. Steps 1 and 3b are new.
 
 | step | action | if it fails | tag |
 |---|---|---|---|
-| 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet. What Postgres refuses for good ends the start (§3, F8-J16) | [MWE] |
-| 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5 | [S] |
+| 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet. What Postgres refuses for good ends the start (§3, F8-J16). Another core that holds the database is waited for too (§3, F8-J19) | [MWE] |
+| 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5. A schema that a newer version made is refused, and not changed (**judgment**, F8-J18) | [S] |
 | 3 | Append `core.booted` ([flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue)) | exit; §5 | [S] |
 | 3b | If the crash-loop marker file exists, append `core.crash_looped` from it, then rename the file (§5) | exit; §5 | [MWE] |
 | 4 | Open the listener. Take back the daemons that register, and accept operator commands | — | [S] |
@@ -97,9 +97,10 @@ What each part finds after the boot:
   on every pass. One that ended during the outage counts as ended on the first
   tick.
 - **The last pass of a killed core** can still commit in Postgres after the kill.
-  Step 2 waits for it before it reads, so the boot starts from the whole log.
-  It waits the same way for an open pass of another core that still runs. The
-  wait has no limit. The core prints one line before it waits.
+  The lock of F8-J19 is held until that has ended, so step 1 waits for it, and the
+  boot starts from the whole log. Step 2 waits for an open pass too, before it
+  reads: a binary from before the lock does not hold it. That wait has no limit,
+  and the core prints one line before it.
 - **Repeating a boot is safe.** A crash at any step leaves the log whole,
   because each pass commits as one transaction, and the next boot starts at
   step 1 again.
@@ -145,6 +146,36 @@ includes a URL without a password when Postgres asks for one, and `sslmode=requi
 against a server without TLS. Those wait without an end, although only a
 person can put them right. Such an error in the wrong group costs a line in the log every
 30 s, and not a core that stays down.
+
+**One core for one database** (**judgment**, F8-J19). A core takes an advisory lock on the
+connection that its writer uses, before it migrates or reads anything
+(`connect_as_core` in `crates/fc-store/src/lib.rs`). A second core on the same database
+waits as for an outage, and each try prints which process of Postgres holds the lock, and
+since when.
+
+- **A core that died** holds it no longer than its connection. The kernel closes that with the
+  process, and Postgres then ends the session, once a query that runs in it has ended. The
+  next boot loses a second at most in the usual case. When Postgres runs on another machine
+  and the core's machine is gone, nothing closes the connection. Postgres notices that by its
+  own `tcp_keepalives_*`, after more than 2 h with the usual settings. Whoever moves Postgres
+  sets them to about a minute.
+- **A connection that ends** ends the core at once, with code 70. The writer watches it. The
+  next pass would notice too, but up to 15 s later, and the effect runner could call GitHub
+  meanwhile beside the core that has taken the lock.
+- **A connection that is lost without a word** still looks whole to the core, as when the
+  network between two machines fails or a firewall forgets the connection. Postgres can have
+  ended the session meanwhile and given the lock to another core. So the core's connection has
+  short keepalives and a `tcp_user_timeout`: it ends within 25 s, and the core with it. For
+  those 25 s two cores can run. A socket on the same machine cannot be lost this way.
+- **A proxy** that keeps the core's side open after it has lost Postgres hides the loss from the
+  keepalives, because the proxy answers them. The core then waits in its next pass, 15 s later
+  at most. It records nothing more, and so starts nothing new, but it does not end by itself.
+- **A quiet connection** is not ended by the server: the core sets `idle_session_timeout` to 0
+  for its session.
+- **A pooler** that gives a session to several clients, as PgBouncer does in transaction mode,
+  breaks the lock. The core needs a connection of its own.
+- **Beside a running core** go `factory-core dump` and `fc-dev replay-check`. They are readers
+  and take no lock of a core.
 
 **A clock gap is a restart** (**judgment**, F8-J3). The core records a tick at least
 every 15 s. Before each pass the writer measures the gap (`begin_pass` in
@@ -358,7 +389,14 @@ which boots and ticks (**judgment**, F8-J11):
    certificate, a port in use.
 4. **Go back to the previous binary**, if the failure began with a version
    change. It can read the log, because no version writes what the previous one
-   cannot read (J45).
+   cannot read (J45). That does not hold yet for a migration of the schema. A version knows
+   only the schemas that it makes itself, so the version before a migration refuses the
+   new one (F8-J18). A release that knows a schema before it makes it needs a number of its
+   own for that, and no code has one yet. Only `factory-core run` refuses. A dump and the
+   replay check read such a database. A binary from before F8-J18 refuses nothing, and
+   goes on with a schema that it does not know. A binary also refuses a config with a key that it does
+   not know: take `[backup]` out of `core.toml` before going back to a version without
+   the dump (§9).
 5. **Fix the code.** The PR goes through GitHub's merge queue and the required
    checks. `gates` runs without the core, and the driver has the change reviewed and
    posts `review` as in §7.3. The driver installs the build of the merged commit. If
@@ -575,6 +613,14 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   boot waits, also when the URL has no password or asks for TLS that the server has not.
 - **F8-J17**: a dump counts only with a mark beside it that fits its name, size and hash. It is
   removed only when the hash over its events proves that the new dump contains it.
+
+- **F8-J18**: a core does not start on a schema that it does not know, because a newer version
+  made it. It exits with code 1 and changes nothing. J45 stays, so before the first migration
+  a version has to know a schema that it does not make yet (§8 step 4).
+
+- **F8-J19**: a core holds a session lock on its database for as long as it runs. A second one
+  waits for it without a limit, and says so. A core whose connection ends stops at once, and
+  one whose connection is lost without a word stops within 25 s.
 
 ## 13. UI view
 

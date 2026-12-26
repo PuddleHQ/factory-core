@@ -19,6 +19,8 @@ use fc_domain::{
     Actor, DecodeError, Envelope, Event, EventBody, Kind, State, Timestamp, Unsettled,
 };
 use std::borrow::Cow;
+use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio_postgres::config::Host;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, NoTls, Row, Transaction};
@@ -43,6 +45,14 @@ pub enum StoreError {
     Url,
     #[error("the database URL names no host")]
     NoHost,
+    /// Only from [`Store::connect_as_core`].
+    #[error("another core holds this database, {holder}")]
+    AnotherCore { holder: String },
+    #[error(
+        "the database has schema {found}, and this version knows schema {known} at most: \
+         run the version that made it, or a newer one"
+    )]
+    NewerSchema { found: i32, known: i32 },
     #[error("stored event {seq} does not decode: {source}")]
     Decode { seq: u64, source: DecodeError },
     #[error("stored event {seq} has actor {actor:?}, which is not an actor")]
@@ -338,25 +348,19 @@ impl Snapshot<'_> {
     }
 }
 
+/// An arbitrary constant: the advisory lock of the core that runs on a database.
+const CORE_LOCK: i64 = 0x0066_635f_636f_7265;
+
 pub struct Store {
     client: Client,
+    /// The error that ended the connection.
+    ended: mpsc::Receiver<tokio_postgres::Error>,
     before_commit: Option<BeforeCommit>,
     on_wait: Option<OnWait>,
     step: Step,
 }
 
 impl Store {
-    /// Wraps a connection the caller made, with whatever TLS it needs.
-    #[must_use]
-    pub fn new(client: Client) -> Self {
-        Self {
-            client,
-            before_commit: None,
-            on_wait: None,
-            step: fc_domain::step,
-        }
-    }
-
     /// Replaces the rules' pass. The tests of a pass that does not settle
     /// use it: no input of the skeleton makes the real rules do that.
     #[must_use]
@@ -407,21 +411,98 @@ impl Store {
         Ok(u64::try_from(row.get::<_, i64>(0))?)
     }
 
-    /// Connects without TLS: for a local or embedded server.
+    /// Connects without TLS, for a local or embedded server. A core connects
+    /// with [`Store::connect_as_core`].
     pub async fn connect(url: &str) -> Result<Self, StoreError> {
+        Self::open(&Self::config(url)?).await
+    }
+
+    fn config(url: &str) -> Result<tokio_postgres::Config, StoreError> {
         let config: tokio_postgres::Config = url.parse().map_err(|_| StoreError::Url)?;
         let named = |host: &Host| !matches!(host, Host::Tcp(name) if name.is_empty());
         if !config.get_hosts().iter().any(named) && config.get_hostaddrs().is_empty() {
             return Err(StoreError::NoHost);
         }
+        Ok(config)
+    }
+
+    async fn open(config: &tokio_postgres::Config) -> Result<Self, StoreError> {
         let (client, connection) = config.connect(NoTls).await?;
-        // The connection ends when the client is dropped; an error surfaces
-        // on the client's next query.
-        tokio::spawn(connection);
-        Ok(Self::new(client))
+        let (ending, ended) = mpsc::channel(1);
+        tokio::spawn(async move {
+            // It ends without an error when the client is dropped.
+            if let Err(error) = connection.await {
+                ending.send(error).await.ok();
+            }
+        });
+        Ok(Self {
+            client,
+            ended,
+            before_commit: None,
+            on_wait: None,
+            step: fc_domain::step,
+        })
+    }
+
+    /// Connects as the one core of the database (F8-J19). Fails with
+    /// [`StoreError::AnotherCore`] while another one holds it.
+    ///
+    /// The lock is of the session, so Postgres gives it up when the connection
+    /// ends, however the core died, and the store never holds it longer than it
+    /// can write. A pooler that shares a session among its clients breaks that.
+    ///
+    /// Over TCP a peer can vanish without a word, and Postgres can then give the
+    /// lock to another core. This side notices 10 s after it last heard of the
+    /// other, or 10 s after a pass that began meanwhile: within 25 s, as a pass
+    /// comes every 15 s.
+    pub async fn connect_as_core(url: &str) -> Result<Self, StoreError> {
+        let mut config = Self::config(url)?;
+        config
+            .keepalives(true)
+            .keepalives_idle(Duration::from_secs(5))
+            .keepalives_interval(Duration::from_secs(5))
+            .keepalives_retries(2)
+            .tcp_user_timeout(Duration::from_secs(10));
+        let store = Self::open(&config).await?;
+        // A server can be set to end a quiet session, and a core can be quiet.
+        store
+            .client
+            .batch_execute("set idle_session_timeout = 0")
+            .await?;
+        let row = store
+            .client
+            .query_one("select pg_try_advisory_lock($1)", &[&CORE_LOCK])
+            .await?;
+        if row.get(0) {
+            return Ok(store);
+        }
+        let row = store
+            .client
+            .query_one(
+                "select coalesce(
+                     string_agg(format('with process %s of Postgres since %s', pid,
+                         to_char(backend_start at time zone 'UTC',
+                                 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')), ', '),
+                     'which has just ended')
+                 from pg_locks join pg_stat_activity using (pid)
+                 where locktype = 'advisory' and granted
+                   and datname = current_database()
+                   and (classid::bigint << 32) + objid::bigint = $1",
+                &[&CORE_LOCK],
+            )
+            .await?;
+        Err(StoreError::AnotherCore { holder: row.get(0) })
+    }
+
+    /// Waits for the end of the connection, and with it of the lock. `None` when
+    /// the end was told before.
+    pub async fn connection_ended(&mut self) -> Option<StoreError> {
+        self.ended.recv().await.map(StoreError::Postgres)
     }
 
     /// Brings the schema to this code's version. Safe to run on every boot.
+    /// Fails with [`StoreError::NewerSchema`] when it is past that already, and
+    /// then changes nothing.
     pub async fn migrate(&mut self) -> Result<(), StoreError> {
         schema::migrate(&mut self.client).await
     }

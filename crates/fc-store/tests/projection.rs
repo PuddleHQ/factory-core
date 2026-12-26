@@ -73,6 +73,30 @@ async fn a_projection_behind_the_log_is_not_read() {
 }
 
 #[tokio::test]
+async fn a_schema_that_a_newer_version_made_is_refused_and_not_changed() {
+    let db = test_db().await;
+    let (_, _, client, _) = booted(&db).await;
+    client
+        .batch_execute(
+            "delete from schema_migrations; insert into schema_migrations (version) values (7)",
+        )
+        .await
+        .unwrap();
+
+    let refused = db.store().await.migrate().await.unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "the database has schema 7, and this version knows schema 1 at most: \
+         run the version that made it, or a newer one"
+    );
+    let versions = "select version from schema_migrations";
+    let versions = client.query(versions, &[]).await.unwrap();
+    let versions: Vec<i32> = versions.iter().map(|row| row.get(0)).collect();
+    assert_eq!(versions, [7], "version 1 is missing, and is not applied");
+}
+
+#[tokio::test]
 async fn a_database_at_the_released_schema_version_is_not_migrated_again() {
     let db = test_db().await;
     let (mut store, _, sql, _) = booted(&db).await;

@@ -86,7 +86,10 @@ the first difference and exits 0.
 
 - One task owns the store connection and the `State`: the **writer**. Every
   source (gRPC handlers, the GitHub poller, timers) sends an input into its
-  channel and awaits the result. No other code writes.
+  channel and awaits the result. No other code writes. Its connection holds the
+  lock that keeps a second core off the database, and the core ends when that
+  connection does
+  ([flow 8 §3](docs/flows/flow-08-recovery.md#3-what-fails-and-what-recovers-it), F8-J19).
 - Intents with no read-back yet form the **outbox** (in `State`). The effect
   runner executes them idempotently (read first, then write; flow 6 §2 step 5)
   and submits the read-back as an input. After a restart the outbox is
