@@ -957,6 +957,96 @@ async fn a_branch_of_the_same_name_in_another_repo_stays_where_it_is() {
     assert_eq!(at(&owner), on_the_branch);
 }
 
+/// A push of a run gives the mirror another value for the ref of origin, or
+/// its first one. Here that is when the fetch has read the ref and waits for
+/// the commits, and git then writes neither value.
+#[tokio::test]
+async fn a_fetch_goes_on_when_a_run_moves_or_makes_its_ref_of_origin() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new();
+    rig.push("task/T-1", "first");
+    rig.place("T-1", 1, "").await;
+    let hook = rig.dir.path().join("hook");
+    // Git reads this setting from no config of the remote.
+    let serve = format!(
+        "git -c uploadpack.packObjectsHook={} upload-pack",
+        hook.display()
+    );
+    git(
+        &rig.mirror(),
+        &["config", "remote.origin.uploadpack", &serve],
+    );
+
+    let mut starts = Vec::new();
+    for task in ["T-1", "T-2"] {
+        let pushed = rig.push(&format!("task/{task}"), &format!("next-of-{task}"));
+        let writes = format!(
+            "#!/bin/sh\ngit --git-dir={} update-ref refs/remotes/origin/task/{task} {}\n\
+             echo {task} >> {}\nexec \"$@\"\n",
+            rig.mirror().display(),
+            rig.base_sha,
+            rig.dir.path().join("collisions").display()
+        );
+        std::fs::write(&hook, writes).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        starts.push((rig.place(task, 2, "").await.base_sha, pushed));
+    }
+
+    for (start, pushed) in starts {
+        assert_eq!(start, pushed);
+    }
+    let collisions = std::fs::read_to_string(rig.dir.path().join("collisions")).unwrap();
+    assert_eq!(collisions, "T-1\nT-2\n");
+}
+
+/// A cleanup deletes the config of its branch, and git does not wait for the
+/// file. The cleanup hangs here where it deletes the branch.
+#[tokio::test]
+async fn a_placement_writes_no_config_while_a_cleanup_runs() {
+    let rig = Rig::new();
+    let done = rig.place("T-1", 1, "").await.worktree;
+    let [deleting, go] = ["deleting", "go"].map(|name| rig.dir.path().join(name));
+    on_a_change_of_the_branch(
+        &rig,
+        &format!(
+            "[ $1 = committed ] && mkdir {} || exit 0\nwhile [ ! -e {} ]; do sleep 0.02; done",
+            deleting.display(),
+            go.display()
+        ),
+    );
+    let config = ["config", "gc.refs/left/*.reflogExpire"];
+    git(&rig.mirror(), &["config", "--unset", config[1]]);
+    let repo = rig.remote.display().to_string();
+    let placement = async {
+        let deadline = std::time::Instant::now() + common::WAIT;
+        while !deleting.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the branch is never deleted"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut placing = std::pin::pin!(rig.place("T-2", 1, ""));
+        // As long as a placement that does not wait takes, and more.
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut placing).await;
+        let written = git_ok(&rig.mirror(), &config);
+        std::fs::write(&go, "").unwrap();
+        let placed = match early {
+            Ok(placed) => placed,
+            Err(_) => placing.await,
+        };
+        (placed, written)
+    };
+
+    let (cleaned, (second, written)) =
+        tokio::join!(remove(&rig.cfg, &repo, &done, "task/T-1"), placement);
+
+    cleaned.unwrap();
+    assert!(!written);
+    assert_eq!(second, placed(&rig, "T-2", 1, &rig.base_sha));
+    assert_eq!(git(&rig.mirror(), &config), "never");
+}
+
 /// Git runs `script` in the mirror's `reference-transaction` hook for each
 /// change of the local branch `task/T-1`, with the state of the change as `$1`.
 fn on_a_change_of_the_branch(rig: &Rig, script: &str) -> PathBuf {

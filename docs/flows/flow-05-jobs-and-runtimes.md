@@ -1009,6 +1009,20 @@ branch, every other worktree of the mirror that holds it lets go of it, whicheve
 
 The same branch in another repo is in another mirror, and stays where it is.
 
+**The mirror is written to by the daemon and by the runs** (**judgment**, F5-J158). Its worktrees share
+one config and the refs of origin. A `git push -u` of a run writes both, and git fails when another
+git has the config file, or when a ref is not what it read before.
+
+- A placement and a cleanup take turns for the config, the worktrees and their branches. Neither waits
+  for a fetch.
+- No lock of the daemon holds back a run. So a placement tries its write to the config, or its fetch,
+  again when git says that the config is locked, or that a ref of origin was moved or made meanwhile.
+  It does so up to 5 times, with 0.5 s between them, and the daemon's log has each.
+- Any other error is a `Reject` with `WORKTREE_FAILED` at once. The daemon's log has the reason of each
+  attempt that it could not place.
+- Nothing else in the daemon writes to the mirror. The head of a branch after a run (§3.7) is read from the
+  remote, and a judged head has a repository of its own.
+
 A kind that judges a head somebody else wrote gets no worktree (**judgment**,
 F5-J33). Its `Assign` sets `Worktree.judged_head`, names the commit in
 `start_from_sha` and names no branch. The daemon makes `<root>/<job_id>/a<attempt>`
@@ -3556,6 +3570,12 @@ The next eight are of 2026-12-23, for the `review` job.
   for each open pull request of the task since the core started. One of them can have merged meanwhile, and then nobody needs the
   question. An investigator that failed at its own cap, and the third time that a job reaches its cap, still raise an alert and no
   decision: nobody found out there that the task is the cause.
+- **F5-J158** (2026-12-26): a placement that meets a write of a run in the mirror tries again, up to 5 times
+  with 0.5 s between them (§3.10). It was a `Reject` before. That counts nothing for a task (J81), but it
+  costs it the attempt, a wait of one tick and an alert. Only two faults are tried again, a config file that
+  another git has and a ref of origin that changed under the fetch, because the next try can find neither.
+  Rejected: a lock that a run takes too, because the run calls git itself. Rejected: a mirror for each
+  attempt, because each would fetch the whole repo.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

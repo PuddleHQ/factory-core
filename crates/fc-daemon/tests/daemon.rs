@@ -622,6 +622,133 @@ async fn judge(host: &Host, link: &mut Link, seq: u64, head: &str) -> Option<Str
     Some(reject.detail.clone())
 }
 
+/// A run pushes with `git push -u`, which writes to the config of the mirror,
+/// and git does not wait for that file. Here another one has it at the first
+/// try of each write of a placement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placement_goes_on_when_a_run_has_the_config_of_the_mirror() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let d = host.dir.path();
+    let (collide, log) = (d.join("collide"), d.join("daemon-1.log"));
+    let path = git_in_front(
+        &host,
+        &format!(
+            "at={}\n\
+             if [ -e $at ]; then case \" $* \" in *\"$(cat $at)\"*)\n\
+             rm $at; : > \"$2/config.lock\"; \"$GIT\" \"$@\"; status=$?\n\
+             rm \"$2/config.lock\"; exit $status;; esac; fi\n\
+             exec \"$GIT\" \"$@\"\n",
+            collide.display()
+        ),
+    );
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&path))]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"outcome": "finish"}))]});
+
+    // The first one is there only in a mirror that is new.
+    let writes = [
+        " --unset core.bare ",
+        " extensions.worktreeConfig true ",
+        ".reflogExpire never ",
+        ".reflogExpireUnreachable never ",
+        ".remote origin ",
+        ".merge refs/heads/",
+    ];
+    for (seq, write) in (1..).zip(writes) {
+        std::fs::write(&collide, write).unwrap();
+        let (job, task) = (format!("J-{seq}"), format!("T-{seq}"));
+        link.send(seq, host.assign(&job, &task, &steps)).await;
+        let msgs = link
+            .until(|b| matches!(b, Body::Reject(_)) || is_terminal(b))
+            .await;
+
+        let end = shapes(&msgs).pop();
+        assert_eq!(end, Some(format!("result {job}")), "{write}");
+        assert!(!collide.exists(), "{write}");
+        let tried_again = std::fs::read_to_string(&log).unwrap();
+        let tried_again = tried_again
+            .matches("so this is tried again: error: could not lock config file")
+            .count();
+        assert_eq!(tried_again, usize::try_from(seq).unwrap(), "{write}");
+    }
+}
+
+/// What another try cannot help ends the placement at once. The daemon's
+/// `git` says it here, because who runs the test decides what it may write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placement_that_fails_for_another_reason_is_not_tried_again() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let says = host.dir.path().join("says");
+    let path = git_in_front(
+        &host,
+        &format!(
+            "case \" $* \" in *' fetch '*) cat {} >&2; exit 1;; esac\nexec \"$GIT\" \"$@\"\n",
+            says.display()
+        ),
+    );
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&path))]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let steps = json!({"steps": []});
+
+    let of_origin = "refs/remotes/origin/task/T-1";
+    for (seq, why) in (1..).zip([
+        "error: could not lock config file config: Permission denied".to_owned(),
+        "fatal: could not create work tree dir 'a': File exists".to_owned(),
+        format!("error: cannot lock ref '{of_origin}': unable to resolve reference"),
+        "fatal: tag 'v1': is at another commit".to_owned(),
+    ]) {
+        std::fs::write(&says, &why).unwrap();
+        let job = format!("J-{seq}");
+        link.send(seq, host.assign(&job, &job, &steps)).await;
+        let msgs = link.until(|b| matches!(b, Body::Reject(_))).await;
+
+        let Some(Body::Reject(reject)) = &msgs.last().unwrap().body else {
+            unreachable!()
+        };
+        assert!(reject.detail.ends_with(&why), "{}", reject.detail);
+        let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
+        assert!(!log.contains("so this is tried again"), "{log}");
+    }
+}
+
+/// A git that was killed leaves its lock, and nobody takes it away. The
+/// placement gives up, and the log of the daemon says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placement_whose_mirror_stays_locked_is_rejected_and_logged() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"outcome": "finish"}))]});
+    link.send(1, host.assign("J-1", "T-1", &steps)).await;
+    link.until(is_terminal).await;
+    let cfg = fc_daemon::config::Config::load(&host.config).unwrap();
+    let mirror = fc_daemon::git::mirror_path(&cfg, &host.remote.display().to_string());
+    std::fs::write(mirror.join("config.lock"), "").unwrap();
+
+    link.send(2, host.assign("J-2", "T-2", &steps)).await;
+    let msgs = link.until(|b| matches!(b, Body::Reject(_))).await;
+
+    let Some(Body::Reject(reject)) = &msgs.last().unwrap().body else {
+        unreachable!()
+    };
+    let why = format!(
+        "git config extensions.worktreeConfig true in {}: error: could not lock config file \
+         config: File exists",
+        mirror.display()
+    );
+    assert_eq!(reject.detail, why);
+    let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
+    assert_eq!(log.matches("so this is tried again").count(), 4);
+    let rejected = format!("attempt 1 of J-2 is rejected, WORKTREE_FAILED: {why}\n");
+    assert!(log.contains(&rejected), "{log}");
+}
+
 /// Another process of the user touches a file between the checkout and the
 /// check of it, and then cuts one short. The first is still the file of the
 /// head, whatever its times are. The second is not, however new they are.

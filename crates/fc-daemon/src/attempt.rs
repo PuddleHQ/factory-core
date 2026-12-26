@@ -288,6 +288,12 @@ pub async fn run(ctx: Arc<Ctx>, assign: Assign, ctl: mpsc::UnboundedReceiver<Con
     let end = drive(&ctx, &assign, &mut rec, &mut ctl).await;
     match end {
         End::Rejected(reason, detail) => {
+            crate::log(&format!(
+                "attempt {} of {} is rejected, {}: {detail}",
+                key.attempt,
+                key.job_id,
+                reason.as_str_name()
+            ));
             rec.phase = Phase::Rejected {
                 reason: reason as i32,
                 detail: detail.clone(),
