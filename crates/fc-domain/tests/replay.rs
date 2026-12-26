@@ -1292,6 +1292,27 @@ fn edges() -> Sim {
     sim
 }
 
+/// T-2 ends as a duplicate of T-4 before that one is dropped, and T-3 after it.
+fn lost_duplicates() -> Sim {
+    let (mut sim, _) = Sim::running();
+    sim.start_row(without_area(2));
+    sim.start_row(without_area(3));
+    let mut waits = without_area(4);
+    waits.deps = vec![Edge::done(TaskId(1))];
+    sim.input(EventBody::TaskCreated(waits));
+    let hold = json!({"reason": "duplicate", "of_task": "T-4"});
+    let payload = worker_payload(&json!({"outcome": "hold", "hold": hold}));
+    sim.input(result(sim.current(2), payload.clone(), None));
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(4),
+        reason: "nobody needs it".into(),
+    }));
+    sim.input(result(sim.current(3), payload, None));
+    let lost: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
+    assert_eq!(lost, [AlertKind::DuplicatesDropped; 2]);
+    sim
+}
+
 /// The ways out of a wait: a row dropped in its backoff, one dropped while it
 /// is queued, one whose drop comes after its launch, and an edge to a dropped
 /// row that is removed.
@@ -2971,6 +2992,7 @@ fn every_run() -> Vec<Sim> {
         holds(),
         edges(),
         ways_out(),
+        lost_duplicates(),
         refusals(),
         posted_verdicts(),
         surgeries(),

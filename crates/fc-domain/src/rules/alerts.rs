@@ -2,13 +2,16 @@
 //! instance of its condition: the alert's `detail` names the instance, and
 //! an alert already in the state is not raised again. It is cleared once
 //! its instance no longer holds. A report of one occurrence stays, but for those
-//! on a job, a host (F6-J58) or a decision (F2-J42). One on a job ends with a later job of its subject. One
-//! on a host ends when that host shows that it is over. One on a decision ends
-//! once the decision does not wait for the draft that failed.
+//! on a job, a host (F6-J58) or a decision (F2-J42), and for [`AlertKind::DuplicatesDropped`]. One on a job
+//! ends with a later job of its subject. One on a host ends when that host shows that it is over. One on a
+//! decision ends once the decision does not wait for the draft that failed. That on lost duplicates ends
+//! when their work merges after all (F4-J107).
 
 use super::reviews::{self, NoReview};
 use super::rounds::{self, NoRound};
-use super::{Batch, drafts, edges, fill, gate, investigator, judges, name, raise, redesign};
+use super::{
+    Batch, drafts, duplicates, edges, fill, gate, investigator, judges, name, raise, redesign,
+};
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
@@ -99,11 +102,13 @@ impl<'s> Later<'s> {
                     !drafts::has_failed(self.state, decision_id)
                 }
             }
-            Subject::Task { .. }
-            | Subject::Pool { .. }
-            | Subject::Pr { .. }
-            | Subject::Repo { .. }
-            | Subject::Core => false,
+            Subject::Task { task_id } => {
+                alert.kind == AlertKind::DuplicatesDropped
+                    && duplicates::has_merged(self.state, *task_id)
+            }
+            Subject::Pool { .. } | Subject::Pr { .. } | Subject::Repo { .. } | Subject::Core => {
+                false
+            }
         }
     }
 

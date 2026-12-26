@@ -1,7 +1,7 @@
 //! `core task drop` (flow 4 §2, F4-J24): which row it takes, and the end of
 //! that row.
 
-use super::{Batch, cancelled_jobs, landing, reviews};
+use super::{Batch, cancelled_jobs, duplicates, landing, reviews};
 use crate::event::EventBody;
 use crate::ids::{PrRef, TaskId};
 use crate::model::{CloseReason, DropReason, Effect, TaskState, TransitionCause};
@@ -147,5 +147,6 @@ pub(crate) fn drops(state: &State) -> Batch {
     std::iter::once(ended)
         .chain(cancelled_jobs(state, task))
         .chain(landing::closes(state, task, CloseReason::Dropped))
+        .chain(duplicates::told_of_the_drop(state, task))
         .collect()
 }

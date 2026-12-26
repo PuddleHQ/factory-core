@@ -212,12 +212,9 @@ fn work_that_waits_for_a_question_goes_on_without_the_withdrawn_goal() {
     }
 }
 
-/// T-1 is of the goal and was made for the default of D-1, which another option replaced. What
-/// waits for it moves to the rows of that option, so the reason has to be this one.
-#[test]
-fn a_row_of_a_replaced_option_and_a_withdrawn_goal_ends_for_the_option() {
-    let mut sim = with_rows(&[1]);
-    sim.start(sim.current(1));
+/// T-`n` was made for the default of D-1. The goal is withdrawn, and then another option replaces
+/// that one.
+fn replaced_option_of(sim: &mut Sim, n: u64) {
     sim.input(EventBody::DecisionRaised(DecisionRaised {
         subject: None,
         raised_by: None,
@@ -226,13 +223,22 @@ fn a_row_of_a_replaced_option_and_a_withdrawn_goal_ends_for_the_option() {
     let options = [option("A", "easy"), option("B", "easy")];
     sim.input(drafted("D-1", 1, &options));
     sim.input(defaulted("D-1", 1, "A"));
-    let task = sim.state.tasks.get_mut(&TaskId(1)).unwrap();
+    let task = sim.state.tasks.get_mut(&TaskId(n)).unwrap();
     task.rulings.push(RulingRef {
         decision_id: "D-1".into(),
         ruling_no: 1,
     });
     sim.input(goal_withdrawn(1));
     sim.input(answered("D-1", 1, "B", Person::User));
+}
+
+/// T-1 is of the goal and was made for the default of D-1, which another option replaced. What
+/// waits for it moves to the rows of that option, so the reason has to be this one.
+#[test]
+fn a_row_of_a_replaced_option_and_a_withdrawn_goal_ends_for_the_option() {
+    let mut sim = with_rows(&[1]);
+    sim.start(sim.current(1));
+    replaced_option_of(&mut sim, 1);
 
     sim.input(death(sim.current(1), Cause::InvalidResult));
 
@@ -729,6 +735,35 @@ fn a_follow_up_that_goes_with_the_goal_is_told() {
     assert_eq!(
         alerts_of(&sim, AlertKind::FollowUpsDropped),
         [(on(3), told)]
+    );
+}
+
+/// T-1 found T-2 for the default of D-1, which another option replaced, and the goal of both was
+/// withdrawn. The option is the reason of the drop, so the alert names that.
+#[test]
+fn a_follow_up_of_a_replaced_option_and_a_withdrawn_goal_is_told_of_the_option() {
+    let mut sim = with_rows(&[1]);
+    let at = sim.current(1);
+    sim.start(at);
+    ends_with(
+        &mut sim,
+        1,
+        &json!({"outcome": "finish", "follow_ups": [follow_up()]}),
+    );
+    sim.start(sim.current(2));
+    replaced_option_of(&mut sim, 2);
+
+    sim.input(death(sim.current(2), Cause::InvalidResult));
+
+    let decision_id = "D-1".into();
+    let reason = DropReason::RulingReplaced { decision_id };
+    assert_eq!(sim.task_state(2), TaskState::Dropped { reason });
+    let told = "T-1 asked for T-2, \"a bug in the parser\", while it worked on option \"A\" of D-1, \
+                which another option replaced. So the core dropped T-2, and it cannot tell whether \
+                T-2 is about something else. If it still matters, add it again with `core task add`";
+    assert_eq!(
+        alerts_of(&sim, AlertKind::FollowUpsDropped),
+        [(on(2), told)]
     );
 }
 
