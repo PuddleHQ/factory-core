@@ -581,6 +581,7 @@ impl Core {
             same_as: Some(bug.task_id),
             bug_task: bug.task_id,
             repo: bug.repo.clone(),
+            crash_loop: None,
         };
         self.submit(EventBody::SurgeryOpened(opened)).await;
         surgery_id.to_string()
@@ -4222,6 +4223,7 @@ fn surgery(key: &str) -> pb::SurgeryOpenRequest {
         reason: "nothing is launched".into(),
         tried: "core effect retry".into(),
         same_as: String::new(),
+        crash_loop: None,
     }
 }
 
@@ -4403,10 +4405,12 @@ async fn a_surgery_is_opened_once_per_key_and_added_to_the_bug_that_it_names() {
     assert_eq!(status.tasks[1].title, title);
 
     // The same key for anything else is refused.
-    let mut others = [surgery("s1"), surgery("s1"), surgery("s1"), surgery("t1")];
+    let mut others = [(); 4].map(|()| surgery("s1")).to_vec();
+    others.push(surgery("t1"));
     others[0].reason = "another".into();
     others[1].tried = "another".into();
     others[2].same_as = "T-2".into();
+    others[3].crash_loop = Some(5);
     for other in others {
         let refused = refusal(core.open(other).await);
         assert_eq!(refused.0, Code::FailedPrecondition);
@@ -4452,6 +4456,10 @@ async fn a_surgery_without_a_usable_text_is_refused_and_records_nothing() {
     }
     let unknown = refusal(core.open(of(|m| m.same_as = "T-9".into())).await);
     let why = "T-9 is not a task. Leave out --same-as, and the surgery gets a bug of its own";
+    assert_eq!(unknown, (Code::FailedPrecondition, why.into()));
+    let unknown = refusal(core.open(of(|m| m.crash_loop = Some(5))).await);
+    let why = "no crash loop of the core is recorded for 5. The alert `repair-unrecorded` in \
+               `core status` has the number to give";
     assert_eq!(unknown, (Code::FailedPrecondition, why.into()));
     assert_eq!(core.status().await.last_event_seq, before);
 

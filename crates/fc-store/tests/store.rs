@@ -653,6 +653,7 @@ async fn a_surgery_gets_its_ids_after_the_tick_and_its_bug_in_the_same_commit() 
             same_as,
             bug_task: TaskId(9),
             repo: "acme/widgets".into(),
+            crash_loop: None,
         });
         let command = NewEvent::new(Actor::Driver, opened).with_key(key);
         let appended = store.command(&mut state, T0, command).await.unwrap();

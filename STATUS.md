@@ -98,7 +98,7 @@ The numbers 148, 157 and 162 are issues. #153 and #171 were this file.
 
 ### In work
 
-`master` has `RULES_VERSION` 39, `STATE_VERSION` 62 and `PROTOCOL_MINOR` 4. The worktrees are in
+`master` has `RULES_VERSION` 39, `STATE_VERSION` 65 and `PROTOCOL_MINOR` 4. The worktrees are in
 `~/repos/factory-core-wt/`. The branches below exist on this machine alone.
 
 Heads and verdicts change by the hour. `git log -1 <branch>` gives the head, and the last lines of `progress.md` that name
@@ -145,7 +145,8 @@ recommendation at once. So show the user the list of those first.
 |---|---|
 | R4 | the record of a surgery: `core surgery open`, `close` and `list`. **It needs `factory_repo = "<owner>/<repo>"` at the top of `core.toml`**, and that repo enrolled. The boot and `core status` say so until then. An older binary refuses a config with that line |
 | R5 | the commands that need an open surgery: `core task unstick`, `core attempt kill` and `core host revoke`. **`core task unstick` without `--surgery` is refused from here on**, and the refusal says what to type. `RULES_VERSION` rises, because the alerts name the new form |
-| R6, R7 | the marker of a crash loop, and the direct repair |
+| R6 | the marker of a crash loop: `factory-core crash-marker`, and the boot that records it. **It needs `state_dir = "<folder>"` at the top of `core.toml`**, and each boot says so until then. An older binary refuses a config with that line. No unit runs the command before R10 |
+| R7 | the direct repair |
 | R8 | the first boot of a restored store. **A restored store cannot boot before R8**, and R8 holds every launch and all that was still to be sent to GitHub, except a `disarm` |
 | R9 | the alerts `core-was-down` and `backup-stale`. It raises `RULES_VERSION` too |
 | R10, R11 | the files of the services, which it does not install, and the proof |
@@ -383,7 +384,7 @@ needs have merged. The units that are done are in the table [above](#done).
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
-| 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema, the lock of one core for one database, `factory-core restore`, the record of a surgery and the commands that need one are built. The boot on a restored database is not. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
+| 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema, the lock of one core for one database, `factory-core restore`, the record of a surgery, the commands that need one, and the marker of a crash loop are built. The boot on a restored database is not. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |

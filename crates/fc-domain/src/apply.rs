@@ -1020,6 +1020,7 @@ impl State {
             }
             EventBody::EffectRetried(_) => self.retry_effects(),
 
+            EventBody::CoreCrashLooped(e) => self.crash_looped(e),
             EventBody::SurgeryOpened(e) => self.surgery_opened(e),
             EventBody::SurgeryClosed(e) => self.surgery_closed(e),
             EventBody::TaskEvidenceAdded(e) => self.evidence_added(e),

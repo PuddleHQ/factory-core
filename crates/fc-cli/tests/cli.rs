@@ -2271,9 +2271,12 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
     let close = ["--idem-key", "k1", "surgery", "close", "S-2", "--outcome"];
     let plain = core.cli(&[&close[..], &["resolved"]].concat()).await;
     let detail = [&close[..], &["escalated", "--detail", "it is back"]].concat();
+    let repaired = [&open[..], &["--crash-loop", "1797000000500"]].concat();
     let detailed = core.cli(&detail).await;
+    let of_a_crash_loop = core.cli(&repaired).await.unwrap();
 
     assert_eq!(new, "opened S-2 as event 14. Its bug is T-8\n");
+    assert_eq!(of_a_crash_loop, new);
     assert_eq!(
         again,
         "opened S-2 as event 14. It is added to T-8, and the next run of T-8 reads it, cut when it \
@@ -2291,6 +2294,11 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
         reason: "no launch".into(),
         tried: "effect retry".into(),
         same_as: same_as.into(),
+        crash_loop: None,
+    };
+    let of_loop = pb::SurgeryOpenRequest {
+        crash_loop: Some(1_797_000_000_500),
+        ..opened("")
     };
     let closed = |outcome: &str, detail: &str| pb::SurgeryCloseRequest {
         idempotency_key: "k1".into(),
@@ -2305,6 +2313,7 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
             format!("{:?}", opened("T-8")),
             format!("{:?}", closed("resolved", "")),
             format!("{:?}", closed("escalated", "it is back")),
+            format!("{of_loop:?}"),
         ]
     );
 }

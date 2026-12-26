@@ -2526,9 +2526,16 @@ fn ordered() -> Sim {
 }
 
 /// Two surgeries for one fault, the end of the first, and that of their bug before a
-/// run read of the second.
+/// run read of the second. The fault was a crash loop, which the second one names.
 fn surgeries() -> Sim {
     let mut sim = Sim::ready();
+    let failed_at = Timestamp(5);
+    sim.input(EventBody::CoreCrashLooped(CoreCrashLooped {
+        failed_at,
+        core_version: "0.1.0".into(),
+        exit_status: "70".into(),
+        journal_tail: String::new(),
+    }));
     for (n, same_as) in [(1, None), (2, Some(TaskId(1)))] {
         sim.input(EventBody::SurgeryOpened(SurgeryOpened {
             surgery_id: SurgeryId(n),
@@ -2537,8 +2544,11 @@ fn surgeries() -> Sim {
             same_as,
             bug_task: TaskId(1),
             repo: REPO.into(),
+            crash_loop: same_as.map(|_| failed_at),
         }));
     }
+    let alerts = &sim.state.alerts;
+    assert!(!alerts.iter().any(|a| a.kind == AlertKind::RepairUnrecorded));
     sim.input(EventBody::SurgeryClosed(SurgeryClosed {
         surgery_id: SurgeryId(1),
         outcome: SurgeryOutcome::Resolved,
@@ -2564,6 +2574,7 @@ fn surgical() -> Sim {
         same_as: Some(TaskId(1)),
         bug_task: TaskId(1),
         repo: REPO.into(),
+        crash_loop: None,
     }));
     sim.input(EventBody::AttemptKillRequested(AttemptKillRequested {
         at: run,

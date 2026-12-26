@@ -191,7 +191,21 @@ pub struct StopCleared {
     pub scope: StopScope,
 }
 
-// ---------- surgeries (flow 8 §7) ----------
+// ---------- crash loops and surgeries (flow 8 §5, §7) ----------
+
+/// The supervisor gave the core up, because it ended again and again. The marker that
+/// `factory-core crash-marker` wrote then, as the next boot records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreCrashLooped {
+    /// When the marker was written. It names the crash loop.
+    pub failed_at: Timestamp,
+    pub core_version: String,
+    /// As the supervisor gave it: a number, or the name of a signal.
+    pub exit_status: String,
+    /// The end of the journal without the lines that can hold a secret. It says in
+    /// brackets what is not in it.
+    pub journal_tail: String,
+}
 
 /// `core surgery open`. The core gives both ids, as it gives a task its own.
 /// Direct repairs will add optional fields: a log without them stays readable.
@@ -208,6 +222,9 @@ pub struct SurgeryOpened {
     pub bug_task: TaskId,
     /// The repository of factory-core, where a new bug goes.
     pub repo: RepoName,
+    /// The `failed_at` of the crash loop that it repaired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash_loop: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

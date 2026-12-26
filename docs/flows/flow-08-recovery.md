@@ -77,7 +77,7 @@ Steps 2 to 6 are J88's order. Steps 1 and 3b are new.
 | 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet. What Postgres refuses for good ends the start (§3, F8-J16). Another core that holds the database is waited for too (§3, F8-J19) | [MWE] |
 | 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5. A schema that a newer version made is refused, and not changed (**judgment**, F8-J18) | [S] |
 | 3 | Append `core.booted` ([flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue)) | exit; §5 | [S] |
-| 3b | If the crash-loop marker file exists, append `core.crash_looped` from it, then rename the file (§5) | exit; §5 | [MWE] |
+| 3b | For each crash-loop marker in `state_dir`, append `core.crash_looped`, then rename the file (§5) | A marker or folder that does not read is named on stderr, and the boot goes on (F8-J24). A failed append: exit; §5 | [MWE] |
 | 4 | Open the listener. Take back the daemons that register, and accept operator commands | — | [S] |
 | 5 | Resume the open GitHub intents: read GitHub first, record the read-back, and repeat the call only if the read shows that it did not happen | retry with backoff, 1 s doubling to 5 min (verified, `effects.rs`) | [S] |
 | 6 | Tick, and poll GitHub | — | [S] |
@@ -232,19 +232,60 @@ minutes it stops and notifies.)
   The next one is refused, and the unit is `failed`. That the unit fails only
   at the limit, and not at each crash, is expected and checked by test 3 of §14.
 - **The marker** (**judgment**, F8-J4). The unit's `OnFailure=` starts a small
-  separate unit. It writes `crash-loop.json {failed_at, core_version,
-  exit_status, journal_tail}` to the core's state directory, and sends the
+  separate unit. It runs `factory-core crash-marker`, which writes
+  `crash-loop-<failed_at>.json {failed_at, core_version, exit_status,
+  journal_tail}` to the core's state directory, and it sends the
   notice of §6 when a channel exists. The core cannot do this itself, because
-  it is not running.
+  it is not running. The unit is not built yet, the command is.
 - **After the repair**, the boot records the marker as `core.crash_looped`,
-  with `failed_at` as its idempotency key, so a crash between the append and
+  with `failed_at` in its idempotency key, so a crash between the append and
   the rename records it once. An alert `repair-unrecorded` stands until a
-  surgery names that crash loop (§8).
+  surgery names that crash loop: `core surgery open --crash-loop <failed_at>` (§8).
 - **What trips it.** A version that fails at startup, a failing migration, an
   event that does not decode, or a rule that does not settle at the current
   time (J131, exit 70). A Postgres outage does not (§3).
 - **A slow loop does not trip it**, for example a crash every 5 min. The UI
   lists the boots of the last 24 h, and the driver reads that list.
+
+**The marker command** (**judgment**, F8-J24):
+`factory-core crash-marker --config <file> --exit-status <status> [--state-dir <folder>]`, with
+the end of the journal on stdin.
+
+- **The folder** is `state_dir` in `core.toml`, an absolute path. It must exist, and no part of
+  the path may be a link. Without the key no crash loop is recorded, and each boot says so.
+  `--state-dir` is for a config that cannot be read, which is itself a reason for a crash loop.
+- **Each marker has its own name.** A second crash loop before the repair, two commands at once
+  and a clock that went back overwrite nothing. A name that is taken moves `failed_at` on by 1 ms.
+- **The file** is written under another name and synced, and gets its own name last. Only its
+  owner can read it. So the command runs as the user of the core.
+- **The command ends by itself.** It reads stdin for at most 10 s and 64 MiB. It needs no
+  Postgres. When it can write no marker it says why and ends with code 1.
+- **The boot renames** a recorded marker to `<name>.recorded`, and one that is no marker to
+  `<name>.unreadable`. A link or a folder in the place of a marker stays. Each is named on stderr,
+  and none stops the boot: the guard would else make a crash loop of its own.
+- **After a restore** (§9) a marker with the name `.recorded` is not recorded again, also when the
+  dump is older than its event. One that no boot has recorded is recorded by the first boot.
+
+**No secret goes into the event** (**judgment**, F8-J24). Nothing takes a text out of `events`
+again, and the journal can go on into the prompt of a run. So the command leaves out each line
+that can hold a secret, and says how many. The boot does the same again with its own config.
+
+- **By value**: the password in `database_url` and in the URLs of `[remotes]`, a user name of 16
+  characters or more in such a URL, because a token can stand there, the credential of GitHub, and
+  the TLS key. A piece of 8 characters is enough.
+- **By form**, for what the core does not know or has only as a hash: tokens of GitHub, Claude,
+  hosts and operators, JSON web tokens, private keys, a password in any URL, a value after a name
+  such as `password` or `token`, and long random text.
+- **In each spelling**: in quotes, in JSON, in the debug form of Rust, percent-encoded, as a list
+  of bytes, and split over lines.
+- **At the ends.** The tail has at most 16 KiB of whole lines. The first line goes when something
+  was cut before it, because it can be the rest of a secret.
+- **When in doubt, nothing.** When the config, or a secret that it names, cannot be read, the event
+  has no journal at all and says why.
+- **What it cannot find** is a secret that the config does not name, that has no known form and no
+  name before it, and that is under 16 characters or looks like words: it has few digits and
+  capitals between its small letters. A password that is a common word takes many
+  lines with it.
 
 **The update path** (confirmed, F8-Q4: "C planned for the update path (not
 immediately for the normal keepalive)"). When a new version fails under
@@ -454,9 +495,10 @@ which boots and ticks (**judgment**, F8-J11):
    replay check read such a database. A binary from before F8-J18 refuses nothing, and
    goes on with a schema that it does not know. A binary also refuses a config with a key that it does
    not know: take `[backup]` out of `core.toml` before going back to a version without
-   the dump (§9), and `factory_repo` before going back to one without the surgery record
-   (§7.1). J45 does not hold yet for a new event type either: a binary from before that type
-   cannot read a log that has one, for example `surgery.opened`. So the way back is open only
+   the dump (§9), `factory_repo` before going back to one without the surgery record
+   (§7.1), and `state_dir` before going back to one without the crash-loop marker (§5).
+   J45 does not hold yet for a new event type either: a binary from before that type
+   cannot read a log that has one, for example `surgery.opened` or `core.crash_looped`. So the way back is open only
    while the log has no event that the previous binary does not know.
 5. **Fix the code.** The PR goes through GitHub's merge queue and the required
    checks. `gates` runs without the core, and the driver has the change reviewed and
@@ -676,7 +718,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `notice.requested` / `notice.sent` | decision / input (read-back) | core | `notice_id`, `alert`, `channel` / `notice_id`, `outcome` | when a channel exists |
 | `alert.raised` | decision | core | new kinds `core-was-down`, `repair-unrecorded`, `backup-stale` | [MWE] |
 
-`surgery.opened` has no `mode`, `crash_loop` or `repair` yet. They come with the direct repair
+`surgery.opened` has no `mode` or `repair` yet. They come with the direct repair
 (§8) as optional fields: an event without `mode` is one in `commands` mode. It also has `repo`,
 where the bug goes (F8-J22).
 
@@ -775,6 +817,10 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   a person added to an earlier bug gets its own when that one ends before a run could read of it.
 - **F8-J23**: the user can revoke a host without a surgery, because a machine that leaves has no
   fault. The driver needs one. `core attempt kill` and `core task unstick` need one from both.
+- **F8-J24**: the marker command, its limits, a file for each crash loop, and no secret in the
+  event (§5). Rejected: one `crash-loop.json`, because a second crash loop before the repair would
+  overwrite the first; to replace only the secret in its line, because the rest of the line shows
+  where a weak one stood; a boot that stops at a marker that it cannot read.
 
 ## 13. UI view
 
@@ -803,10 +849,11 @@ outside the core.
    start, and a queued task launches. This also checks the boot task, which is
    unproven.
 3. Boot a version that always exits. The unit stops after 5 starts, and the
-   marker is recorded once after the repair.
+   marker is recorded once after the repair. `tests/crash_marker.rs` of `fc-core` does the
+   command and the boot. The unit is not built.
 4. Move the clock 8 h forward under a running attempt. The death is
-   `core-restart`, not counted. An ignored test in the same file suspends a core for 125 s, and
-   is run by hand.
+   `core-restart`, not counted. An ignored test in `tests/recovery.rs` suspends a core for 125 s,
+   and is run by hand.
 5. Restore a dump that is older than the last task. New ids start above the
    floor, and no second PR opens for a task that has one.
 6. End a usage stop while the machine is off. Launches resume after the boot.

@@ -11,16 +11,15 @@
 //! whatever order: after a restore, on a copy, and with an event lost or changed.
 //! Everything else in the folder stays.
 
-mod folder;
 mod restore;
 
 pub use restore::restore;
 
 use crate::Error;
 use crate::config::Backup;
+use crate::folder::{Folder, Seen, Unfinished};
 use fc_domain::Timestamp;
 use fc_store::{Export, Store, StoreError};
-use folder::{Folder, Seen};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -224,40 +223,6 @@ fn say_left(name: &str) {
         "left for you to remove, if no other dump runs: {name} is not a dump with a mark that fits \
          it. A run that was killed leaves such a file"
     ));
-}
-
-/// A new file, which goes when the run ends before the dump and its mark are both
-/// there.
-struct Unfinished<'a> {
-    folder: &'a Folder,
-    name: String,
-    file: File,
-    kept: bool,
-}
-
-impl<'a> Unfinished<'a> {
-    fn create(folder: &'a Folder, name: String) -> io::Result<Self> {
-        let file = folder.create(&name)?;
-        Ok(Self {
-            folder,
-            name,
-            file,
-            kept: false,
-        })
-    }
-
-    fn keep(mut self) {
-        self.kept = true;
-    }
-}
-
-impl Drop for Unfinished<'_> {
-    fn drop(&mut self) {
-        if !self.kept {
-            // The error that ended the run says more, and the next run names it.
-            self.folder.remove_open(&self.name, &self.file).ok();
-        }
-    }
 }
 
 /// The hash over all events of a view, and over the first of them, for each

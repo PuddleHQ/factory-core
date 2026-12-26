@@ -18,6 +18,7 @@ fn open(sim: &mut Sim, task: u64) -> SurgeryId {
         same_as: Some(TaskId(task)),
         bug_task: TaskId(task),
         repo: REPO.into(),
+        crash_loop: None,
     }));
     surgery_id
 }
