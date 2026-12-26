@@ -693,9 +693,10 @@ gate_fixture_workspace_build() {
     awk '/^\[/ { overrides = /^\[\[profile\..*\.overrides\]\]/ } !overrides' "$root/.config/nextest.toml" \
         >"$fixture/nextest.toml"
     unset CARGO_TARGET_DIR MUTANTS_ALONE
+    # From this folder: on CI only a folder with the mise.toml of the project has a nextest.
     run() {
-        (cd "$fixture" && cargo nextest run --offline --config-file "$fixture/nextest.toml" \
-            --profile "$1" -p fc-core) >"$fixture/log" 2>&1
+        cargo nextest run --offline --manifest-path "$fixture/Cargo.toml" \
+            --config-file "$fixture/nextest.toml" --profile "$1" -p fc-core >"$fixture/log" 2>&1
     }
     run mutants || die "the first run did not build the workspace before its tests: $(cat "$fixture/log")"
     rm "$fixture/built"
