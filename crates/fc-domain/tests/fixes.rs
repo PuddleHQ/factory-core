@@ -1795,14 +1795,26 @@ impl Walk {
         // The next answer can show that the queue merged the head (F6-J193).
         let is_merging = seen.is_some() && record.removals.gone_at == seen;
         // The read-back of the disarm says whose the removal was.
-        let is_asked = record.disarm_requested.is_some()
+        let is_to_say = record.disarm_requested.is_some()
             && matches!(record.removals.next, NextRemoval::Asked { came: true, .. });
         let is_awaited = state.awaits_head(record, self.sim.clock)
             || is_unread
             || is_held
             || is_merging
-            || is_asked;
-        assert!(is_moving || is_told || is_awaited, "silence: {record:?}");
+            || is_to_say;
+        let reason = BlockedReason::Redesign;
+        let is_asked = owner.state == TaskState::Blocked { reason } && {
+            let open = |id| !state.decisions[id].is_closed();
+            owner.needs.iter().any(open)
+        };
+        if is_asked {
+            assert!(!is_told, "{:?}", state.alerts);
+            self.reached.insert("a decision on how the work goes on");
+        }
+        assert!(
+            is_moving || is_told || is_awaited || is_asked,
+            "silence: {record:?}"
+        );
         let alerts = &state.alerts;
         if alerts
             .iter()

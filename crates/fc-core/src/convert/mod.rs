@@ -15,6 +15,7 @@ mod research;
 mod review;
 mod schema;
 mod task;
+mod tried;
 
 pub use assign::{Assigned, FAKE_RUNTIME, assign};
 pub use prompt::render_prompt;

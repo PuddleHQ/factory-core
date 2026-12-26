@@ -117,13 +117,13 @@ the first row, and raises `RULES_VERSION`. F4 was the switch of unit 9. D9 is th
   kind `investigator` instead of the alert. Its result is `plan` or `needs-redesign`. A `plan` goes to
   one more fix row, or the investigator pushes the repair itself. The count of rounds then starts again. The
   second cycle ends when the pull request is still red after its investigator and the one round that
-  it handed over to. Until F8, a second cycle without a merge and `needs-redesign` give the alert of the pull request
-  (`pr-red`, `pr-conflict` or `pr-queue-failed`), which says `needs a redesign` and names the judgment.
+  it handed over to.
   Rounds for a queue removal count among the 3, so the investigator takes `pr-queue-failed` too. A head that a
   person took out of the queue stays theirs.
-- **F8, the redesign.** `needs-redesign`, two cycles without a merge, and deaths that the task caused each raise
-  a decision, and the task is `blocked: redesign`. The rows of the answer replace the task. For a fix row the
-  redesign is about the row that it repairs, and the fix row is dropped. F8 needs F6, F7 and D9.
+- **F8, the redesign**, is built on `mwe/redesign-4`, with RULES 38. `needs-redesign`, two cycles without a merge, and deaths
+  that the task caused each raise a decision, and the task is `blocked: redesign`. The rows of the answer replace the
+  task, and the core closes its pull requests. What waited for the task waits for all of those rows. For a fix row the
+  redesign is about the row that it repairs, and the fix row is dropped.
 
 **Unit 10, `decisions`.** Merged: D1 to D4 and D6 to D8. Left:
 

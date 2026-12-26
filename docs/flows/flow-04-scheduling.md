@@ -116,6 +116,10 @@ The first line that fits applies, and again if it fits the new task too:
   task does the work, and an edge would move round for ever. An edge whose task leads into such
   a circle stays where it is. A `done` edge is not met and raises `dep-dropped`. An `ended` edge
   is met as in the last line of the table, because the task has ended.
+- **An edge to several tasks** (built 2026-12-25, **judgment**, F4-J101). After a redesign the edge goes to every task of the
+  option, in one `task.dep_changed`. The row waits until each of them is done. It gets no edge to one that waits for the row
+  itself, and keeps those to the others. When one of them has lost its work, `dep-dropped` names that one. An edge to any other
+  task whose work went to one of them, as a repair or a duplicate, follows that one alone.
 - **A move that would close a cycle** removes the edge instead. The other task
   already waits for this row, so this row cannot wait for it.
   - Only a move can close a cycle. A new row cannot, because no row waits for it yet
@@ -1440,6 +1444,12 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   **Open:** `fill.stopped` counts the three states as one binding and takes the reason of the first row. So with two pools, one
   in `judge` and one in `stop`, the reason can be `limit` while most of the work waits for `usage`, or the other way round. It
   is only what a person reads, because whether `idle` is raised depends on each row by itself.
+- **F4-J101** (2026-12-25, builds the first line of the table of §2 for a redesign): an edge moves to every task of the option,
+  except those that already wait for the row. When all of them do, the edge is removed, as before. Only the edge to the task that
+  the redesign replaced does so. Rejected: to
+  remove the edge when one of them closes a circle, because the row would then start before the other work is there. A circle of
+  successors is looked for along every task of an option. One task that leads out of it is not enough,
+  because the edges to the others would go round for ever.
 
 All are reversible defaults.
 

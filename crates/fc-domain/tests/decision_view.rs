@@ -1133,6 +1133,10 @@ fn a_page_says_how_the_task_of_the_question_ended() {
             dropped(DropReason::PrClosed),
             "dropped, because its pull request was closed",
         ),
+        (
+            dropped(DropReason::Redesign),
+            "dropped, because the task that it repaired has to have a new plan",
+        ),
     ] {
         let page = ended(state);
         assert_has(

@@ -3,7 +3,7 @@
 
 use super::attempts::{refuse, refuse_unwanted};
 use super::dispatch::job_created;
-use super::{Batch, at, cancel_first, finished, holds, release};
+use super::{Batch, at, cancel_first, finished, holds, redesign, release};
 use crate::decision::{ClosedAs, Decision, DecisionState, DraftSubject, HoldCause};
 use crate::entry::{self, Draft};
 use crate::event::EventBody;
@@ -81,6 +81,7 @@ pub(super) fn failure(state: &State, job: &Job, why: &str) -> Option<Alert> {
     } = draft_of(job)?;
     let decision = state.decisions.get(decision_id)?;
     Some(not_written(
+        state,
         decision,
         *draft_no,
         &format!("{}{FAILED_AFTER}{why}", job.job_id),
@@ -89,18 +90,28 @@ pub(super) fn failure(state: &State, job: &Job, why: &str) -> Option<Alert> {
 
 const FAILED_AFTER: &str = " failed after ";
 
-/// `failed` says which job failed and why.
-fn not_written(decision: &Decision, draft_no: u32, failed: &str) -> Alert {
+/// `failed` says which job failed and why. Once nobody needs the answer to a redesign, a
+/// draft helps nobody. The question stays, because no draft rated it, and an unrated one
+/// can be the user's.
+fn not_written(state: &State, decision: &Decision, draft_no: u32, failed: &str) -> Alert {
     let id = &decision.asked.decision_id;
+    let outlived = state.outlived(decision);
+    let way_on = outlived.filter(|(_, rows)| rows.is_empty()).map_or_else(
+        || {
+            let new_draft = decision.to_get_a_draft();
+            format!("so {id} has no new draft. {new_draft}")
+        },
+        |(task_id, _)| {
+            let nobody = redesign::needed_by_nobody(id);
+            format!("and {task_id}, which {id} asks about, has ended. {nobody}")
+        },
+    );
     Alert {
         kind: AlertKind::DecisionDraftFailed,
         subject: Subject::Decision {
             decision_id: id.clone(),
         },
-        detail: format!(
-            "draft {draft_no} was not written, so {id} has no new draft. {}. {failed}",
-            decision.to_get_a_draft(),
-        ),
+        detail: format!("draft {draft_no} was not written, {way_on}. {failed}"),
     }
 }
 
@@ -116,7 +127,7 @@ pub(super) fn retold(state: &State, alert: &Alert) -> Option<Alert> {
     let (before, _) = alert.detail.split_once(FAILED_AFTER)?;
     let (before, _) = before.rsplit_once(' ')?;
     let failed = alert.detail.get(before.len() + 1..)?;
-    let now = not_written(decision, decision.awaited_draft()?, failed);
+    let now = not_written(state, decision, decision.awaited_draft()?, failed);
     (now != *alert).then_some(now)
 }
 

@@ -2109,12 +2109,18 @@ async fn a_person_sees_who_looks_into_the_deaths_of_a_task_and_what_it_found() {
     });
     core.result_on("", at, "investigator", finding, "").await;
 
-    let mut alerts = core.status().await.alerts;
-    alerts.retain(|alert| alert.kind != "usage-stale");
-    assert_eq!(alerts.len(), 1);
-    assert_eq!(alerts[0].kind, "relaunch-cap");
-    let told = "\"The task is too large.\". `core judgment show V-1` prints";
-    assert!(alerts[0].detail.contains(told), "{}", alerts[0].detail);
+    // The factory asks how the work of T-1 goes on.
+    let mut status = core.status().await;
+    status.alerts.retain(|alert| alert.kind != "usage-stale");
+    assert_eq!(status.alerts, []);
+    let row = &status.tasks[0];
+    let shown = [&row.state, &row.blocked_reason, &row.wait].map(String::as_str);
+    let waits = "waits for decision D-1 (draft 1 is not written yet)";
+    assert_eq!(shown, ["blocked", "redesign", waits]);
+    assert_eq!(
+        core.standing("p", "T-1", "P0").await,
+        format!("it {waits}: the tasks that take its place get its priority")
+    );
     let judgment = core.judgment_show("V-1").await.unwrap();
     assert_eq!(
         (judgment.verdict, judgment.subject),
@@ -2188,21 +2194,18 @@ async fn a_person_sees_who_looks_into_a_red_pull_request_and_what_it_found() {
         .await;
 
     let status = core.status().await;
-    assert_eq!(
-        status.tasks[4].wait,
-        "waits for the merge of acme/widgets#12"
-    );
-    let told = of_the_pr(status).unwrap();
-    assert_eq!(
-        told,
-        "d4 after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-1, and no \
-         other repair starts by itself. The question to decide, in the words of the run: \"Which \
-         format stays?\". `core judgment show V-1` prints why. `core task unstick T-1 --reason \
-         <text>` starts a run of T-1"
-    );
+    let shown = |n: usize| {
+        (
+            status.tasks[n].state.as_str(),
+            status.tasks[n].wait.as_str(),
+        )
+    };
+    let waits = "waits for decision D-1 (draft 1 is not written yet)";
+    assert_eq!(shown(0), ("blocked", waits));
+    assert_eq!(shown(4), ("dropped", ""));
+    assert_eq!(of_the_pr(status), None);
     let judgment = core.judgment_show("V-1").await.unwrap();
     assert_eq!(judgment.redesign_question, "Which format stays?");
-    core.unstick("u", "T-1", "the old one stays").await.unwrap();
 }
 
 fn effect_failed(effect: Effect, refusals: u32) -> EventBody {
@@ -3365,9 +3368,7 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
     }
     let commands = [
         "core effect retry --reason <text>",
-        "core judgment show V-1",
         "core judgment show V-2",
-        "core judgment show V-3",
         "core task drop T-1 --reason <text>",
         "core task drop T-2 --reason <text>",
         "core task drop T-4 --reason <text>",

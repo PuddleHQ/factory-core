@@ -1,19 +1,20 @@
 //! The fix rounds of a pull request and its investigators (flow 1 §4): when the
-//! core starts one by itself, and why it leaves the pull request to a person. The
-//! rule and the alert of a stuck pull request read the same answer, so that none is
-//! left with neither.
+//! core starts one by itself, when it asks how the work goes on instead, and why it
+//! leaves the pull request to a person. The rules and the alert of a stuck pull request
+//! read the same answer, so that none is left with neither.
 //!
 //! [`knobs::FIX_ROUNDS_MAX`] limits the rounds before each investigator, and
 //! [`knobs::PR_INVESTIGATORS_MAX`] the investigators.
 
+use super::redesign::{self, Redesign, Why};
 use super::{Batch, investigator, repair_holds, reviews};
 use crate::event::EventBody;
 use crate::ids::{JudgmentId, PrRef};
 use crate::knobs;
 use crate::landing::{failed_checks, first_look_until, goes_back, precheck_before_review};
 use crate::model::{
-    DropReason, FailedCheck, FixOf, LandingState, Priority, StopScope, TaskKind, TaskSource,
-    TaskState,
+    DropReason, FailedCheck, FixOf, FixReason, PrecheckRule, Priority, StopScope, TaskKind,
+    TaskSource, TaskState,
 };
 use crate::payload::{
     Handoff, Investigated, InvestigationVerdict, Judged, JudgmentRecorded, TaskCreated,
@@ -25,13 +26,20 @@ use crate::state::{LandingRecord, NextRemoval, Repo, State, Task};
 pub(super) enum NoRound {
     /// It can still land by itself, or its row has ended.
     NotStuck,
-    /// See [`is_in_hand`] and [`goes_back`].
+    /// See [`is_in_hand`] and [`goes_back`]. A row that waits for a redesign has a
+    /// decision, which says so.
     InHand,
     /// It waits for a person, who has to know this.
     ForAPerson(String),
     /// A round starts once the STOP on the repairs ends. Until then a person
     /// has to know this.
     Stopped(String),
+}
+
+/// What a pull request needs now.
+pub(super) enum Due<'s> {
+    Round(Round),
+    Redesign(Redesign<'s>),
 }
 
 /// A row to start: a fix round, or an investigator.
@@ -78,9 +86,13 @@ struct Ladder<'s> {
 }
 
 /// What a pull request gets next.
-struct Next {
-    kind: TaskKind,
-    plan: Option<JudgmentId>,
+enum Next<'s> {
+    Row {
+        kind: TaskKind,
+        plan: Option<JudgmentId>,
+    },
+    /// No repair starts any more.
+    Redesign(Why<'s>),
 }
 
 impl<'s> Ladder<'s> {
@@ -113,14 +125,12 @@ impl<'s> Ladder<'s> {
             .count()
     }
 
-    /// `Err` with the reason when nothing starts by itself any more.
-    ///
     /// The last cycle ends with its investigator, or with the one round that this
     /// one hands its plan to (F6-J192).
-    fn next(&self) -> Result<Next, String> {
+    fn next(&self) -> Next<'s> {
         let round = |plan| {
             let kind = TaskKind::Fixer;
-            Ok(Next { kind, plan })
+            Next::Row { kind, plan }
         };
         if let Some(found) = self.found
             && let Judged::Investigation {
@@ -130,33 +140,26 @@ impl<'s> Ladder<'s> {
                 ..
             } = &found.judged
         {
-            let id = found.judgment_id;
-            if *verdict == InvestigationVerdict::NeedsRedesign {
-                let question = evidence.first().map_or("", String::as_str);
-                return Err(format!(
-                    "it needs a redesign, says {id}, and no other repair starts by itself. The \
-                     question to decide, in the words of the run: {}. `core judgment show {id}` \
-                     prints why",
-                    investigator::in_quotes(question)
-                ));
+            if *verdict == InvestigationVerdict::NeedsRedesign
+                && let Some(question) = evidence.first()
+            {
+                return Next::Redesign(Why::Asked { found, question });
             }
             if *handoff == Some(Handoff::Fixer) && self.since() == 0 {
-                return round(Some(id));
+                return round(Some(found.judgment_id));
             }
         }
         if self.investigators() >= knobs::PR_INVESTIGATORS_MAX {
-            let found = self.found.map_or_else(String::new, prints);
-            return Err(format!(
-                "it needs a redesign, because what {} investigators found did not repair it, and \
-                 no other repair starts by itself{found}",
-                self.investigators()
-            ));
+            return Next::Redesign(Why::Spent {
+                investigators: self.investigators(),
+                last: self.found,
+            });
         }
         if self.since() < knobs::FIX_ROUNDS_MAX {
             return round(None);
         }
         let kind = TaskKind::Investigator;
-        Ok(Next { kind, plan: None })
+        Next::Row { kind, plan: None }
     }
 
     /// The command that prints what the last investigator found, when nothing came
@@ -202,14 +205,15 @@ impl State {
     }
 }
 
-/// The row that the pull request needs now. What there is to repair is for
-/// [`repair_holds::to_repair`] to say.
-pub(super) fn due(state: &State, record: &LandingRecord) -> Result<Round, NoRound> {
+/// What the pull request needs now. What there is to repair is for
+/// [`repair_holds::to_repair`] to say. A redesign begins only where a round would: one
+/// that a person has in hand, or that no change of the code helps, needs no other plan.
+pub(super) fn due<'s>(state: &'s State, record: &'s LandingRecord) -> Result<Due<'s>, NoRound> {
     let owner = reviews::row(state, record)
         .filter(|_| repair_holds::is_stuck(record))
         .ok_or(NoRound::NotStuck)?;
     let repo = state.repos.get(&record.pr.repo).ok_or(NoRound::NotStuck)?;
-    if is_in_hand(state, record, owner) {
+    if owner.state == redesign::WAITS || is_in_hand(state, record, owner) {
         return Err(NoRound::InHand);
     }
     // The lander arms it again, now or after the end of a landing STOP. Or the next
@@ -220,10 +224,6 @@ pub(super) fn due(state: &State, record: &LandingRecord) -> Result<Round, NoRoun
         return Err(NoRound::InHand);
     }
     let ladder = Ladder::of(state, &record.pr);
-    let to_repair = || {
-        let to_repair = repair_holds::to_repair(state, record, repo);
-        to_repair.map_err(|hold| hold.words(&record.pr))
-    };
     let told = |why: String| {
         let way_out = state.can_unstick(owner.task_id).map_or_else(
             |_| String::new(),
@@ -235,27 +235,26 @@ pub(super) fn due(state: &State, record: &LandingRecord) -> Result<Round, NoRoun
         let (head, tried) = (&record.head_sha, ladder.tried());
         format!("{head} after {tried}: {why}{way_out}")
     };
-    let is_free = by_a_person(state, record).or_else(|| at_rest(state, &ladder.rows));
-    let over = |why| {
-        let by_hand = if record.state == LandingState::QueueFailed {
-            ". When the head needs no change, add it to the merge queue on GitHub: the core does not \
-             do it again"
-        } else {
-            ""
-        };
-        format!("{why}{by_hand}")
-    };
-    let next = is_free.map_or_else(|| ladder.next().map_err(over), Err);
+    let next = next(state, record, &ladder);
     let next = next.and_then(|next| {
-        let is_plain = next.kind == TaskKind::Fixer && next.plan.is_none();
-        let had_one = || had_its_round(&ladder.rows, record).filter(|_| is_plain);
-        let hold = refused(state, record, owner, repo, &ladder).or_else(had_one);
-        let (reason, why) = hold.map_or_else(to_repair, Err)?;
-        Ok((next, reason, why))
+        let repair = to_repair(state, record, owner, repo, &ladder, &next);
+        match (repair, next) {
+            (Ok(repair), next) => Ok((next, repair)),
+            (Err(why), Next::Row { .. }) => Err(why),
+            (Err(why), Next::Redesign(redesign)) => {
+                let found = redesign.found().map_or_else(String::new, prints);
+                let redesign = redesign.in_words();
+                Err(format!(
+                    "{redesign}, and the core does not ask for one now: {why}{found}"
+                ))
+            }
+        }
     });
-    let (Next { kind, plan }, reason, why) = next.map_err(|why| NoRound::ForAPerson(told(why)))?;
+    let (next, (reason, why)) = next.map_err(|why| NoRound::ForAPerson(told(why)))?;
     let scope = StopScope::Repairs;
-    if state.stop_is_on(&scope) {
+    if let Next::Row { kind, plan } = next
+        && state.stop_is_on(&scope)
+    {
         let next = match (kind, plan) {
             (TaskKind::Investigator, _) => "an investigator".to_owned(),
             (_, Some(plan)) => format!("a fix round for the plan of {plan}"),
@@ -265,10 +264,21 @@ pub(super) fn due(state: &State, record: &LandingRecord) -> Result<Round, NoRoun
         return Err(NoRound::Stopped(told(why)));
     }
     // The alerts stand through a restart. A run waits for the first answer of
-    // GitHub after it.
+    // GitHub after it, and so does a decision, because a person can have merged the
+    // pull request since.
     if !repair_holds::is_read(state, record) {
         return Err(NoRound::InHand);
     }
+    let (kind, plan) = match next {
+        Next::Row { kind, plan } => (kind, plan),
+        Next::Redesign(why) => {
+            return Ok(Due::Redesign(Redesign {
+                owner,
+                pr: Some((&record.pr, ladder.tried())),
+                why,
+            }));
+        }
+    };
     let fix = FixOf {
         task_id: owner.task_id,
         repo: record.pr.repo.clone(),
@@ -278,7 +288,76 @@ pub(super) fn due(state: &State, record: &LandingRecord) -> Result<Round, NoRoun
         checks: FailedCheck::list(failed_checks(state, record)),
         plan,
     };
-    Ok(Round { kind, fix, why })
+    Ok(Due::Round(Round { kind, fix, why }))
+}
+
+/// What comes after the rows of the pull request, or why nothing does before a person
+/// did something.
+fn next<'s>(
+    state: &'s State,
+    record: &LandingRecord,
+    ladder: &Ladder<'s>,
+) -> Result<Next<'s>, String> {
+    if let Some(why) = by_a_person(state, record) {
+        return Err(why);
+    }
+    let mut rows = ladder.rows.iter();
+    let dead = rows.find_map(|(row, _)| {
+        let found = investigator::found_of_the_task(state, row)?;
+        Some(Why::Deaths { row, found })
+    });
+    if let Some(why) = dead {
+        return Ok(Next::Redesign(why));
+    }
+    at_rest(state, &ladder.rows).map_or_else(|| Ok(ladder.next()), Err)
+}
+
+/// What there is to repair on the pull request, in words too, or why nothing goes on.
+fn to_repair(
+    state: &State,
+    record: &LandingRecord,
+    owner: &Task,
+    repo: &Repo,
+    ladder: &Ladder<'_>,
+    next: &Next<'_>,
+) -> Result<(FixReason, String), String> {
+    // Why the lander would not take the head, whatever its checks say. It can be the
+    // push of somebody else, or a draft, so whoever made it so goes on with it. A run
+    // that died can have pushed too, and none that dies says what it left. So after
+    // deaths the question comes also when a person pushed, and `pr-pushed` stands.
+    let is_of_deaths = matches!(next, Next::Redesign(Why::Deaths { .. }));
+    let refused = precheck_before_review(state, record, owner, repo).err();
+    let refused = refused.filter(|(rule, _)| !is_of_deaths || *rule != PrecheckRule::P1);
+    let hold = match (refused, next) {
+        (Some((_, fact)), Next::Redesign(_)) => Some(fact),
+        (Some((_, fact)), Next::Row { .. }) => {
+            let found = ladder.not_acted_on();
+            Some(format!("none starts, because {fact}{found}"))
+        }
+        (
+            None,
+            Next::Row {
+                kind: TaskKind::Fixer,
+                plan: None,
+            },
+        ) => had_its_round(&ladder.rows, record),
+        (None, _) => None,
+    };
+    let to_repair = || {
+        let to_repair = repair_holds::to_repair(state, record, repo);
+        to_repair.map_err(|hold| hold.words(&record.pr))
+    };
+    hold.map_or_else(to_repair, Err)
+}
+
+/// The first redesign that a pull request needs now.
+pub(super) fn redesign(state: &State) -> Option<Redesign<'_>> {
+    state.landings.iter().find_map(|record| {
+        let Due::Redesign(redesign) = due(state, record).ok()? else {
+            return None;
+        };
+        Some(redesign)
+    })
 }
 
 /// A person who drops a round wants no other one, also when it had no run
@@ -321,20 +400,6 @@ fn had_its_round(rows: &[(&Task, &FixOf)], record: &LandingRecord) -> Option<Str
     Some(format!("{} was for this head already", row.task_id))
 }
 
-/// Why the lander would not take the head, whatever its checks say. It can be
-/// the push of somebody else, or a draft, so whoever made it so goes on with it.
-fn refused(
-    state: &State,
-    record: &LandingRecord,
-    owner: &Task,
-    repo: &Repo,
-    ladder: &Ladder<'_>,
-) -> Option<String> {
-    let (_, fact) = precheck_before_review(state, record, owner, repo).err()?;
-    let found = ladder.not_acted_on();
-    Some(format!("none starts, because {fact}{found}"))
-}
-
 /// Names what an investigator of the pull request found, for the alert on a head that
 /// the lander refuses. Empty when a round began after it.
 pub(super) fn found_for_a_person(state: &State, pr: &PrRef) -> String {
@@ -345,7 +410,9 @@ pub(super) fn found_for_a_person(state: &State, pr: &PrRef) -> String {
 /// cannot repeat: from then on the pull request is in hand, and the row counts.
 pub(crate) fn start(state: &State) -> Batch {
     let round = state.landings.iter().find_map(|record| {
-        let round = due(state, record).ok()?;
+        let Ok(Due::Round(round)) = due(state, record) else {
+            return None;
+        };
         Some((state.tasks.get(&round.fix.task_id)?, round))
     });
     let Some((owner, Round { kind, fix, why })) = round else {

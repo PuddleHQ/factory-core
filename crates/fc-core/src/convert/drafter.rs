@@ -4,6 +4,7 @@
 use super::files::{FILE_MAX, Files, brief_file, brief_text, what_is_beside, whose};
 use super::prompt::quote;
 use super::schema::{list, object, text};
+use super::tried::tried_file;
 use super::wire_name;
 use fc_domain::brief::Brief;
 use fc_domain::decision::{
@@ -12,7 +13,7 @@ use fc_domain::decision::{
 };
 use fc_domain::model::{Priority, TaskKind, TaskState};
 use fc_domain::state::{State, Task, Wait};
-use fc_domain::{DecisionId, JobId, OptionId, RepoName, TaskId, knobs};
+use fc_domain::{DecisionId, JobId, OptionId, RepoName, knobs};
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::{judged, link};
 use serde_json::{Map, Value, json};
@@ -26,10 +27,11 @@ const WAITING_TASKS: &str = "waiting-tasks.txt";
 const FINDINGS: &str = "findings.txt";
 const EARLIER_DRAFT: &str = "earlier-draft.txt";
 const OTHER_DECISIONS: &str = "other-decisions.txt";
+const TRIED: &str = "tried.txt";
 
 /// The most bytes of a question or of the text of a task in a list, so that the
 /// list has room for many.
-const LISTED_QUESTION_MAX: usize = 1_000;
+pub(super) const LISTED_QUESTION_MAX: usize = 1_000;
 const LISTED_TASK_MAX: usize = 8_000;
 /// The most bytes of the brief of a task that the decision waited for. With what the
 /// task found and what a person proposed, the newest one always has room in the file.
@@ -271,16 +273,28 @@ impl<'a> Order<'a> {
     }
 
     /// The task that a redesign replaces: it closes, and does not start again.
-    fn replaced(&self) -> Option<TaskId> {
+    pub(super) fn replaced(&self) -> Option<&'a Task> {
         let is_redesign = self.decision.asked.source == DecisionSource::Redesign;
-        let task = self.task().filter(|_| is_redesign);
-        task.map(|task| task.task_id)
+        self.task().filter(|_| is_redesign)
+    }
+
+    /// The first words of the page, on where the question comes from.
+    pub(super) fn who_asks(&self) -> String {
+        self.replaced().map_or_else(
+            || "A run of the factory met a question that it could not settle by itself.".to_owned(),
+            |task| {
+                format!(
+                    "The factory could not finish the task {} by itself, and asks how its work goes on.",
+                    task.task_id
+                )
+            },
+        )
     }
 
     /// The tasks that need the decision: the ones that start once an option is
     /// chosen, and then the ones at work.
     fn needed_by(&self) -> Vec<&'a Task> {
-        let replaced = self.replaced();
+        let replaced = self.replaced().map(|task| task.task_id);
         let rows = self.state.rows_that_need(&self.draft.decision_id);
         let mut rows: Vec<&Task> = rows.filter(|row| Some(row.task_id) != replaced).collect();
         rows.sort_by_key(|row| row.state == TaskState::Running);
@@ -335,10 +349,15 @@ pub(super) fn about_the_question(order: Order<'_>) -> Files {
         question_file(order.decision),
     );
     if let Some(task) = order.task() {
+        let what = if order.replaced().is_some() {
+            "the task that the chosen option replaces"
+        } else {
+            "the task in which the question came up"
+        };
         files.add_cut(
             TASK,
-            "the task in which the question came up, with its area, its tags and its goal",
-            task_file(task, "the task in which the question came up"),
+            &format!("{what}, with its area, its tags and its goal"),
+            task_file(task, what),
         );
         if task.brief != Brief::default() {
             files.add_cut(
@@ -347,6 +366,14 @@ pub(super) fn about_the_question(order: Order<'_>) -> Files {
                 brief_file(&format!("The brief of {}", task.task_id), &task.brief),
             );
         }
+    }
+    if let Some(text) = tried_file(order) {
+        files.add(
+            TRIED,
+            "what was tried on that task: its pull requests with each repair, what was found of the \
+             runs that died, and the redesigns before this one",
+            text,
+        );
     }
     let needed_by = order.needed_by();
     if !needed_by.is_empty() {
@@ -479,7 +506,7 @@ fn render_prompt(order: Order<'_>, list: &str, has_others: bool) -> String {
     };
     format!(
         "# Write draft {draft_no} of decision {id}\n\n\
-         A run of the factory met a question that it could not settle by itself. The factory keeps \
+         {who_asks} The factory keeps \
          such a question as a decision: the question, two or more options, and the option that is \
          recommended. Write that entry for {id}. That is the whole job. You decide nothing: you \
          propose, and the rules below say who decides.\n\n\
@@ -487,7 +514,7 @@ fn render_prompt(order: Order<'_>, list: &str, has_others: bool) -> String {
          The directory `{checkout}` holds the newest state of {repo}. Read it with Read, \
          Glob and Grep. You have no shell and no network.\n\n\
          {beside}\
-         {duplicates}{earlier}{found}{happens}\
+         {duplicates}{tried}{earlier}{found}{happens}\
          ## Write for a person\n\n\
          A person reads `question`, each `title`, `summary` and `why`, and `recommendation_why`, and \
          often nothing else. That person knows what the product is for. They have not read the \
@@ -504,8 +531,53 @@ fn render_prompt(order: Order<'_>, list: &str, has_others: bool) -> String {
         checkout = judged::CHECKOUT,
         repo = order.repo,
         beside = what_is_beside(list),
+        who_asks = order.who_asks(),
+        tried = what_was_tried(order),
         happens = what_happens(order),
         entry = the_entry(order),
+    )
+}
+
+/// The section of a redesign. An option without a row is refused, so it says how one
+/// goes on as before.
+fn what_was_tried(order: Order<'_>) -> String {
+    let Some(task) = order.replaced() else {
+        return String::new();
+    };
+    let task_id = task.task_id;
+    format!(
+        "## What was tried\n\n\
+         Read `{TASK}` and `{TRIED}` first. They say what {task_id} is for, what was tried on it, and \
+         what the runs found that looked into it. Find out why that was not enough, and check it \
+         against the code. Each option is another way to what {task_id} is for, or to the part of it \
+         that matters most. No option repeats what was tried in vain, unless it says what its runs do \
+         in another way.\n\n\
+         {as_before}\
+         - To give the work up is no option here. A person can drop {task_id} without one.\n\n",
+        as_before = going_on_as_before(task),
+    )
+}
+
+fn going_on_as_before(task: &Task) -> String {
+    let (task_id, branch) = (task.task_id, task.branch());
+    if task.kind == TaskKind::Research {
+        return format!(
+            "- To go on as before is an option too, when somebody could want that. It has one row of \
+             the kind `research`. The `text` of that row says what {task_id} has to find out, and what \
+             the run does in another way than the runs before it.\n\
+             - A run of {task_id} changes nothing in the repo, so it left no branch. A new row knows of \
+             those runs only what its `text` says.\n"
+        );
+    }
+    format!(
+        "- To go on as before is an option too, when somebody could want that. It has one row of the \
+         kind `worker`. The `text` of that row says that its work goes on from the branch `{branch}`: \
+         its run fetches that branch from `origin` and merges it into its own. It also says \
+         what is still wrong there, and what the run does in another way than the runs before it.\n\
+         - An option can use a part of that work in the same way. The branch stays, and a row that \
+         does not name it starts from the integration branch, without the work of {task_id}. When \
+         `{TRIED}` says that the head of a pull request can be the work of a person, each option says \
+         in its `summary` whether it uses that work.\n"
     )
 }
 
@@ -555,7 +627,8 @@ fn the_entry(order: Order<'_>) -> String {
         "To leave things as they are is an option too, when somebody could want that. `rows` is \
          empty when the answer itself is enough."
     };
-    let replaced = order.replaced().map_or_else(String::new, |task_id| {
+    let replaced = order.replaced().map_or_else(String::new, |task| {
+        let task_id = task.task_id;
         format!(
             " `{task_id}` does not start again: it closes once an option is chosen. So the rows of \
              each option hold all of its work that is still to do, and no `deps` names `{task_id}` or \
@@ -563,8 +636,8 @@ fn the_entry(order: Order<'_>) -> String {
         )
     });
     let replaces_research = order
-        .task()
-        .filter(|task| order.replaced().is_some() && task.kind == TaskKind::Research);
+        .replaced()
+        .filter(|task| task.kind == TaskKind::Research);
     let of_research = replaces_research.map_or_else(String::new, |task| {
         format!(
             " `{}` is a `research` task, and other tasks can wait for what it finds. So the first row \
@@ -668,11 +741,16 @@ pub(super) fn quoted_list<'t>(items: impl IntoIterator<Item = &'t str>) -> Strin
 
 pub(super) fn question_file(decision: &Decision) -> String {
     let asked = &decision.asked;
+    let text = if asked.source == DecisionSource::Redesign {
+        "text of the factory, or of a run that looked into the task"
+    } else {
+        "text of the run that raised it"
+    };
     format!(
         "The question of {}, as it was raised. {}\n\nquestion:\n{}what was said about it:\n{}\
          options that were seen:\n{}",
         asked.decision_id,
-        whose("text of the run that raised it"),
+        whose(text),
         quote(&asked.question),
         quote(&asked.context),
         quoted_list(asked.options_seen.iter().map(String::as_str)),

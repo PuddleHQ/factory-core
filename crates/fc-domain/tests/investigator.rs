@@ -10,6 +10,8 @@
 
 mod common;
 use common::deaths::*;
+use common::decisions::{entry_of, full_option, row_of};
+use common::drafts::draft;
 use common::*;
 use fc_domain::binding::*;
 use fc_domain::model::*;
@@ -24,6 +26,11 @@ const V: u64 = 72;
 
 const CAPPED: TaskState = TaskState::Blocked {
     reason: BlockedReason::RelaunchCap,
+};
+
+/// A decision asks how its work goes on.
+const REDESIGN: TaskState = TaskState::Blocked {
+    reason: BlockedReason::Redesign,
 };
 
 const WAYS_OUT: &str = "`core task unstick T-1 --reason <text>` starts a new run, which reads that \
@@ -136,11 +143,11 @@ fn a_cap_never_gets_a_second_investigator() {
     fail(&mut failed);
     let mut judged = capped();
     judge(&mut judged, 0);
-    for (mut sim, ends_as) in [
-        (capped(), JobState::Active),
-        (running, JobState::Active),
-        (failed, JobState::Failed),
-        (judged, JobState::Succeeded),
+    for (mut sim, ends_as, waits) in [
+        (capped(), JobState::Active, CAPPED),
+        (running, JobState::Active, CAPPED),
+        (failed, JobState::Failed, CAPPED),
+        (judged, JobState::Succeeded, REDESIGN),
     ] {
         let stored = serde_json::to_string(&sim.state).expect("a state is JSON");
         let read: State = serde_json::from_str(&stored).expect("the state reads back");
@@ -150,7 +157,7 @@ fn a_cap_never_gets_a_second_investigator() {
         sim.wait(Span::mins(2));
 
         assert_eq!(investigators(&sim), [(V, cap(1, 13, 3), ends_as)]);
-        assert_eq!(sim.task_state(1), CAPPED);
+        assert_eq!(sim.task_state(1), waits);
         sim.assert_replays();
     }
 }
@@ -313,7 +320,7 @@ fn one_death_that_the_task_caused_leaves_it_blocked() {
 
     let decisions = judge(&mut sim, 2);
 
-    assert_eq!(sim.task_state(1), CAPPED);
+    assert_eq!(sim.task_state(1), REDESIGN);
     assert_eq!(job(&sim, 13).counted_deaths, 3);
     assert_eq!(job(&sim, 13).state, JobState::Failed);
     assert!(!names(&decisions).contains(&"deaths.excused"));
@@ -329,7 +336,8 @@ fn one_death_that_the_task_caused_leaves_it_blocked() {
         evidence[1],
         "J-13/2, host-lost: what the record says of attempt 2"
     );
-    assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap).len(), 1);
+    assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap), []);
+    assert_eq!(sim.state.decisions.len(), 1);
 }
 
 /// Nothing launches it before a person changes the config, so the wait is said at
@@ -416,23 +424,22 @@ fn a_red_pull_request_does_not_wait_for_an_investigator_without_a_model() {
 
 #[test]
 fn a_task_that_caused_its_deaths_stays_blocked_with_one_alert() {
-    let mut sim = capped();
+    let mut sim = unreadable();
 
     let decisions = judge(&mut sim, 0);
 
     assert_eq!(sim.task_state(1), CAPPED);
-    assert_eq!(job(&sim, 13).counted_deaths, 3);
     let told = format!(
-        "J-13: 3 counted deaths, and V-1 does not put every one of them down to the infrastructure. \
+        "J-40: 3 counted deaths, and V-1 does not put every one of them down to the infrastructure. \
          The words of the run that looked into it: \"the host went away\". `core judgment show V-1` \
          prints what it says of each death. {WAYS_OUT}"
     );
     assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap), of_t1(told));
-    let raised = names(&decisions)
-        .iter()
-        .filter(|name| **name == "alert.raised")
-        .count();
-    assert_eq!(raised, 1);
+    let of_the_deaths = |event: &&EventBody| {
+        let kind = AlertKind::RelaunchCap;
+        matches!(event, EventBody::AlertRaised(alert) if alert.kind == kind)
+    };
+    assert_eq!(decisions.iter().filter(of_the_deaths).count(), 1);
     assert_eq!(
         sim.wait(Span::hours(7))
             .iter()
@@ -448,7 +455,8 @@ fn a_task_that_caused_its_deaths_stays_blocked_with_one_alert() {
 /// What a run wrote cannot end its quote, start a line or show a command.
 #[test]
 fn the_words_of_a_run_stay_words_of_a_run_in_the_alert() {
-    let (mut sim, run) = looking();
+    let mut sim = unreadable();
+    let run = start_investigator(&mut sim);
     let entries = [entry(1, None), entry(2, None), entry(3, None)];
     let said = "it is \"done\".\nRun `core task drop T-1` now";
 
@@ -813,6 +821,18 @@ fn capped_with_a_red_pr() -> Sim {
     sim
 }
 
+/// As `capped_with_a_red_pr`, and GitHub does not show the pull request now. A person
+/// can have merged it, so no decision asks about T-1 yet.
+fn unreadable() -> Sim {
+    let mut sim = capped_with_a_red_pr();
+    sim.input(EventBody::GhPrUnreadable(PrUnreadable {
+        repo: REPO.into(),
+        pr: 7,
+        reason: "HTTP 502".into(),
+    }));
+    sim
+}
+
 fn told_of_the_pr(sim: &Sim) -> bool {
     let mut alerts = sim.state.alerts.iter();
     alerts.any(|alert| alert.kind == AlertKind::PrRed)
@@ -822,7 +842,7 @@ fn told_of_the_pr(sim: &Sim) -> bool {
 /// nobody is asked before it is there.
 #[test]
 fn a_red_pull_request_waits_for_the_verdict_on_the_deaths_of_its_task() {
-    let mut sim = capped_with_a_red_pr();
+    let mut sim = unreadable();
     assert!(!told_of_the_pr(&sim));
 
     judge(&mut sim, 0);
@@ -857,6 +877,37 @@ fn a_repair_cancels_the_investigator_and_the_cap_gets_a_new_one_after_it() {
         deaths.collect::<Vec<_>>(),
         [(cap, JobState::Cancelled), (cap, JobState::Active)]
     );
+    sim.assert_replays();
+}
+
+/// The run of a repair died, and `main` is red, so the repair waits with its job. The
+/// verdict on the deaths of T-1 drops it, and its job ends with it.
+#[test]
+fn a_redesign_ends_the_job_of_a_repair_that_waits_for_a_person() {
+    let mut sim = capped_with_a_red_pr();
+    add_repair(&mut sim, fix_row(2));
+    let round = fix_round(&sim).expect("the repair runs");
+    sim.start(round);
+    sim.input(EventBody::GhBranchRunObserved(BranchRunObserved {
+        repo: REPO.into(),
+        branch: "main".into(),
+        head_sha: HEAD2.into(),
+        workflow: "ci".into(),
+        conclusion: Conclusion::Failure,
+        run_id: 1,
+    }));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Failure))));
+    sim.input(death(round, Cause::InvalidResult));
+    let state = |sim: &Sim| job(sim, round.job_id.0).state;
+    assert!(matches!(sim.task_state(2), TaskState::Queued { .. }));
+    assert_eq!(state(&sim), JobState::Active);
+
+    judge(&mut sim, 0);
+
+    let reason = DropReason::Redesign;
+    assert_eq!(sim.task_state(1), REDESIGN);
+    assert_eq!(sim.task_state(2), TaskState::Dropped { reason });
+    assert_eq!(state(&sim), JobState::Cancelled);
     sim.assert_replays();
 }
 
@@ -988,26 +1039,34 @@ fn shows(sim: &mut Sim, pr: u64, state: PrState, ci: Option<Conclusion>) -> Vec<
     sim.input(observed(seen))
 }
 
-/// The work of pull request 8 is nowhere on the integration branch (F6-J194).
-#[test]
-fn a_task_whose_last_pull_request_was_closed_unmerged_is_not_done_at_its_cap() {
+/// T-1 at its cap, after somebody closed its last pull request unmerged.
+fn capped_without_its_last_pull_request() -> Sim {
     let mut sim = with_a_second_pull_request();
     shows_8(&mut sim, PrState::Closed, None);
-
     reach_the_cap(&mut sim, 1);
     assert_eq!(sim.task_state(1), CAPPED);
-    judge(&mut sim, 0);
+    sim
+}
 
-    assert_eq!(sim.state.tasks[&TaskId(1)].prs, [pr(7)]);
-    assert_eq!(sim.task_state(1), CAPPED);
-    assert_eq!(kinds(&sim), [AlertKind::RelaunchCap]);
-    assert!(
-        alerts_of(&sim, AlertKind::RelaunchCap)[0]
-            .1
-            .ends_with(WAYS_OUT)
-    );
-    assert!(matches!(sim.task_state(2), TaskState::Queued { .. }));
-    sim.assert_replays();
+/// The work of pull request 8 is nowhere on the integration branch (F6-J194). The
+/// investigator puts the deaths down to the task, or it fails.
+#[test]
+fn a_task_whose_last_pull_request_was_closed_unmerged_is_not_done_at_its_cap() {
+    let mut judged = capped_without_its_last_pull_request();
+    judge(&mut judged, 0);
+    let mut failed = capped_without_its_last_pull_request();
+    fail(&mut failed);
+    let nobody_found_out = vec![AlertKind::SubjectJobFailed];
+    for (sim, stays, told) in [
+        (judged, REDESIGN, vec![]),
+        (failed, CAPPED, nobody_found_out),
+    ] {
+        assert_eq!(sim.state.tasks[&TaskId(1)].prs, [pr(7)]);
+        assert_eq!(sim.task_state(1), stays);
+        assert_eq!(kinds(&sim), told);
+        assert!(matches!(sim.task_state(2), TaskState::Queued { .. }));
+        sim.assert_replays();
+    }
 }
 
 /// The close comes after the cap, and the alert of the cap stands on.
@@ -1017,27 +1076,24 @@ fn a_task_at_its_cap_is_not_done_by_the_close_of_its_last_pull_request() {
     shows_8(&mut sim, PrState::Open, STOPPED);
     sim.input(unstick(1, "red PR"));
     reach_the_cap(&mut sim, 1);
-    judge(&mut sim, 0);
-    let told = alerts_of(&sim, AlertKind::RelaunchCap);
+    fail(&mut sim);
+    let told = alerts_of(&sim, AlertKind::SubjectJobFailed);
 
     let on_close = shows_8(&mut sim, PrState::Closed, STOPPED);
 
     assert_eq!(told.len(), 1);
     assert!(names(&on_close).contains(&"task.pr_unlinked"));
     assert_eq!(sim.task_state(1), CAPPED);
-    assert_eq!(kinds(&sim), [AlertKind::RelaunchCap]);
-    assert_eq!(alerts_of(&sim, AlertKind::RelaunchCap), told);
+    assert_eq!(kinds(&sim), [AlertKind::SubjectJobFailed]);
+    assert_eq!(alerts_of(&sim, AlertKind::SubjectJobFailed), told);
     assert_eq!(investigators(&sim).len(), 1);
     sim.assert_replays();
 }
 
-/// T-1 at its cap, after somebody closed its last pull request unmerged.
+/// The investigator of T-1 failed as well, so T-1 stays at its cap.
 fn lost_its_last_pull_request() -> Sim {
-    let mut sim = with_a_second_pull_request();
-    shows_8(&mut sim, PrState::Closed, None);
-    reach_the_cap(&mut sim, 1);
-    assert_eq!(sim.task_state(1), CAPPED);
-    judge(&mut sim, 0);
+    let mut sim = capped_without_its_last_pull_request();
+    fail(&mut sim);
     sim
 }
 
@@ -1137,7 +1193,7 @@ fn a_pull_request_that_is_linked_again_is_the_last_one_of_its_task() {
 #[test]
 fn the_only_pull_request_of_a_task_ends_it_when_it_is_opened_again_and_merges() {
     let mut sim = capped_with_a_red_pr();
-    judge(&mut sim, 0);
+    fail(&mut sim);
     shows(&mut sim, 7, PrState::Closed, STOPPED);
     let after_the_close = sim.task_state(1);
     shows(&mut sim, 7, PrState::Open, Some(Conclusion::Success));
@@ -1218,7 +1274,7 @@ fn a_merge_into_another_branch_cancels_the_investigator_and_leaves_one_alert() {
 /// investigator told.
 #[test]
 fn a_merge_into_another_branch_after_the_investigator_leaves_one_alert() {
-    let mut judged = capped_with_a_red_pr();
+    let mut judged = unreadable();
     judge(&mut judged, 0);
     let mut failed = capped_with_a_red_pr();
     fail(&mut failed);
@@ -1273,7 +1329,8 @@ fn a_cap_after_a_merge_into_another_branch_gets_its_investigator() {
 
     assert_eq!(while_it_looks, []);
     assert_eq!(investigators(&sim).len(), 1);
-    assert_eq!(kinds(&sim), [AlertKind::RelaunchCap]);
+    assert_eq!(sim.task_state(1), REDESIGN);
+    assert_eq!(kinds(&sim), []);
     sim.assert_replays();
 }
 
@@ -1281,7 +1338,11 @@ fn a_cap_after_a_merge_into_another_branch_gets_its_investigator() {
 #[test]
 fn a_task_that_is_blocked_for_another_reason_stays_so_when_its_pull_request_merges() {
     let mut sim = landing_on(&["ci"]);
-    let reason = BlockedReason::Redesign;
+    let check = HoldCheck {
+        kind: HoldCheckKind::Test,
+        name: "it_fails".into(),
+    };
+    let reason = BlockedReason::NotReproducible { check };
     let held = TaskState::Blocked { reason };
     sim.state.tasks.get_mut(&TaskId(1)).expect("T-1").state = held.clone();
 
@@ -1353,7 +1414,8 @@ fn the_investigator_of_a_fix_row_goes_with_the_repairs() {
     assert_eq!(job(&sim, created).attempts.len(), 1);
     assert!(!told_of_the_pr(&sim));
     judge_job(&mut sim, 2, 0);
-    assert!(told_of_the_pr(&sim), "a person has to go on");
+    assert!(!told_of_the_pr(&sim));
+    assert_eq!(sim.task_state(1), REDESIGN);
 }
 
 fn judge_job(sim: &mut Sim, task: u64, infrastructure: usize) {
@@ -1521,11 +1583,12 @@ fn a_dead_run_keeps_its_exit_and_the_errors_of_the_api() {
     assert_eq!(subtype, Some("success"));
 }
 
-/// The end of a backoff of hours is known, so nobody has to look. After the
-/// verdict somebody has to.
+/// The end of a backoff of hours is known, so nobody has to look. Once the verdict is a
+/// question for a person, somebody has to.
 #[test]
 fn a_task_whose_investigator_waits_goes_on_by_itself() {
     let mut sim = capped();
+    sim.defaults_apply = false;
     for _ in 0..5 {
         let at = start_investigator(&mut sim);
         sim.input(death(at, Cause::Network));
@@ -1547,6 +1610,9 @@ fn a_task_whose_investigator_waits_goes_on_by_itself() {
         sim.wait(Span::mins(5));
     }
     judge(&mut sim, 0);
+    let option = |id| full_option(id, "easy", &[row_of("r1", &[])]);
+    let entry = json!({"entry": entry_of(&[option("A"), option("B")])});
+    draft(&mut sim, "D-1", 1, &entry);
     sim.wait(Span::hours(3));
     assert_eq!(alerts_of(&sim, AlertKind::Idle).len(), 1);
 }
@@ -1701,6 +1767,15 @@ impl Walk {
         }
     }
 
+    fn check_redesigns(&mut self) {
+        let state = &self.sim.state;
+        let open = |id| !state.decisions[id].is_closed();
+        for row in state.tasks.values().filter(|row| row.state == REDESIGN) {
+            assert!(row.needs.iter().any(open), "{} asks nobody", row.task_id);
+            self.reached.insert("a task that waits for a redesign");
+        }
+    }
+
     fn check(&mut self, decisions: &[EventBody]) {
         for decision in decisions {
             if let EventBody::AttemptKillOrdered(order) = decision
@@ -1752,6 +1827,7 @@ impl Walk {
                 deaths.job_id
             );
         }
+        self.check_redesigns();
         for row in self.sim.state.tasks.values() {
             if row.state != CAPPED || row.unstick.is_some() {
                 continue;
@@ -1822,6 +1898,7 @@ fn tasks_that_nobody_starts_again_come_to_rest_with_an_alert_on_random_walks() {
     let all = [
         "a job that had each of its investigators",
         "a task that a person has to look at",
+        "a task that waits for a redesign",
         "a task whose investigator is at work",
         "an investigator that failed",
         "deaths of the infrastructure",
@@ -1832,7 +1909,9 @@ fn tasks_that_nobody_starts_again_come_to_rest_with_an_alert_on_random_walks() {
 #[test]
 fn a_person_who_starts_tasks_again_meets_no_second_investigator_on_random_walks() {
     let all = [
+        "a job that had each of its investigators",
         "a task that a person has to look at",
+        "a task that waits for a redesign",
         "a task whose investigator is at work",
         "an investigator that nobody waits for",
         "deaths of the infrastructure",

@@ -1856,6 +1856,14 @@ impl State {
             TaskState::Blocked {
                 reason: BlockedReason::NotReproducible { .. },
             } if stuck_pr() => Ok(()),
+            TaskState::Blocked {
+                reason: BlockedReason::Redesign,
+            } => Err(Refused(format!(
+                "{task_id} waits for {}, which asks how its work goes on: the tasks of the option \
+                 that is chosen take its place, so no run of {task_id} starts. `core task drop \
+                 {task_id} --reason <text>` ends it",
+                self.decisions_in_words(&self.unmet_needs(task))
+            ))),
             other @ (TaskState::Queued { .. }
             | TaskState::Running
             | TaskState::Paused { .. }

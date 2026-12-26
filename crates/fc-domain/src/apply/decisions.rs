@@ -3,8 +3,8 @@
 //! id that no decision has.
 
 use crate::decision::{
-    ClosedAs, Dates, Decision, DecisionState, Draft, Flag, HeldFor, Hold, HoldCause, Mark,
-    MarkedBy, NoOption, Person, Rating, RulingSource,
+    ClosedAs, Dates, Decision, DecisionSource, DecisionState, DecisionSubject, Draft, Flag,
+    HeldFor, Hold, HoldCause, Mark, MarkedBy, NoOption, Person, Rating, RulingSource,
 };
 use crate::ids::{DecisionId, JobId};
 use crate::model::RulingRef;
@@ -14,6 +14,7 @@ use crate::payload::{
     DecisionWithdrawn, Judged, JudgmentFlagged, JudgmentRecorded,
 };
 use crate::state::State;
+use std::collections::btree_map::Entry;
 
 impl State {
     /// The decision, unless it is closed: nothing reopens one (§2).
@@ -21,9 +22,13 @@ impl State {
         self.decisions.get_mut(id).filter(|d| !d.is_closed())
     }
 
+    /// The task that a redesign is about needs the decision from here on (flow 2 §6).
     pub(super) fn decision_raised(&mut self, seq: u64, e: &DecisionRaised) {
         let now = self.now;
-        let raised = || Decision {
+        let Entry::Vacant(place) = self.decisions.entry(e.decision_id.clone()) else {
+            return;
+        };
+        place.insert(Decision {
             asked: e.clone(),
             raised_seq: seq,
             state: DecisionState::Raised,
@@ -42,10 +47,13 @@ impl State {
                 defaulted: None,
                 closed: None,
             },
-        };
-        self.decisions
-            .entry(e.decision_id.clone())
-            .or_insert_with(raised);
+        });
+        if let (DecisionSource::Redesign, Some(DecisionSubject::Task { task_id })) =
+            (e.source, &e.subject)
+            && let Some(row) = self.tasks.get_mut(task_id)
+        {
+            row.needs.push(e.decision_id.clone());
+        }
     }
 
     pub(super) fn decision_redraft(&mut self, e: &DecisionRedraft) {
@@ -220,7 +228,7 @@ impl State {
             // The needs would wait for a ruling that can never come.
             ClosedAs::Superseded { by } if *by == e.decision_id || !self.can_rule(by) => return,
             ClosedAs::Superseded { by } => Some(by),
-            ClosedAs::OriginalDropped | ClosedAs::RulingReplaced => None,
+            ClosedAs::OriginalDropped | ClosedAs::OriginalDone | ClosedAs::RulingReplaced => None,
         };
         self.close(&e.decision_id, NoOption::Closed(e.closed_as.clone()), by);
     }

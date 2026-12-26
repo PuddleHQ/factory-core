@@ -10,8 +10,8 @@
 //! payload a log already holds (`tests/refusal_texts.rs`).
 
 use crate::decision::{
-    Bounded, BoundedEntry, Decision, DecisionOption, DecisionSource, DecisionSubject, Entry,
-    IrreversibleClass, NoDuplicate, OptionRow, Rating, RowGoal, TooLong, UndoPlan, Words, is_word,
+    Bounded, BoundedEntry, Decision, DecisionOption, DecisionSource, Entry, IrreversibleClass,
+    NoDuplicate, OptionRow, Rating, RowGoal, TooLong, UndoPlan, Words, is_word,
 };
 use crate::edges::EdgeState;
 use crate::ids::{DecisionId, GoalId, OptionId, TaskId};
@@ -673,32 +673,31 @@ impl<'s> Check<'s> {
         let Some(task_id) = task_id.filter(|id| self.state.tasks.contains_key(id)) else {
             return Some("is neither the `key` of a row in the same list nor the id of a task");
         };
-        // Where the edge of the row ends once the option is carried out.
-        let task_id = self.state.last_successor(task_id);
-        if self.replaced().is_some_and(|replaced| {
-            let waits_for = self.state.waits_for(task_id);
-            waits_for.contains(&replaced)
+        // Where the edge of the row ends once the option is carried out: at each row of
+        // the option when a redesign replaced the task.
+        let ends_at = self.state.followed_by(task_id);
+        if self.decision.redesign_of().is_some_and(|replaced| {
+            let mut ends_at = ends_at.iter();
+            ends_at.any(|task_id| self.state.waits_for(*task_id).contains(&replaced))
         }) {
             return Some(
                 "is the task that this redesign replaces, or waits for it: that task closes once \
                  an option is chosen, and its work goes to the rows of the option",
             );
         }
-        (self.state.edge_state(task_id, Until::Done) == EdgeState::Lost)
-            .then_some("has ended without its work, and no other task does it")
-    }
-
-    /// The task that a redesign is about, which closes in favour of the rows.
-    fn replaced(&self) -> Option<TaskId> {
-        let asked = &self.decision.asked;
-        let DecisionSubject::Task { task_id } = asked.subject.as_ref()?;
-        (asked.source == DecisionSource::Redesign).then_some(*task_id)
+        let is_lost = |task_id: &TaskId| {
+            let edge = self.state.edge_state(*task_id, Until::Done);
+            edge == EdgeState::Lost
+        };
+        let is_lost = ends_at.iter().any(is_lost);
+        is_lost.then_some("has ended without its work, and no other task does it")
     }
 
     /// Whether the rows take the place of a `research` task. The tasks that wait for
     /// that one then wait for the first row, and for its findings (F2-J3).
     fn replaces_research(&self) -> bool {
-        let replaced = self.replaced().and_then(|id| self.state.tasks.get(&id));
+        let replaced = self.decision.redesign_of();
+        let replaced = replaced.and_then(|id| self.state.tasks.get(&id));
         replaced.is_some_and(|task| task.kind == TaskKind::Research)
     }
 

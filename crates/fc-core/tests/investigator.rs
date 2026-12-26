@@ -289,6 +289,31 @@ fn the_prompt_is_the_golden_one() {
     assert_eq!(sent.names(), names);
 }
 
+/// The option replaces the task whose pull request the row repairs, and not the row.
+#[test]
+fn the_deaths_of_a_repair_ask_about_the_task_that_it_repairs() {
+    let mut core = full();
+    core.state.tasks.get_mut(&TaskId(1)).expect("T-1").fix_of = Some(FixOf {
+        task_id: TaskId(2),
+        repo: REPO.into(),
+        pr: 7,
+        head_sha: "d1".into(),
+        reason: FixReason::Conflict,
+        checks: vec![],
+        plan: None,
+    });
+
+    let prompt = core.sent().assign.rendered_prompt;
+
+    let of_a_task = "asks how its work goes on: another run writes options with your `root_cause`, \
+                     and the tasks of the option that is chosen take the place of T-1.";
+    let of_a_repair = "asks how the work of T-2 goes on, the task that T-1 repairs: another run writes \
+                       options with your `root_cause`, and the tasks of the option that is chosen \
+                       take the place of T-2.";
+    assert_eq!(PROMPT.matches(of_a_task).count(), 1);
+    assert_eq!(prompt, PROMPT.replace(of_a_task, of_a_repair));
+}
+
 #[test]
 fn the_deaths_to_judge_come_first_with_each_fact_of_the_core() {
     let sent = Core::new().sent();

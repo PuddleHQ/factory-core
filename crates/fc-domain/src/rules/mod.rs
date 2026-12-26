@@ -34,6 +34,7 @@ pub(crate) mod investigator;
 pub(crate) mod judges;
 pub(crate) mod landing;
 mod raise;
+pub(crate) mod redesign;
 pub(crate) mod repair_holds;
 mod research;
 pub(crate) mod reviews;
@@ -59,7 +60,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 37;
+pub const RULES_VERSION: u32 = 38;
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another
@@ -98,6 +99,11 @@ pub(crate) const RULES: &[Rule] = &[
     reviews::statuses,
     landing::done,
     landing::cleanup,
+    // After every rule that ends a row or takes a head on, and before everything
+    // that reads whether a row or a decision is over: the drafter of the decision
+    // starts in this pass, and the one of a decision that closes here ends in it.
+    redesign::raise,
+    redesign::close,
     // After `done`, which can end the row of a review, and before the cleanup
     // of the job that it ends.
     reviews::cancel,

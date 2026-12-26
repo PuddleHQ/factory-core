@@ -1,6 +1,6 @@
 //! Flow 2 §6: a ruling is carried out in the pass that makes it.
 
-use super::Batch;
+use super::{Batch, redesign};
 use crate::decision::{CarriedBy, Decision, DecisionSource, DecisionSubject, OptionRow, Ruling};
 use crate::event::EventBody;
 use crate::ids::TaskId;
@@ -9,8 +9,9 @@ use crate::payload::{DecisionCarried, TaskCreated};
 use crate::state::{State, Task};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The rows of the first option in force that nothing carries yet, and what
-/// carries it. The mark in the same batch keeps the rule from doing it twice.
+/// The rows of the first option in force that nothing carries yet, what carries it,
+/// and the end of the task that they replace. The mark in the same batch keeps the
+/// rule from doing it twice.
 /// An option that replaced another one gets its rows here too: what becomes of
 /// the old ones is flow 2 §7, which is not built.
 pub(crate) fn rulings(state: &State) -> Batch {
@@ -24,6 +25,8 @@ pub(crate) fn rulings(state: &State) -> Batch {
     };
     let created = rows(state, decision, ruling);
     let tasks: Vec<TaskId> = created.iter().map(|row| row.task_id).collect();
+    let first = tasks.first().copied();
+    let replaced = first.map(|first| redesign::replaced(state, decision, first));
     let carried = DecisionCarried {
         decision_id: decision.asked.decision_id.clone(),
         ruling_no: ruling.ruling_no,
@@ -36,6 +39,7 @@ pub(crate) fn rulings(state: &State) -> Batch {
     };
     let mut out: Batch = created.into_iter().map(EventBody::TaskCreated).collect();
     out.push(EventBody::DecisionCarried(carried));
+    out.extend(replaced.into_iter().flatten());
     out
 }
 

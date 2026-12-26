@@ -2,10 +2,8 @@
 //! follows a recommendation that no person chose. What it cannot tell for sure is
 //! no default, and the decision stays open for the person it belongs to.
 
-use super::{Batch, carry, edges};
-use crate::decision::{
-    Decision, DecisionSource, DecisionSubject, DraftSubject, Grade, Person, Rating, Ruling,
-};
+use super::{Batch, carry, edges, redesign};
+use crate::decision::{Decision, DraftSubject, Grade, Person, Rating, Ruling};
 use crate::event::EventBody;
 use crate::ids::{DecisionId, JudgmentId};
 use crate::model::{Alert, AlertKind, Subject};
@@ -78,7 +76,8 @@ fn default_by(
         && entry.undo_plan.is_some()
         && decision.takes_default(draft_no, &option.id)
         && !decision.ruling.as_ref().is_some_and(replaces)
-        && !has_lost_its_row(state, decision);
+        && !has_lost_its_row(state, decision)
+        && !redesign::undoes_a_person(state, decision);
     may_apply.then(|| DecisionDefaulted {
         decision_id,
         draft_no,
@@ -108,11 +107,9 @@ fn agrees(state: &State, judgment_id: JudgmentId, draft: &DraftSubject) -> bool 
 
 /// Whether the row that the decision wants to replace has ended. Its option would
 /// build work that nobody asks for any more (flow 2 §8.1).
-fn has_lost_its_row(state: &State, decision: &Decision) -> bool {
-    let subject = decision.asked.subject.as_ref();
-    let row = subject.and_then(|DecisionSubject::Task { task_id }| state.tasks.get(task_id));
-    decision.asked.source == DecisionSource::Redesign
-        && row.is_none_or(|row| row.state.is_terminal())
+pub(super) fn has_lost_its_row(state: &State, decision: &Decision) -> bool {
+    let row = decision.redesign_of().map(|id| state.tasks.get(&id));
+    row.is_some_and(|row| row.is_none_or(|row| row.state.is_terminal()))
 }
 
 /// Whether the core has found that the default of the newest draft is more than a

@@ -498,7 +498,7 @@ fn a_repair_that_is_held_says_why_in_words() {
         ),
         (
             repair(7, red_branch("ci")),
-            "ci fails on main as well, so the fault can be there. The repair starts once it \
+            "ci fails on main as well, so the fault can be there. The core goes on once it \
              passes there",
         ),
         (

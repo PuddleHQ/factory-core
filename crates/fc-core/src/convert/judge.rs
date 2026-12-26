@@ -97,7 +97,7 @@ fn render_prompt(order: Order<'_>, list: &str) -> String {
     };
     format!(
         "# Judge draft {draft_no} of decision {id}\n\n\
-         A run of the factory met a question that it could not settle by itself. Another run wrote \
+         {who_asks} Another run wrote \
          draft {draft_no} of {id} for it: two or more options, and the one that it recommends. It \
          says that this one takes some work to undo, and that {nobody}. You are \
          the only check on that. Judge the recommendation. That is the whole job. You write no \
@@ -148,6 +148,7 @@ fn render_prompt(order: Order<'_>, list: &str) -> String {
          - `evidence`: what you looked at, each as a text: a file such as `src/a.rs:12`, a test, a \
          commit or the id of a decision. The list has at most {text_max} bytes as JSON. It is empty \
          only when nothing in the code bears on the question.\n",
+        who_asks = order.who_asks(),
         checkout = judged::CHECKOUT,
         repo = order.repo,
         beside = what_is_beside(list),

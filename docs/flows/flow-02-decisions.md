@@ -283,7 +283,7 @@ stateDiagram-v2
 | `held`, unchanged | the hold can follow the trigger's work (below): the trigger closed `done` with `finished_by`, also when a redesign made several rows; it was dropped as a duplicate; or it belongs to a replaced ruling and has one successor. The row that the hold follows to does not wait for this decision | the hold moves to that row, `decision.held` with the cause `trigger-moved` | judgment (F2-J9, F2-J21) |
 | `raised` → `answered` | the drafter found the same question under another id | closed as superseded; needs follow the other decision, and so do the `fundamental` and `irreversible` fields | judgment (F2-J10, F2-J19) |
 | `raised`, `open`, `held` → `answered` | withdrawn, by the driver only if the decision is the driver's | only while it has no ruling and no unfinished row needs it. Closed with no option. An ingest item that waited on it is `returned` ([flow 11 §5.5](flow-11-generators-goals.md#55-item-states)) | judgment (F2-J10, F2-J19) |
-| `raised`, `open`, `held` → `answered` | its subject ended: the redesigned row was dropped, its row belongs to a replaced ruling, the goal was withdrawn, or the ingest item was returned. A redesign decision that moved to the copy of its row ([§7.1](#71-what-happens-to-each-row)) still counts: its question came up in work for the old option | only while it has no ruling, and **only if the decision is the driver's**. Closed with no option, and the needs on it are removed ([§1.1](#11-decision)). An unrated one closes when its rating makes it the driver's, and a copy that was `blocked` for it is then `queued` (test 10 of [§7.4](#74-tests-that-the-code-must-have)). The user's stays as it is and waits for the user ([§8.1](#81-every-path-that-could-settle-a-decision)) | judgment (F2-J10, F2-J19; a row of a replaced ruling F2-J20; the copy F2-J21) |
+| `raised`, `open`, `held` → `answered` | its subject ended: the redesigned row was dropped or a person merged its pull request, its row belongs to a replaced ruling, the goal was withdrawn, or the ingest item was returned. A redesign decision that moved to the copy of its row ([§7.1](#71-what-happens-to-each-row)) still counts: its question came up in work for the old option | only while it has no ruling, and **only if the decision is the driver's**. A redesign also stays while another row that has not ended needs it (F2-J154). Closed with no option, and the needs on it are removed ([§1.1](#11-decision)). An unrated one closes when its rating makes it the driver's, and a copy that was `blocked` for it is then `queued` (test 10 of [§7.4](#74-tests-that-the-code-must-have)). The user's stays as it is and waits for the user ([§8.1](#81-every-path-that-could-settle-a-decision)) | judgment (F2-J10, F2-J19; a row of a replaced ruling F2-J20; the copy F2-J21) |
 | `raised`, `open`, `held`, `defaulted` → `answered` | the ruling that its subject rests on was replaced: its row belongs to that ruling, or its ingest item is read again | as in the row above, but also with a default. That default ends at once and its undo plan runs ([§7](#7-replacing-a-ruling)), whether the decision closes or stays. A `defaulted` decision that stays is `open` | judgment (F2-J20, F11-J25, F2-J19) |
 
 No other event closes a decision.
@@ -350,8 +350,8 @@ then opens the decision.
   was done only after the answer.
 
 Not built: a hold of a decision with a ruling (F2-J151), the outcome `ruling-replaced`, both with [§7](#7-replacing-a-ruling), and the
-wait through a milestone. When a redesign makes several rows, `finished_by` has to name the first of them, and the
-hold follows with no change here.
+wait through a milestone. When a redesign makes several rows, `finished_by` names the first of them, and the hold
+follows that one.
 
 ## 3. Raising a question
 
@@ -440,6 +440,24 @@ anything makes no decision.
 **A redesign question** takes its text from the investigator's
 `redesign_question`. For the 2-cycle backstop and the relaunch cap, the core
 writes a fixed sentence and points the drafter to the briefs and deaths.
+**Built** (2026-12-25), in `rules/redesign.rs`:
+
+- **When.** In the pass in which the last repair has failed, or in which an investigator puts a death down to the
+  task. That pass raises the decision, blocks the task with the reason `redesign`, and drops its fix rows. Each of these
+  is read from the state. So a task that waited for a person before the core knew this rule gets its decision
+  once GitHub answered for its pull requests after a start of the core.
+- **About whom.** The task that owns the pull request, also when the runs of a fix row died. The task gets the decision in
+  its `needs`.
+- **When not yet.** While a person has to say first what becomes of the pull request: a head that no run vouches for, a head
+  that a person took out of the merge queue, or checks that were stopped. The alert of the
+  pull request then says `it needs a redesign`, and why the core does not ask now
+  ([flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red), **judgment**, F6-J195). When a person dropped a fix row,
+  the alert says that, and no redesign is raised either: that person goes on with it (F6-J171).
+- **After deaths a push does not hold the question back.** The runs die whatever the head is, and one that died can have
+  pushed it. So the question comes also when a person pushed, and `pr-pushed` says what becomes of that head. When the
+  runs of the task itself died, nothing else about its pull request holds the question back either.
+- **Under a STOP.** The question is raised under every STOP, because it starts no run. A `hard` one holds its drafter.
+- **The cap of 10 questions** for the work of one task does not count it (**judgment**, F2-J153).
 
 ## 4. Drafting
 
@@ -531,6 +549,7 @@ pass that raises it or orders the draft.
 | `question.txt` | the question, its context and the options that were seen | always |
 | `task.txt` | title, text, area, tags and goal of the task the question is about, else of the task whose job raised it | there is such a task |
 | `task-brief.txt` | the brief of that task | it has one |
+| `tried.txt` | what was tried on the task of a redesign: why its runs died, the redesigns before this one, its last 40 runs, and each of its pull requests with every repair, the newest first. At most 256 KiB (**judgment**, F2-J157) | the decision is a redesign |
 | `waiting-tasks.txt` | id, title and text of each task that waits for the decision, and id and title of each that needs it and runs already. The task of a redesign is not in it, because it closes | there is one |
 | `findings.txt` | what the decision waited for since it was asked, the newest first: the proposal of each steer, what its row found, and the title and the brief of each trigger that did its work (**judgment**, F2-J149) | a hold ended and left something to read |
 | `earlier-draft.txt` | the newest draft before this one: the options to keep, the option of the ruling as its own draft has it, the judge's verdict, the marks, the entry. At the end the id, title and summary of each option that only older drafts have | a draft was posted |
@@ -567,11 +586,20 @@ pass that raises it or orders the draft.
   good, and refused without another run when it is not.
 - **At the cap** the alert `decision-draft-failed` comes in place of `subject-job-failed`. It names
   `core decision redraft`, or the task that a held decision waits for (F2-J42). It is told again when a hold begins, moves
-  or ends, because the way to a new draft is another one then (**judgment**, F2-J148).
+  or ends, because the way to a new draft is another one then (**judgment**, F2-J148). Once the task of a redesign has ended and no
+  other row needs the answer, it names `core decision withdraw` instead, which is only the user's while no draft was rated. While
+  a stopped default stands it names the redraft, because nobody can withdraw such a decision.
 - **A draft that nobody waits for** (2026-12-25). When a newer draft is ordered or the decision closes,
   the core cancels the drafter: a waiting job ends at once, and a live run gets a `Kill` with the reason
   `superseded` (**judgment**, F2-J83). However the run ends, the job ends as `cancelled`, starts no
   other run and raises no alert, unless its result comes first. Then the rule above holds.
+
+**The page of a redesign** says first that the factory could not finish the task by itself, and has a section "What was
+tried". Each option is another way to what the task is for. To go on as before is an option too, and has one row of the
+kind `worker`. The text of that row says that the work goes on from the branch `task/T-1`, which its run fetches and merges
+into its own. An option can use a part of the work in the same way (**judgment**, F2-J156). For a `research` task that row is of
+the kind `research`, and its text says what is still to be found out, because such a run leaves no branch. To give the work up is no option,
+because each one needs a row. A person drops the task for that.
 
 Not built: the
 checks for a `goal-redesign` and for an ingest item. Each check comes with what it is about.
@@ -621,6 +649,7 @@ default has every one of these reasons, and what the core cannot tell is no reas
 | an undo plan ([§1.3](#13-undo-plan)) | when the entry has none. The check of a draft refuses such an entry, and the gate does not count on that |
 | no ruling with another option | until [§7](#7-replacing-a-ruling) is built |
 | for a redesign, a row that has not ended | when that row was dropped or is done ([§8.1](#81-every-path-that-could-settle-a-decision)) |
+| for a redesign, open pull requests with a head that a run of the task or of its repairs reported | when a person can have pushed the head or opened the pull request again, or GitHub has not shown the head yet (**judgment**, F2-J155) |
 
 - **One place holds every default**: the constant `DEFAULTS_APPLY` in `knobs.rs` (**judgment**, F2-J93). It is `false`
   now (**judgment**, F2-J135), so each decision waits for a person. Drafters and judges go on. `core decision show` and
@@ -632,8 +661,8 @@ default has every one of these reasons, and what the core cannot tell is no reas
   refused whole. When it holds a default, the core takes the last one back, with all that came after it, and goes on
   without it. It takes each default back at most once in a pass. The decision stays `open`, and the alert `decision-default-too-large` says why, which event came
   last, and how to answer it.
-- **Not built:** the close of an unrated decision whose subject ended. Until then it stays `open`, and
-  the driver withdraws it.
+- **An unrated redesign whose task ended** goes on to its rating. It closes when that makes it the driver's, and else stays
+  open for the user (F2-J154).
 
 ### The judging pass
 
@@ -769,8 +798,7 @@ but `covers[]`. How the parts work:
 - **The prompt quotes what was found out** (**judgment**, F2-J130). A row whose `deps` name a `research` row
   has its findings under the heading "Findings", after the decisions. So an option can first find
   something out and then build on it.
-- **Not built:** what replaces a ruling ([§7](#7-replacing-a-ruling)), `covers[]`, and the original of a
-  redesign that closes `done`.
+- **Not built:** what replaces a ruling ([§7](#7-replacing-a-ruling)), and `covers[]`.
 
 **Every launch records its rulings** (**judgment**, F2-J17). When a row launches, the
 core adds to its `ran_with[]` the ruling in force of each decision that it needs, in
@@ -796,6 +824,35 @@ If the original was copied for a replaced ruling and the decision stayed open, t
 is `blocked` in its place and is the original from then on
 ([§7.1](#71-what-happens-to-each-row)). It closes on the brief of the row it copies. If
 the decision closes with no option after all, the copy is `queued`.
+
+**Built** (2026-12-25), without the copies. In the pass of the answer:
+
+- The rows of the option are `queued` with the priority of the original. The original is `done`, and
+  `finished_by` names the first row.
+- The core closes each open pull request of the original
+  ([flow 6 §7](flow-06-landing.md#7-done-semantics)). It never deletes the branch, so a row can go on from it.
+- A task that waited for the original waits for **all** rows of the option, and not only for the first
+  ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters), F4-J101). A hold follows the first one alone ([§2](#2-states-and-transitions)).
+
+Meanwhile, and after:
+
+| what happens | what the core does |
+|---|---|
+| the pull request turns green while the decision waits | it gets no review and does not land (P4, [flow 6 §4](flow-06-landing.md#4-lander-pre-check)). The tasks of the option replace it. A person can merge it on GitHub, and needs the right to pass the ruleset when the repo requires `review` |
+| a person turns on auto-merge for it | the core turns it off, as for every pull request that it does not land (F6-J70) |
+| a person puts it into the merge queue | it stays there, and its merge ends the task as in the next row |
+| a person merges it | the task is `done`, and the decision closes with `original-done` when it is the driver's. The user's stays open, and so does one that another row needs, until that row has ended too (F2-J154) |
+| a person merges it into another branch | the task still waits for the answer. That pull request needs no close |
+| a person closes it | the task still waits for the answer, and is not started again |
+| a person opens it again after that | it counts as before, also though the task lost it at the close. The page of the decision and the alert `pr-pushed` say so (F6-J196), an answer closes it, and no default follows (F2-J155). When it was linked last and a person merges it, the task is `done` |
+| a person pushes to it | the alert `pr-pushed` says what becomes of that head, and no default follows (F2-J155). An answer closes the pull request, and the branch stays |
+| it merges as the option takes effect | the core reads GitHub back, records the merge and closes nothing. The rows of the option go on, and read the merged work on the integration branch. **Gap:** no alert says that these rows may not be needed any more (F6-J143). `core status` alone says `merged before the core could close it`. A repo that requires `review` raises `review-mismatch` when the core had not passed that head. A person drops the rows that nobody needs with `core task drop` |
+| `core task unstick` on the task | refused. The text names the decision |
+| `core task drop` on the task | the decision closes with `original-dropped` when it is the driver's. The user's stays open, and so does one that another row needs, as after a merge. The drop is refused while a pull request that the task lost is open again: close it on GitHub first (F4-J45) |
+| `core decision withdraw` | refused while the task waits for it |
+| `core decision defer` until the task itself, or a task that waits for it | refused as a circle |
+| steer, a mark, a new draft | as for any decision |
+| a row of the option fails in the same way | it gets a redesign of its own. `tried.txt` tells its drafter of the ones before |
 
 **The uncarried-answer alert has nothing to catch here.** ANSWER_STALE_MIN (J7)
 covered answers that nobody carried. Steps 1 to 3 are one transaction, so that
@@ -1161,7 +1218,7 @@ means the driver's token.
 | `core decision mark-fundamental`, `mark-irreversible` | can set the second field too. No command clears either | the decision becomes the user's |
 | `core judgment flag` | changes no state, also on the judgment that set the field | the same |
 | **Other commands** | | |
-| `core task drop` on the redesigned row, `core goal withdraw` on the goal | the decision stays open. The user's list shows who ended its subject, and why. The goal of a dropped row is not planned and does not close until the ruling ([flow 11 §6.3](flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made)) | the rating goes on. The decision then closes if it is the driver's, and otherwise stays open for the user |
+| `core task drop` on the redesigned row, the merge of its pull request on GitHub, `core goal withdraw` on the goal | the decision stays open. The user's list shows who ended its subject, and why. The goal of a dropped row is not planned and does not close until the ruling ([flow 11 §6.3](flow-11-generators-goals.md#63-every-way-a-row-of-a-goal-is-made)) | the rating goes on. The decision then closes if it is the driver's and no other row needs it, and otherwise stays open |
 | `core task drop` on a row that needs it | the row ends. The decision stays open | the same |
 | `core decision answer` or `withdraw` on another decision about the same ingest item, after which the item is `returned` or read again | the decision stays open. A suspended default that it had ends and is undone | as for a dropped row. A default that it had ends and is undone |
 | `core ingest add` with a text that assumes an answer | the item waits for the decision if the `ingest` job names it in `covers[]`, in every state of the decision ([flow 11 §5.2](flow-11-generators-goals.md#52-items)) | the same |
@@ -1281,7 +1338,7 @@ events, appended in the same transaction.
 | `decision.marked_fundamental` | input | driver / user | `decision_id`, `reason`, `by`: `user` or `driver` |
 | `decision.marked_irreversible` | input | driver / user | `decision_id`, `reason`, `by`: `user` or `driver` |
 | `decision.withdrawn` | input | driver / user | `decision_id`, `reason`, `by`: `user` or `driver` |
-| `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
+| `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `original-done` (F2-J154), `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
 | `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). Cleared and raised in one step when a hold changes what it says (F2-J148). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `question-cap`: the work of a task has asked all its questions. It names the first task and the ids, and is cleared when no row of that work is left to run (F2-J132). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
@@ -1292,7 +1349,7 @@ of a ruling fills them. A ruling that ends leaves the state, and the next one of
 decision would have the number 1 again. So §7 also needs a counter of the rulings in the state.
 
 **Built so far**: the sources `result` and `redesign`, a task as the subject, the reasons
-`superseded`, `original-dropped` and `ruling-replaced` of a close, and `tasks` and `work-only`
+`superseded`, `original-dropped`, `original-done` and `ruling-replaced` of a close, and `tasks` and `work-only`
 in `carried_by`. Goals, ingest items and a `doc` come with the change that uses them, and need no
 new version of an event.
 
@@ -1980,9 +2037,45 @@ The next nine are of 2026-12-25, for the judge and the default gate, and came af
   again and again costs runs and never takes the answer away from the user. Rejected: a cap as for the questions of a work (F2-J132), because those come from
   runs and nobody sees them come.
 
+Five of 2026-12-25, for the redesign of a task. All are reversible defaults.
+
+- **F2-J153** (extends F2-J132): a redesign does not count to the 10 questions of a work, and is raised also after them. The cap
+  limits what runs ask, and this question comes from the core. Without it a task would stand still with nobody asked.
+- **F2-J154**: a redesign whose task is `done` by a merge closes with `original-done`, a reason of its own. The rule is that
+  of a dropped task: the driver's closes, an unrated one waits for its rating, and the user's stays open. One that another row
+  needs stays open until that row has ended as well: its own question closed as a duplicate of this one, and it would start without an
+  answer. Withdraw has the same condition. The page then says that the task has ended, that an option starts its tasks all the
+  same, and whom the answer is for. Rejected:
+  `original-dropped` for both, because the page of the decision would say that the work was given up.
+- **F2-J155**: no default closes a pull request with a head that a person can have pushed. A run vouches for the head that its
+  result names. Every other one can be the work of a person, and only a person decides against that. The same holds for a
+  pull request that somebody opened again after a close, whatever its head is, because that person wants it. The answer of a
+  person closes both, and the page of the decision says so before. Rejected: to refuse the answer too, because the branch
+  stays, and the pull request can be opened again. Rejected: to leave one open that was opened again, because the core does not see
+  a close and a reopening between two polls, and the outcome would depend on when it looked.
+- **F2-J156**: to go on as before is an option with a row, and has no form of its own. The row is a `worker`, and its text says
+  that it goes on from the branch of the old task. For a `research` task it is a `research` row, because each option begins with one
+  (F2-J3), and there is no branch. So a redesign has one way out, and each option starts work. Rejected: an
+  option without rows that starts the old task again, because each option of a redesign needs a row (§4), and because the count of
+  rounds and investigators of that pull request is used up.
+- **F2-J157**: the drafter and the judge of a redesign get one more file, `tried.txt`. It uses the texts that the investigators
+  get. What a limit keeps short stands first, so a cut takes the oldest repairs. Rejected: `rounds.txt`
+  and the files of the deaths as they are, because a task can have several pull requests, and a checkout takes 16
+  files of 4 MiB in all.
+
 ## 14. Open questions
 
-None. The user answered both on 2026-12-22 (`STATUS.md`, "Answers to the eight open
+One, for the user:
+
+- **May a default apply to the redesign of a task that itself came from a redesign?** Today it may, by the rule that a
+  second redesign is judged like any other and that there is no lineage limit ([§5](#5-the-default-gate), confirmed
+  2026-12-22). Then the core can replace a task, see the new one fail as well, and replace that one too, with
+  nobody asked. Each time costs up to 7 rounds and 2 investigators for each pull request, and closes what was
+  built. The recommendation is no default for such a redesign: it waits for a person. The first redesign of a task keeps its
+  default. This narrows the confirmed rule, so the user decides. Until then nothing depends on it, because
+  `DEFAULTS_APPLY` is `false` and every redesign waits for a person. The code belongs to the change that turns it on.
+
+The user answered the two others on 2026-12-22 (`STATUS.md`, "Answers to the eight open
 questions"):
 
 - the answer to an irreversible decision reaches the factory with the user's own token,

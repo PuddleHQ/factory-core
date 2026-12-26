@@ -29,7 +29,7 @@ Look for what the deaths have in common. Runs of other tasks that died on the sa
 ## What happens with your verdict
 
 - When every death is of the class `infrastructure`, none of them counts any more, and a new run of T-1 starts, with nothing changed. When that is wrong, runs are wasted that die in the same way.
-- When one death or more is of the class `task`, T-1 stays blocked, and a person reads your `root_cause` and decides what to change.
+- When one death or more is of the class `task`, no new run of T-1 starts. The factory asks how its work goes on: another run writes options with your `root_cause`, and the tasks of the option that is chosen take the place of T-1.
 
 ## How it ends
 

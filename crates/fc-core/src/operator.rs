@@ -1017,6 +1017,12 @@ fn standing(state: &State, task: &Task, to: Priority) -> String {
             })
         }),
         TaskState::Paused { .. } | TaskState::Blocked { .. } => in_queue(state, task, &waits)
+            .or_else(|| {
+                let wait = state.redesign_wait(task)?;
+                Some(format!(
+                    "it {wait}: the tasks that take its place get its priority"
+                ))
+            })
             .unwrap_or_else(|| {
                 "it does not wait for a launch now: its next one goes by the new priority".into()
             }),
@@ -1231,6 +1237,7 @@ fn status(state: &State) -> pb::StatusReply {
                     .get(&task.task_id)
                     .cloned()
                     .or_else(|| Some(state.fix_waits_for(task)?.to_string()))
+                    .or_else(|| state.redesign_wait(task))
                     .unwrap_or_default(),
                 current_job: current.map_or_else(String::new, |(job, _)| job.job_id.to_string()),
                 attempt: current.map_or(0, |(_, a)| a.no),

@@ -13,57 +13,14 @@ use common::deaths::investigators;
 use common::red::*;
 use common::*;
 use fc_domain::binding::Binding;
-use fc_domain::decision::Bounded;
+use fc_domain::decision::{Bounded, DecisionSource};
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::replay::fold;
 use fc_domain::*;
 use serde_json::{Value, json};
 
-const FAILED: Option<Conclusion> = Some(Conclusion::Failure);
 const ROOT_CAUSE: &str = "the parser reads the length before it is written";
-
-/// The head that the `n`th push brought. `sha(1)` is [`HEAD`].
-fn sha(n: usize) -> String {
-    n.to_string().repeat(40)
-}
-
-fn show(sim: &mut Sim, sha: &str, change: impl FnOnce(&mut PrObserved)) -> Vec<EventBody> {
-    let mut shown = seen(7, sha);
-    shown.observed_at = sim.clock;
-    change(&mut shown);
-    sim.input(observed(shown))
-}
-
-fn show_red(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
-    show(sim, sha, |shown| shown.checks[0].conclusion = FAILED)
-}
-
-/// The run of the round pushes `sha`, and `ci` fails there too.
-fn next_red_head(sim: &mut Sim, sha: &str) -> Vec<EventBody> {
-    repair(sim, sha);
-    show_red(sim, sha)
-}
-
-/// `ci` failed on the first head and on those of two rounds. The third round, T-4,
-/// has pushed the fourth head, which no answer of GitHub shows yet.
-fn pushed_three_times() -> Sim {
-    let mut sim = landing_on(&["ci", "review"]);
-    show_red(&mut sim, HEAD);
-    for n in [2, 3] {
-        next_red_head(&mut sim, &sha(n));
-    }
-    repair(&mut sim, &sha(4));
-    sim
-}
-
-/// The investigator T-5 has a run for the fourth head.
-fn looks_into() -> Sim {
-    let mut sim = pushed_three_times();
-    show_red(&mut sim, &sha(4));
-    assert_eq!(red_investigator(&sim).map(|(row, _)| row), Some(5));
-    sim
-}
 
 /// The merge queue took the head of the third round out twice, so T-5 looks into it.
 fn taken_out_twice() -> Sim {
@@ -113,13 +70,6 @@ fn last_row(sim: &Sim) -> (u64, TaskKind, String, Option<u64>) {
     rows(sim).pop().unwrap()
 }
 
-fn alerts(sim: &Sim) -> Vec<(AlertKind, &str)> {
-    let alerts = sim.state.alerts.iter();
-    alerts
-        .map(|alert| (alert.kind, alert.detail.as_str()))
-        .collect()
-}
-
 fn alert_on_the_pr(sim: &Sim) -> Option<&str> {
     let subject = Subject::Pr { pr: pr(7) };
     let mut alerts = sim.state.alerts.iter();
@@ -131,23 +81,10 @@ fn alert_on_the_pr(sim: &Sim) -> Option<&str> {
     )
 }
 
-/// What a person can do, at the end of each alert on the pull request.
-fn way_out(why: &str) -> String {
-    format!("{why}. `core task unstick T-1 --reason <text>` starts a run of T-1")
-}
-
 fn slots(sim: &mut Sim, slots: u32) -> Vec<EventBody> {
     let mut host = registration("h1", 16, &[]);
     host.runtimes = vec![runtime(true, slots)];
     sim.input(EventBody::HostRegistered(host))
-}
-
-fn stop(scope: StopScope) -> EventBody {
-    EventBody::StopSet(StopSet {
-        scope,
-        until: T0 + Span::hours(9),
-        reason: "maintenance".into(),
-    })
 }
 
 fn drop_row(n: u64) -> EventBody {
@@ -169,23 +106,6 @@ fn reaches_its_cap(sim: &mut Sim) {
         sim.start(at);
         sim.input(death(at, Cause::InvalidResult));
     }
-}
-
-/// Each run after the investigator pushes a red head, for as long as the core
-/// starts one: the numbers of the rows. Every investigator plans for a fixer.
-fn to_the_end(sim: &mut Sim) {
-    for n in 5..20 {
-        let next = format!("{n:040}");
-        if red_investigator(sim).is_some() {
-            let head = sim.state.landing(&pr(7)).unwrap().head_sha.clone();
-            investigated(sim, &plan("fixer"), &head);
-        }
-        if fix_round(sim).is_none() {
-            return;
-        }
-        next_red_head(sim, &next);
-    }
-    panic!("an endless repair");
 }
 
 // ---------- what starts one ----------
@@ -542,6 +462,16 @@ fn a_round_that_ended_before_its_run_leaves_the_plan_to_the_next_one() {
 
 // ---------- the end ----------
 
+/// What the core says in the decision that asks how the work of T-1 goes on.
+fn context(sim: &Sim) -> &str {
+    let mut decisions = sim.state.decisions.values();
+    let (first, None) = (decisions.next().unwrap(), decisions.next()) else {
+        panic!("{:?}", sim.state.decisions.keys());
+    };
+    assert_eq!(first.asked.source, DecisionSource::Redesign);
+    &first.asked.context
+}
+
 #[test]
 fn the_round_after_the_second_plan_is_the_last_one() {
     let mut sim = looks_into();
@@ -554,14 +484,9 @@ fn the_round_after_the_second_plan_is_the_last_one() {
     let (fix, look) = (TaskKind::Fixer, TaskKind::Investigator);
     assert_eq!(kinds, [fix, fix, fix, look, fix, fix, fix, look, fix]);
     assert_eq!(made, 9);
-    let head = &sim.state.landing(&pr(7)).unwrap().head_sha;
-    let detail = way_out(&format!(
-        "{head} after 7 fix rounds and 2 of 2 investigators: it needs a redesign, because what 2 \
-         investigators found did not repair it, and no other repair starts by itself. `core \
-         judgment show V-2` prints what the last investigator found"
-    ));
-    assert_eq!(alerts(&sim), [(AlertKind::PrRed, detail.as_str())]);
-    assert_eq!(sim.state.can_unstick(TaskId(1)), Ok(()));
+    let reason = BlockedReason::Redesign;
+    assert_eq!(sim.task_state(1), TaskState::Blocked { reason });
+    assert_eq!(alert_on_the_pr(&sim), None);
     sim.assert_replays();
 }
 
@@ -586,12 +511,12 @@ fn a_second_investigator_without_a_verdict_leaves_none_of_the_first() {
     show_red(&mut sim, &sha(7));
 
     assert_eq!(rows(&sim).len(), 8);
-    let why = way_out(&format!(
-        "{} after 6 fix rounds and 2 of 2 investigators: it needs a redesign, because what 2 \
-         investigators found did not repair it, and no other repair starts by itself",
-        sha(7)
-    ));
-    assert_eq!(alerts(&sim), [(AlertKind::PrRed, why.as_str())]);
+    assert_eq!(
+        context(&sim),
+        "acme/widgets#7, the pull request of T-1, is not ready to merge after 6 fix rounds and 2 of \
+         2 investigators. What 2 investigators found did not repair it."
+    );
+    assert_eq!(alerts(&sim), []);
 }
 
 /// It carried its own plan out, so there is nothing left for a round.
@@ -610,13 +535,13 @@ fn a_red_head_of_the_second_investigator_gets_no_round() {
     });
 
     assert_eq!(last_row(&sim), (9, TaskKind::Investigator, sha(8), None));
-    let detail = way_out(&format!(
-        "{} after 6 fix rounds and 2 of 2 investigators: it needs a redesign, because what 2 \
-         investigators found did not repair it, and no other repair starts by itself. `core \
-         judgment show V-2` prints what the last investigator found",
-        sha(9)
-    ));
-    assert_eq!(alerts(&sim), [(AlertKind::PrConflict, detail.as_str())]);
+    assert_eq!(
+        context(&sim),
+        "acme/widgets#7, the pull request of T-1, is not ready to merge after 6 fix rounds and 2 of \
+         2 investigators. What 2 investigators found did not repair it. What the last run found \
+         that looked into it (V-2):\n\nthe parser reads the length before it is written"
+    );
+    assert_eq!(alerts(&sim), []);
 }
 
 #[test]
@@ -647,19 +572,9 @@ fn needs_redesign_ends_the_repairs_at_once_and_asks_the_question() {
         (None, &[QUESTION.to_owned()][..])
     );
     assert_eq!(rows(&sim).len(), 4);
-    let told = |sha: &str| {
-        way_out(&format!(
-            "{sha} after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-1, and \
-             no other repair starts by itself. The question to decide, in the words of the run: \
-             \"{QUESTION}\". `core judgment show V-1` prints why"
-        ))
-    };
-    assert_eq!(alerts(&sim), [(AlertKind::PrRed, told(&sha(4)).as_str())]);
-
-    // The run of a person makes a new head, and that is the last word of the core.
-    next_red_head(&mut sim, &sha(5));
-    assert_eq!(rows(&sim).len(), 4);
-    assert_eq!(alert_on_the_pr(&sim), Some(told(&sha(5)).as_str()));
+    let reason = BlockedReason::Redesign;
+    assert_eq!(sim.task_state(1), TaskState::Blocked { reason });
+    assert_eq!(alert_on_the_pr(&sim), None);
 }
 
 // ---------- results that are refused ----------
@@ -991,22 +906,16 @@ fn an_alert_names_no_finding_that_a_round_came_after() {
     assert_eq!(armed_or_told(&mut sim, &sha(9)), (false, Some(refused)));
 }
 
-/// Nothing puts a head that the merge queue took out twice back into it, so the alert
-/// says how a person does.
+/// A head that the merge queue took out twice is not in the way of the question.
 #[test]
-fn a_redesign_of_a_head_that_the_queue_took_out_says_how_it_goes_back() {
+fn a_head_that_the_queue_took_out_twice_can_need_a_redesign() {
     let mut sim = taken_out_twice();
 
     investigated(&mut sim, &redesign(), &sha(4));
 
-    let why = way_out(&format!(
-        "{} after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-1, and no \
-         other repair starts by itself. The question to decide, in the words of the run: \
-         \"{QUESTION}\". `core judgment show V-1` prints why. When the head needs no change, add \
-         it to the merge queue on GitHub: the core does not do it again",
-        sha(4)
-    ));
-    assert_eq!(alerts(&sim), [(AlertKind::PrQueueFailed, why.as_str())]);
+    let reason = BlockedReason::Redesign;
+    assert_eq!(sim.task_state(1), TaskState::Blocked { reason });
+    assert_eq!(alerts(&sim), []);
 }
 
 /// A red head of a person gets no round, also when there is a plan.

@@ -19,7 +19,7 @@ pub(crate) use commands::{listed, quoted, word};
 /// [`Bounded::new`] is the check, for a result or a command that comes in.
 /// Reading does not measure: a log stays readable when a limit or a type
 /// changes. So never read a result straight into this type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Bounded<T, const MAX: usize>(T);
 
@@ -48,6 +48,22 @@ impl<T: Serialize, const MAX: usize> Bounded<T, MAX> {
             return Err(TooLong { bytes, max: MAX });
         }
         Ok(Self(value))
+    }
+}
+
+impl<const MAX: usize> Bounded<String, MAX> {
+    /// A text of the core that quotes a run at its end. That end goes when the text is
+    /// too long.
+    pub(crate) fn cut(text: &str) -> Self {
+        // JSON puts the text between two quotes, as it does each character here.
+        let mut left = MAX.saturating_sub(2);
+        let fits = |c: &char| {
+            let bytes = serde_json::to_string(c).map_or(MAX, |json| json.len() - 2);
+            let rest = left.checked_sub(bytes);
+            left = rest.unwrap_or(0);
+            rest.is_some()
+        };
+        Self(text.chars().take_while(fits).collect())
     }
 }
 
@@ -362,6 +378,8 @@ pub enum ClosedAs {
         by: DecisionId,
     },
     OriginalDropped,
+    /// The task that a redesign is about is done: its pull request merged.
+    OriginalDone,
     RulingReplaced,
 }
 
@@ -581,6 +599,13 @@ impl Decision {
         Some(by)
     }
 
+    /// The task that a redesign is about. It closes in favour of the rows of the option.
+    #[must_use]
+    pub fn redesign_of(&self) -> Option<TaskId> {
+        let DecisionSubject::Task { task_id } = self.asked.subject.as_ref()?;
+        (self.asked.source == DecisionSource::Redesign).then_some(*task_id)
+    }
+
     #[must_use]
     pub fn is_closed(&self) -> bool {
         matches!(self.state, DecisionState::Answered { .. })
@@ -777,6 +802,31 @@ impl Mark {
         Self {
             by: MarkedBy::Drafter { draft_no },
             reason: option.why.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bounded;
+
+    /// A line end takes two bytes in JSON, and the two quotes count too.
+    #[test]
+    fn a_text_is_cut_where_its_json_is_as_long_as_the_limit() {
+        for (text, kept) in [
+            ("", ""),
+            ("abcdefgh", "abcdefgh"),
+            ("abcdefghi", "abcdefgh"),
+            ("abcdef\n", "abcdef\n"),
+            ("abcdefg\nh", "abcdefg"),
+            ("abcdeéé", "abcdeé"),
+            ("abcde€", "abcde€"),
+            ("abcdef€", "abcdef"),
+        ] {
+            let cut = Bounded::<String, 10>::cut(text);
+
+            assert_eq!(*cut, kept);
+            assert!(Bounded::<String, 10>::new(kept.to_owned()).is_ok());
         }
     }
 }

@@ -252,8 +252,8 @@ impl RepairHold {
                     .to_owned()
             }
             Self::RedBranch { workflow, branch } => format!(
-                "{workflow} fails on {branch} as well, so the fault can be there. The repair \
-                 starts once it passes there"
+                "{workflow} fails on {branch} as well, so the fault can be there. The core goes \
+                 on once it passes there"
             ),
             Self::Behind { task_id } => {
                 format!("waits for {task_id}, which repairs failed checks of the same repo")

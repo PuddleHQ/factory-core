@@ -126,6 +126,8 @@ pub enum DropReason {
     /// The pull request that a fix row repairs was closed and not merged
     /// (F6-J14). Its [`FixOf`] says which one.
     PrClosed,
+    /// The task whose pull request a fix row repairs waits for a redesign.
+    Redesign,
 }
 
 /// How the row ended whose open PR the core closes (F6-J14).
@@ -172,6 +174,9 @@ pub enum TransitionCause {
     NotNeeded,
     /// An investigator put deaths of the task down to the infrastructure.
     Investigated,
+    /// No repair can save the work as it was planned, so a decision asks how it
+    /// goes on (flow 5 §5.3).
+    Redesign,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1693,6 +1698,9 @@ pub enum AlertKind {
     PrNotQueued,
     /// The lander's pre-check refuses the head (F6-J71).
     PrRefused,
+    /// The core closes the pull request for a redesign, and a person can want it: no run
+    /// of the core reported its head, or somebody opened it again after a close.
+    PrPushed,
     /// Somebody merged the PR into a branch that is not the integration branch,
     /// and its row waits for a person (F6-J186).
     PrMergedElsewhere,
@@ -1769,6 +1777,7 @@ impl AlertKind {
             | Self::PrQueueFailed
             | Self::PrNotQueued
             | Self::PrRefused
+            | Self::PrPushed
             | Self::PrMergedElsewhere
             | Self::PrUnreadable
             | Self::PrFilesUnknown

@@ -12,8 +12,8 @@ use crate::ids::{JudgmentId, OptionId, Timestamp};
 use crate::model::{BlockedReason, DropReason, TaskState};
 use crate::needs::Awaited;
 use crate::payload::{Agreement, Judged};
-use crate::rules::gate;
-use crate::state::{Job, State};
+use crate::rules::{gate, redesign};
+use crate::state::{Job, State, Task};
 use serde_json::Number;
 use std::collections::BTreeSet;
 
@@ -38,7 +38,7 @@ impl Page<'_> {
             .is_some_and(|(_, entry)| entry.question.trim() != decision.asked.question.trim());
         if in_full && is_reworded {
             self.blank();
-            self.say("The run that asked put the question so:");
+            self.say(format!("{} put the question so:", asker(decision)));
             self.quote(&decision.asked.question);
         }
         self.context(decision);
@@ -67,6 +67,43 @@ impl Page<'_> {
         if let Some(reason) = task.and_then(|task| task.drop.as_ref()) {
             self.say("Whoever dropped the task gave this reason:");
             self.quote_up_to(TEXT_MAX, reason, IN_STATUS);
+        }
+        if let Some((_, rows)) = self.state.outlived(decision) {
+            let id = &decision.asked.decision_id;
+            let who = if rows.is_empty() {
+                redesign::needed_by_nobody(id)
+            } else {
+                let rows = listed(rows.iter());
+                format!("An option starts its tasks all the same. The answer is for {rows} alone")
+            };
+            self.say(format!("{task_id} has ended. {who}."));
+        }
+        self.closes(decision);
+    }
+
+    /// The pull requests that the answer to a redesign closes.
+    fn closes(&mut self, decision: &Decision) {
+        for to_close in self.state.closed_by_an_answer(decision) {
+            let record = to_close.record;
+            let (pr, owner) = (&record.pr, record.task_id);
+            self.say(format!(
+                "Any option closes its pull request {pr} and starts other tasks in the place of \
+                 {owner}. The branch of {owner} stays."
+            ));
+            if to_close.is_reopened {
+                self.say(format!("Somebody closed {pr} before, and opened it again."));
+            }
+            if !to_close.is_a_push {
+                continue;
+            }
+            self.say(if record.head_sha.is_empty() {
+                "GitHub has not shown its head yet, so it can be the work of a person.".to_owned()
+            } else {
+                format!(
+                    "No run of the factory reported its head {}, so it can be the work of a person.",
+                    record.head_sha
+                )
+            });
         }
     }
 
@@ -105,7 +142,10 @@ impl Page<'_> {
     pub(super) fn context(&mut self, decision: &Decision) {
         if !decision.asked.context.trim().is_empty() {
             self.blank();
-            self.say("What the run that asked says about it:");
+            self.say(match decision.asked.source {
+                DecisionSource::Result => "What the run that asked says about it:",
+                DecisionSource::Redesign => "What the factory knows of it:",
+            });
             self.quote(&decision.asked.context);
         }
     }
@@ -697,6 +737,14 @@ fn marks(decision: &Decision) -> impl Iterator<Item = (&'static str, &Mark, Time
     marks.filter_map(|(what, mark, at)| Some((what, mark.as_ref()?, at?)))
 }
 
+/// Who put the question first.
+pub(super) fn asker(decision: &Decision) -> &'static str {
+    match decision.asked.source {
+        DecisionSource::Result => "The run that asked",
+        DecisionSource::Redesign => "The factory",
+    }
+}
+
 fn raised(state: &State, decision: &Decision) -> String {
     let Some(raised_by) = decision.asked.raised_by else {
         return "the core asked the question".to_owned();
@@ -718,8 +766,8 @@ fn named(id: &OptionId) -> String {
     word(id).map_or_else(|| quoted(id), str::to_owned)
 }
 
-pub(super) fn state_in_words(state: &TaskState) -> String {
-    match state {
+pub(super) fn state_in_words(state: &State, task: &Task) -> String {
+    match &task.state {
         TaskState::Queued { .. } => "queued".to_owned(),
         TaskState::Running => "running".to_owned(),
         TaskState::Paused { .. } => "paused".to_owned(),
@@ -732,10 +780,13 @@ pub(super) fn state_in_words(state: &TaskState) -> String {
                 | BlockedReason::NotReproducible { .. }
                 | BlockedReason::Duplicate { .. },
         } => "blocked".to_owned(),
-        TaskState::Done { finished_by: None } => "done".to_owned(),
-        TaskState::Done {
-            finished_by: Some(by),
-        } => format!("ended, and {by} goes on with its work"),
+        TaskState::Done { .. } => match state.successors(task) {
+            None => "done".to_owned(),
+            Some((by, _)) => {
+                let go = if by.len() == 1 { "goes" } else { "go" };
+                format!("ended, and {} {go} on with its work", listed(by.iter()))
+            }
+        },
         TaskState::Dropped {
             reason: DropReason::User,
         } => "dropped by a person".to_owned(),
@@ -745,6 +796,9 @@ pub(super) fn state_in_words(state: &TaskState) -> String {
         TaskState::Dropped {
             reason: DropReason::PrClosed,
         } => "dropped, because its pull request was closed".to_owned(),
+        TaskState::Dropped {
+            reason: DropReason::Redesign,
+        } => "dropped, because the task that it repaired has to have a new plan".to_owned(),
     }
 }
 

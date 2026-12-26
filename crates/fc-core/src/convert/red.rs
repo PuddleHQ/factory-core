@@ -139,15 +139,9 @@ fn what_it_can_say(
     } else {
         "You are the last investigator of this pull request. After you, one fix round starts by \
          itself at most, the one that carries out your plan, and with the hand-off `self` none does. \
-         When that does not repair the pull request, a person has to go on. So one run has to be able \
-         to do the whole plan."
+         When that does not repair the pull request, the factory asks how the work goes on without it. \
+         So one run has to be able to do the whole plan."
             .to_owned()
-    };
-    let then = if matches!(round.fix.reason, FixReason::QueueRemoval { .. }) {
-        "a person adds it to the merge queue on GitHub once that is repaired, because nothing does it \
-         by itself"
-    } else {
-        "can merge once its checks pass"
     };
     format!(
         "{follows}\n\n\
@@ -163,13 +157,16 @@ fn what_it_can_say(
          - `verdict` `needs-redesign`: no change of the code within this task is enough. The task \
          asks for something that cannot be, or its approach is wrong. `redesign_question` is the \
          question that somebody has to decide, with the ways that you see, in at most \
-         {words_max} characters. A person gets the question, and no other repair of this pull \
-         request starts by itself after that.\n\
+         {words_max} characters. The factory keeps it as a decision, and no other repair of this pull \
+         request starts. Another run writes the options with what you found. The tasks of the option \
+         that is chosen take the place of {owner}, and this pull request is closed.\n\
          - The fault is outside this pull request: that is `needs-redesign` too, unless the repair \
          is on {base_branch} already and a plan can merge it in. `redesign_question` then says where \
          the fault is and what has to change there. Do not bend this pull request around a fault of \
-         something else. Its head stays as it is, and {then}.\n\
+         something else. Its head stays as it is, so that a person can still merge it once the fault \
+         is gone, or an option can go on from its branch.\n\
          {beyond}",
+        owner = round.fix.task_id,
         steps_max = knobs::PLAN_STEPS_MAX,
         words_max = knobs::ROOT_CAUSE_MAX,
     )
@@ -197,7 +194,7 @@ fn rounds_file(state: &State, now: &FixOf, before: &[(&Task, &FixOf)]) -> String
     let told = before
         .iter()
         .zip(after)
-        .map(|((row, fix), after)| told_of(state, row, fix, after));
+        .map(|((row, fix), after)| told_of(state, row, fix, Some(after)));
     let told: Vec<String> = told.collect();
     format!(
         "What was tried on {} so far, oldest first. {}\n\n{}",
@@ -208,7 +205,8 @@ fn rounds_file(state: &State, now: &FixOf, before: &[(&Task, &FixOf)]) -> String
 }
 
 /// One entry: what the row was asked, what it did, and what was wrong `after` it.
-fn told_of(state: &State, row: &Task, fix: &FixOf, after: &FixOf) -> String {
+/// `None` when no other row followed.
+pub(super) fn told_of(state: &State, row: &Task, fix: &FixOf, after: Option<&FixOf>) -> String {
     let what = match row.kind {
         TaskKind::Investigator => "an investigator",
         TaskKind::Worker | TaskKind::Fixer | TaskKind::Research => "a fix round",
@@ -284,11 +282,14 @@ fn told_of(state: &State, row: &Task, fix: &FixOf, after: &FixOf) -> String {
         Some((head, _)) => format!("it pushed the head {head}"),
         None => "no run of it vouched for a head".to_owned(),
     };
-    out.push(format!(
-        "{left}\nwhat was wrong after it, on the head {}: {}\n",
-        after.head_sha,
-        in_words(&after.reason)
-    ));
+    out.push(format!("{left}\n"));
+    if let Some(after) = after {
+        out.push(format!(
+            "what was wrong after it, on the head {}: {}\n",
+            after.head_sha,
+            in_words(&after.reason)
+        ));
+    }
     out.concat()
 }
 

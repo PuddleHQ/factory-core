@@ -1,6 +1,6 @@
 //! PR linking, the lander, computed `done` and cleanup (flow 6; flow 1 §2).
 
-use super::Batch;
+use super::{Batch, redesign};
 use crate::event::EventBody;
 use crate::ids::{HostId, PrRef, TaskId};
 use crate::landing::{
@@ -17,7 +17,7 @@ use crate::payload::{
 use crate::state::{Attempt, AttemptState, AutoMerge, LandingRecord, Leftover, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
+pub(super) fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
     EventBody::TaskStateChanged(TaskStateChanged {
         task_id: task.task_id,
         from: task.state.clone(),
@@ -30,12 +30,21 @@ fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> EventBody {
 /// (F6-J14). It goes in the batch that ends the row, and in no other: a PR that
 /// somebody opens again after that stays open (F6-J141).
 pub(super) fn closes(state: &State, task: &Task, reason: CloseReason) -> Batch {
-    task.prs
-        .iter()
-        .filter_map(|pr| state.landing(pr))
-        .filter(|record| record.is_open())
-        .filter(|record| !is_linked_by_another(state, task.task_id, &record.pr))
-        .map(|record| close(task.task_id, &record.pr, &record.head_sha, reason))
+    let linked = task.prs.iter().filter_map(|pr| state.landing(pr));
+    let open = linked.filter(|record| record.is_open());
+    closes_these(state, task.task_id, open, reason)
+}
+
+/// Asks for the close of these PRs, but for one that a live row links as well.
+pub(super) fn closes_these<'s>(
+    state: &State,
+    task_id: TaskId,
+    records: impl Iterator<Item = &'s LandingRecord>,
+    reason: CloseReason,
+) -> Batch {
+    records
+        .filter(|record| !is_linked_by_another(state, task_id, &record.pr))
+        .map(|record| close(task_id, &record.pr, &record.head_sha, reason))
         .collect()
 }
 
@@ -293,7 +302,8 @@ pub(crate) fn lander(state: &State) -> Batch {
 /// row at its relaunch cap ends too: a new run would start work that has landed
 /// (F5-J147). It stays when it lost its last pull request, because no run has brought
 /// that work: somebody merged it into another branch (F6-J186), or closed it unmerged
-/// (F6-J194). A row whose pull request the core gave up opening ends only by a run that
+/// (F6-J194). A row that waits for its redesign ends and stays by the same test
+/// (F6-J197). A row whose pull request the core gave up opening ends only by a run that
 /// found nothing left on the branch: the head of that request is on no pull request
 /// (F6-J189).
 pub(crate) fn done(state: &State) -> Batch {
@@ -303,7 +313,7 @@ pub(crate) fn done(state: &State) -> Batch {
             .is_some_and(|l| l.state == LandingState::Merged)
     };
     let reason = BlockedReason::RelaunchCap;
-    let capped = TaskState::Blocked { reason };
+    let gets_no_run = [TaskState::Blocked { reason }, redesign::WAITS];
     let has_pr = |task: &Task| !task.prs.is_empty();
     // The one that was linked last. It counts also when the row lost it, and it can be
     // the only one. A fix row has the pull request of its owner, and no record.
@@ -314,7 +324,7 @@ pub(crate) fn done(state: &State) -> Batch {
     };
     let may_end = |task: &Task| {
         (task.state == TaskState::Running && has_pr(task))
-            || (task.state == capped && last_merged(task))
+            || (gets_no_run.contains(&task.state) && last_merged(task))
     };
     // A result is dropped with the death that refuses it.
     let found_nothing_left = |task: &Task| {

@@ -1772,7 +1772,8 @@ fn three_rounds() -> Sim {
 
 /// Both investigators of a pull request. The first one says that it carried its plan
 /// out and did not, and then plans for a fixer. The second one leaves a head that is
-/// red, or finds that the work needs a redesign.
+/// red, or finds that the work needs a redesign. A decision asks how the work goes on,
+/// and a drafter starts for it.
 fn repaired_to_the_end(needs_redesign: bool) -> Sim {
     let mut sim = three_rounds();
     let mut heads = (5..).map(|n| format!("{n:040}"));
@@ -1801,8 +1802,86 @@ fn repaired_to_the_end(needs_redesign: bool) -> Sim {
     }
     let rounds = sim.state.tasks.values().filter(|row| row.fix_of.is_some());
     assert_eq!(rounds.count(), 8);
+    let reason = BlockedReason::Redesign;
+    assert_eq!(sim.task_state(1), TaskState::Blocked { reason });
+    assert_eq!(sim.state.decisions.len(), 1);
+    assert_eq!(sim.state.alerts, []);
+    sim
+}
+
+/// A decision asks how the work of T-1 goes on, and T-6 waits for T-1. A person pushes to
+/// the pull request that the answer closes. The first row of the option dies as T-1 did.
+/// The user takes that second question, and drops the row.
+fn redesigned() -> Sim {
+    let mut sim = three_rounds();
+    sim.defaults_apply = knobs::DEFAULTS_APPLY;
+    let waits = TaskCreated {
+        deps: vec![Edge::done(TaskId(1))],
+        ..without_area(6)
+    };
+    sim.input(EventBody::TaskCreated(waits));
+    let fourth = "4".repeat(40);
+    red::investigated(&mut sim, &red::redesign(), &fourth);
+    let rows = [row_of("r1", &[]), row_of("r2", &["r1"])];
+    let options = ["A", "B"].map(|id| full_option(id, "easy", &rows));
+    let entry = json!({"entry": entry_of(&options)});
+    draft(&mut sim, "D-1", 1, &entry);
+    let pushed = "9".repeat(40);
+    let mut shown = seen(7, &pushed);
+    shown.observed_at = sim.clock;
+    sim.input(observed(shown));
+    sim.input(answered("D-1", 1, "A", Person::Driver));
+    sim.input(EventBody::PrClosed(PrClosed {
+        close: PrClose {
+            task_id: TaskId(1),
+            repo: REPO.into(),
+            number: 7,
+            head_sha: pushed,
+            reason: CloseReason::FinishedBy,
+        },
+        merge_commit_sha: None,
+    }));
     let alerts: Vec<AlertKind> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
-    assert_eq!(alerts, [AlertKind::PrRed]);
+    assert_eq!(alerts, [AlertKind::PrPushed]);
+    reach_the_cap(&mut sim, 7);
+    let at = start_investigator(&mut sim);
+    let verdict = death_verdict(&sim, sim.current(7).job_id.0, 0);
+    sim.input(result(at, verdict, None));
+    draft(&mut sim, "D-2", 1, &entry);
+    let marked = marked("D-2", "it sets the direction", Person::User);
+    sim.input(EventBody::DecisionMarkedFundamental(marked));
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(7),
+        reason: "not now".into(),
+    }));
+    assert_eq!(
+        sim.state.decisions[&"D-2".into()].state,
+        DecisionState::Open
+    );
+    sim
+}
+
+/// A person merges the pull request of a task that waits for its redesign, or drops the
+/// task. So nobody needs the answer.
+fn redesign_that_nobody_needs(is_merged: bool) -> Sim {
+    let mut sim = three_rounds();
+    sim.defaults_apply = knobs::DEFAULTS_APPLY;
+    let fourth = "4".repeat(40);
+    red::investigated(&mut sim, &red::redesign(), &fourth);
+    let options = ["A", "B"].map(|id| full_option(id, "easy", &[row_of("r1", &[])]));
+    draft(&mut sim, "D-1", 1, &json!({"entry": entry_of(&options)}));
+    sim.input(if is_merged {
+        let mut shown = seen(7, &fourth);
+        shown.observed_at = sim.clock;
+        shown.state = PrState::Merged;
+        observed(shown)
+    } else {
+        EventBody::TaskDropRequested(TaskDropRequested {
+            task_id: TaskId(1),
+            reason: "not now".into(),
+        })
+    });
+    assert!(sim.state.decisions[&"D-1".into()].is_closed());
     sim
 }
 
@@ -1842,15 +1921,13 @@ fn looked_into() -> Sim {
     sim
 }
 
-/// T-1 caused its deaths. A person starts it again, and does not wait for the
-/// second investigator. The third one fails.
+/// Nobody finds out why the runs of T-1 die. A person starts it again, and does not wait
+/// for the second investigator. The third one fails too.
 fn looked_into_in_vain() -> Sim {
     let mut sim = Sim::ready_with(config_with_complex(None));
     sim.start_task(1);
     reach_the_cap(&mut sim, 1);
-    let at = start_investigator(&mut sim);
-    let answer = death_verdict(&sim, 13, 0);
-    sim.input(result(at, answer, None));
+    fail_investigator(&mut sim);
     sim.input(unstick(1, "smaller steps"));
     reach_the_cap(&mut sim, 1);
     let at = start_investigator(&mut sim);
@@ -2854,6 +2931,8 @@ fn every_run() -> Vec<Sim> {
     runs.push(held_decisions());
     runs.push(three_rounds());
     runs.extend([true, false].map(repaired_to_the_end));
+    runs.push(redesigned());
+    runs.extend([true, false].map(redesign_that_nobody_needs));
     runs.push(pushed_beside_an_investigator());
     runs.push(dropped_round());
     runs.push(looked_into());

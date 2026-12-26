@@ -691,7 +691,7 @@ fn a_red_main_holds_the_round_for_a_check_until_it_is_green() {
     show_red(&mut sim, HEAD);
     a_hundred_passes(&mut sim);
     let held = rounds(&sim).len();
-    let why = "ci fails on main as well, so the fault can be there. The repair starts once it \
+    let why = "ci fails on main as well, so the fault can be there. The core goes on once it \
                passes there";
     assert_eq!(
         alerts(&sim),
