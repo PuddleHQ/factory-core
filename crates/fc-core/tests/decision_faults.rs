@@ -238,7 +238,11 @@ impl Factory {
                 return;
             };
             assert!(!self.points.is_empty(), "{line:?}: {why}");
-            self.rig.h.wait_exit().await;
+            // A core that lives refused the command, and then this wait has no end.
+            self.waits_for = format!("death of the core after {line:?}: {why}");
+            while !self.rig.h.exited() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
             self.go_on().await;
         }
     }
@@ -300,6 +304,9 @@ impl Factory {
         };
         self.until("launch that the STOP holds", |seen| {
             let mut later = seen.events.iter().filter(|event| event.seq > set);
+            let is_launch = |event: &&Event| matches!(event.body, EventBody::AttemptCreated(_));
+            let launch = later.clone().find(is_launch);
+            assert!(launch.is_none(), "under the STOP of {set}: {launch:?}");
             let is_held = |body: &EventBody| {
                 matches!(body, EventBody::QueueHeld(held)
                     if matches!(&held.binding, Binding::Stop { scope: StopScope::Hard, .. }))
@@ -441,7 +448,8 @@ async fn assert_flow(
     bins();
     let deadline = Instant::now() + test_max();
     let factory = timeout_at(deadline, Factory::start(checks, faults)).await;
-    let mut factory = factory.unwrap();
+    // The core and the daemon have a shorter limit to come up, which shows their logs.
+    let mut factory = factory.unwrap_or_else(|_| panic!("no database or no git in time"));
     let ended = timeout_at(deadline, async {
         flow(&mut factory).await;
         factory.clear().await;
@@ -808,7 +816,7 @@ async fn a_question_without_a_fault() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_question_while_cores_die_to_the_judge() {
+async fn a_question_while_cores_die_to_the_draft() {
     question(
         Faults::Cores(&[
             "worker:dispatch-before-commit",
@@ -817,6 +825,16 @@ async fn a_question_while_cores_die_to_the_judge() {
             "worker:result-before-commit",
             "decision-drafter:dispatch-before-commit",
             "worker:result-before-ack",
+        ]),
+        1..=1,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_while_cores_die_from_the_draft() {
+    question(
+        Faults::Cores(&[
             "decision-drafter:assign-before-send",
             "decision-drafter:accept-after-commit",
             "decision-drafter:result-before-commit",
@@ -824,7 +842,7 @@ async fn a_question_while_cores_die_to_the_judge() {
             "decision-drafter:result-before-ack",
             "judge:assign-before-send",
         ]),
-        2..=2,
+        1..=1,
     )
     .await;
 }
@@ -1006,6 +1024,8 @@ async fn a_redesign_while_cores_die_to_the_close() {
     .await;
 }
 
+/// A core that dies loses each run that has not started yet: at the close both rows can
+/// be such runs, and at each result of the first row the second one can.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_redesign_while_cores_die_from_the_close() {
     redesign(
@@ -1013,11 +1033,24 @@ async fn a_redesign_while_cores_die_from_the_close() {
             "close-after",
             "worker:result-before-commit",
             "worker:result-before-ack",
+        ]),
+        0..=4,
+    )
+    .await;
+}
+
+/// The last three points are in the life of the task that waited for both rows, and two
+/// of them lose its run. The second row can be lost at the first point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redesign_while_cores_die_from_the_first_merge() {
+    redesign(
+        Faults::Cores(&[
+            "arm-after-enable",
             "worker:dispatch-before-commit",
             "worker:assign-before-send",
             "worker:accept-after-commit",
         ]),
-        1..=5,
+        2..=3,
     )
     .await;
 }

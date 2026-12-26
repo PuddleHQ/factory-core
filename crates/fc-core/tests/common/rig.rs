@@ -3,11 +3,12 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     clippy::indexing_slicing,
     reason = "test support: a panic is how a test fails"
 )]
 
-use super::{CI_AND_REVIEW, COMPLEX, Harness, REPO, died_at, holds, types};
+use super::{CI_AND_REVIEW, COMPLEX, HANG, Harness, REPO, died_at, holds, types};
 use fc_domain::model::{CleanupOf, TaskState};
 use fc_domain::payload::AttemptStarted;
 use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
@@ -246,14 +247,25 @@ impl Rig {
         );
         let mut h = Harness::with_config(checks, &config).await;
         h.fake.follow_git(&RepoName::from(REPO), &remote).unwrap();
-        h.start(core_kill_at).await;
-        h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
-            .await
-            .unwrap();
-        let out = h
-            .cli(&["host", "add", "work-1", "--tags", "linux"])
-            .await
-            .unwrap();
+        // One limit for all that follows, so that a core or a daemon that stands still
+        // shows its log before nextest or the limit of a test ends the test.
+        let since = Instant::now();
+        let enrolled = tokio::time::timeout(HANG, async {
+            h.start(core_kill_at).await;
+            h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
+                .await
+                .unwrap();
+            h.cli(&["host", "add", "work-1", "--tags", "linux"])
+                .await
+                .unwrap()
+        })
+        .await;
+        let out = enrolled.unwrap_or_else(|_| {
+            panic!(
+                "the core did not enrol a repo and a host; no daemon runs yet; core:\n{}",
+                h.log()
+            )
+        });
         let token = out
             .lines()
             .find_map(|l| l.strip_prefix("token (shown once): "))
@@ -298,7 +310,7 @@ disk_gb_total = 1000
         };
         rig.until(
             "the daemon registers",
-            Duration::from_secs(60),
+            HANG.saturating_sub(since.elapsed()),
             async |rig| {
                 rig.h
                     .cli(&["status"])
