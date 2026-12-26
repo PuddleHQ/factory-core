@@ -603,6 +603,7 @@ impl State {
             EventBody::DecisionWithdrawn(e) => self.can_withdraw(e),
             EventBody::JudgmentFlagged(e) => self.can_flag(e),
             EventBody::CoreBooted(_)
+            | EventBody::CoreCrashLooped(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
             | EventBody::MilestoneStateChanged(_)

@@ -1,0 +1,763 @@
+//! Which lines of a journal can hold a secret (flow 8 §5, F8-J24). The event log
+//! forgets nothing, and what it holds reaches the prompts of runs. So a line goes
+//! whole, whatever part of it is the secret, and a line in doubt goes too.
+//!
+//! A secret is known by its value, when the config has it or names its file, or by its
+//! form. Both are looked for in each line and over the ends of the lines, and as the
+//! text is written and with its escapes undone.
+
+use std::collections::HashSet;
+use std::fmt;
+
+/// A line that has so many bytes in a row of a known secret holds a part of it. A
+/// shorter secret counts whole.
+const PIECE: usize = 8;
+/// How often escapes are undone: a URL in a JSON string in the debug form of an error.
+const DEPTH: usize = 3;
+
+/// How each message of the core on stderr begins.
+const OWN: &str = "factory-core: ";
+
+/// What each token of its kind starts with: those of GitHub, of Claude, of an operator
+/// and of a host, and each JSON web token.
+const TOKENS: &[&[u8]] = &[
+    b"ghp_",
+    b"gho_",
+    b"ghu_",
+    b"ghs_",
+    b"ghr_",
+    b"github_pat_",
+    b"sk-ant-",
+    b"fco_",
+    b"fch_",
+    b"eyJ",
+];
+
+/// What stands in front of a secret, in small letters.
+/// More of the name can follow, as in `password`, `secret_key` and `tokens`.
+const NAMES: &[&[u8]] = &[
+    b"pass",
+    b"pwd",
+    b"secret",
+    b"token",
+    b"api_key",
+    b"api-key",
+    b"apikey",
+    b"private_key",
+    b"authorization",
+    b"credential",
+];
+
+/// So many letters and digits, with so many changes between them, are no words.
+const RANDOM: usize = 16;
+const RANDOM_CHANGES: usize = 4;
+
+/// The digits of the name of a commit, and of the parts of a UUID. No secret of the core
+/// has the form of a UUID. Only a token of GitHub from before 2021 has that of a commit.
+const COMMIT: usize = 40;
+const UUID: [usize; 5] = [8, 4, 4, 4, 12];
+
+/// So many numbers of a byte in a row, each between two commas, are a text.
+const BYTES: usize = 4;
+
+/// The secrets that are known by their value.
+#[derive(Default)]
+pub struct Secrets {
+    /// Every `PIECE` bytes in a row.
+    pieces: HashSet<Vec<u8>>,
+    /// The same of its letters and digits alone, which no quoting changes.
+    bare_pieces: HashSet<Vec<u8>>,
+    short: Vec<Vec<u8>>,
+    /// Whether there is a token of GitHub that is not among the values.
+    pub has_unknown_token: bool,
+}
+
+impl fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secrets(not shown)")
+    }
+}
+
+impl Secrets {
+    /// Each line of `values` is a secret of its own, as a key in a file has many. One
+    /// from a URL can have percents in it, and is known without them too.
+    pub fn new(values: &[String]) -> Self {
+        let mut known = Self::default();
+        let lines = values.iter().flat_map(|value| value.lines()).map(str::trim);
+        for line in lines.filter(|line| !line.is_empty() && !is_end_of_a_key(line)) {
+            let written: Text = line.bytes().map(|b| (b, 0)).collect();
+            let meant = written.without_percents();
+            for secret in [Some(written), meant].into_iter().flatten() {
+                known.add(secret.bytes);
+            }
+        }
+        known
+    }
+
+    fn add(&mut self, secret: Vec<u8>) {
+        let bare: Vec<u8> = secret.iter().copied().filter(|b| is_bare(*b)).collect();
+        self.bare_pieces.extend(pieces(&bare));
+        if secret.get(..PIECE).is_some() {
+            self.pieces.extend(pieces(&secret));
+        } else {
+            self.short.push(secret);
+        }
+    }
+
+    /// For each of `lines`, whether it can hold a secret or a part of one.
+    pub fn found_in(&self, lines: &[String]) -> Vec<bool> {
+        let mut found = vec![false; lines.len()];
+        let apart = Text::of(lines, "\n", |line| line);
+        let joined = Text::of(lines, "", |line| line);
+        let messages = Text::of(lines, "", message);
+        for text in [apart, joined, messages] {
+            let mut forms = vec![text];
+            for _ in 0..DEPTH {
+                for text in &forms {
+                    self.mark(text, &mut found);
+                }
+                forms = forms
+                    .iter()
+                    .flat_map(|text| [text.without_percents(), text.without_escapes()])
+                    .flatten()
+                    .collect();
+            }
+            for text in &forms {
+                self.mark(text, &mut found);
+            }
+        }
+        found
+    }
+
+    fn mark(&self, text: &Text, found: &mut [bool]) {
+        let mut mark = |from: usize, to: usize| {
+            let to = to.min(text.line_of.len());
+            let lines = text.line_of.get(from..to).unwrap_or_default();
+            let first = lines.first().copied().unwrap_or_default();
+            let after = lines.last().map_or(0, |last| last + 1);
+            for line in found.iter_mut().take(after).skip(first) {
+                *line = true;
+            }
+        };
+        self.values(&text.bytes, &mut mark);
+        tokens(&text.bytes, &mut mark);
+        named(&text.bytes, &mut mark);
+        urls(&text.bytes, &mut mark);
+        keys(&text.bytes, &mut mark);
+        self.random(text, &mut mark);
+        numbers(&text.bytes, &mut mark);
+    }
+
+    fn values(&self, text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+        for (at, piece) in text.windows(PIECE).enumerate() {
+            if self.pieces.contains(piece) {
+                mark(at, at + PIECE);
+            }
+        }
+        for secret in &self.short {
+            for (at, _) in found(text, secret) {
+                mark(at, at + secret.len());
+            }
+        }
+        let bare = text.iter().copied().enumerate();
+        let (places, bare): (Vec<usize>, Vec<u8>) = bare.filter(|(_, b)| is_bare(*b)).unzip();
+        for (piece, places) in bare.windows(PIECE).zip(places.windows(PIECE)) {
+            if let ([first, .., last], true) = (places, self.bare_pieces.contains(piece)) {
+                mark(*first, last + 1);
+            }
+        }
+    }
+
+    /// What no person wrote: letters and digits without the shape of words.
+    fn random(&self, text: &Text, mark: &mut impl FnMut(usize, usize)) {
+        let all: Vec<(usize, u8)> = text.bytes.iter().copied().enumerate().collect();
+        let of_id = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        let are_one_line = |a: usize, b: usize| text.line_of.get(a) == text.line_of.get(b);
+        let words = all.chunk_by(|(a, x), (b, y)| of_id(*x) && of_id(*y) && are_one_line(*a, *b));
+
+        let mut run: Vec<(usize, u8)> = Vec::new();
+        let mut is_random = false;
+        for word in words {
+            let bytes: Vec<u8> = word.iter().map(|(_, b)| *b).collect();
+            let is_id = is_id(&bytes, self.has_unknown_token);
+            for (at, b) in word.iter().copied() {
+                if is_id || !(b.is_ascii_alphanumeric() || b"_-+/=".contains(&b)) {
+                    run.clear();
+                    is_random = false;
+                } else if b.is_ascii_alphanumeric() {
+                    run.push((at, b));
+                }
+                let last = run
+                    .len()
+                    .checked_sub(RANDOM)
+                    .and_then(|from| run.get(from..));
+                let changes = last.unwrap_or_default().windows(2).filter(|pair| {
+                    matches!(pair, [(at, a), (next, b)] if at + 1 == *next
+                        && (a.is_ascii_digit() != b.is_ascii_digit()
+                            || (a.is_ascii_lowercase() && b.is_ascii_uppercase())))
+                });
+                is_random |= changes.count() >= RANDOM_CHANGES;
+                if let (true, Some((from, _))) = (is_random, run.first()) {
+                    mark(*from, at + 1);
+                }
+            }
+        }
+    }
+}
+
+/// The first or the last line of a key in a file, which is the same in every key.
+fn is_end_of_a_key(line: &str) -> bool {
+    ["-----BEGIN ", "-----END "]
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
+/// A letter or a digit, or a part of a letter that is not ASCII.
+fn is_bare(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || !b.is_ascii()
+}
+
+fn pieces(of: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    of.windows(PIECE).map(<[u8]>::to_vec)
+}
+
+/// Lines as one text, with the line of each byte.
+struct Text {
+    bytes: Vec<u8>,
+    line_of: Vec<usize>,
+}
+
+impl Text {
+    /// The `part` of each line, with `end` after it. A line of the core's own begins a
+    /// message, so it goes on with nothing.
+    fn of<'l>(lines: &'l [String], end: &str, part: impl Fn(&'l str) -> &'l str) -> Self {
+        let whole = lines.iter().enumerate().flat_map(|(no, line)| {
+            let line = part(line);
+            let start = if line.starts_with(OWN) { "\n" } else { "" };
+            let line = start.bytes().chain(line.bytes()).chain(end.bytes());
+            line.map(move |b| (b, no))
+        });
+        whole.collect()
+    }
+
+    /// With each `%2F` as the byte that it stands for. `None` without one.
+    fn without_percents(&self) -> Option<Self> {
+        self.decoded(|rest| match rest {
+            [b'%', digits @ ..] => match hex(digits, 2) {
+                (byte, 2) => Some((vec![u8::try_from(byte).ok()?], 3)),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// With the escapes of JSON, of Rust and of a shell undone. The end of a line
+    /// becomes nothing, as at the end of a real one. `None` without an escape.
+    fn without_escapes(&self) -> Option<Self> {
+        let character = |digits: &[u8], most, around| {
+            let (number, length) = hex(digits, most);
+            let text = char::from_u32(number).map(String::from);
+            Some((text.unwrap_or_default().into_bytes(), length + around))
+        };
+        self.decoded(|rest| match rest {
+            [b'\\', b'n' | b'r' | b't', ..] => Some((vec![], 2)),
+            [b'\\', b'x', digits @ ..] => match hex(digits, 2) {
+                (byte, 2) => Some((vec![u8::try_from(byte).ok()?], 4)),
+                _ => None,
+            },
+            [b'\\', b'u', b'{', digits @ ..] => character(digits, 6, 4),
+            [b'\\', b'u', digits @ ..] => character(digits, 4, 2),
+            [b'\\', b, ..] => Some((vec![*b], 2)),
+            _ => None,
+        })
+    }
+
+    /// `decode` gives the bytes that an escape at the start of a text stands for, and
+    /// the length of the escape.
+    fn decoded(&self, decode: impl Fn(&[u8]) -> Option<(Vec<u8>, usize)>) -> Option<Self> {
+        let (mut rest, mut lines) = (self.bytes.as_slice(), self.line_of.as_slice());
+        let mut out = Vec::new();
+        let mut has_one = false;
+        while let ([b, ..], [line, ..]) = (rest, lines) {
+            let (decoded, length) = if let Some(escape) = decode(rest) {
+                has_one = true;
+                escape
+            } else {
+                (vec![*b], 1)
+            };
+            out.extend(decoded.into_iter().map(|b| (b, *line)));
+            rest = rest.get(length..).unwrap_or_default();
+            lines = lines.get(length..).unwrap_or_default();
+        }
+        has_one.then(|| out.into_iter().collect())
+    }
+}
+
+impl FromIterator<(u8, usize)> for Text {
+    fn from_iter<T: IntoIterator<Item = (u8, usize)>>(bytes: T) -> Self {
+        let (bytes, line_of) = bytes.into_iter().unzip();
+        Self { bytes, line_of }
+    }
+}
+
+/// The number that `text` starts with, of at most `most` hex digits, and how many it has.
+fn hex(text: &[u8], most: usize) -> (u32, usize) {
+    let digits = text.iter().take(most);
+    let digits = digits.map_while(|b| char::from(*b).to_digit(16));
+    digits.fold((0, 0), |(number, length), digit| {
+        (number * 16 + digit, length + 1)
+    })
+}
+
+/// A line without what `journalctl` puts in front of it, as in
+/// `Dec 26 14:00:01 host factory-core[123]: `.
+fn message(line: &str) -> &str {
+    line.split_once("]: ").map_or(line, |(_, message)| message)
+}
+
+/// Each place of `wanted` in `text`, with what follows it.
+fn found<'t>(text: &'t [u8], wanted: &[u8]) -> impl Iterator<Item = (usize, &'t [u8])> {
+    (0..text.len()).filter_map(move |at| {
+        let after = text.get(at..)?.strip_prefix(wanted)?;
+        Some((at, after))
+    })
+}
+
+/// How many bytes at the start of `text` are so.
+fn length(text: &[u8], is_so: impl Fn(u8) -> bool) -> usize {
+    text.iter().take_while(|b| is_so(**b)).count()
+}
+
+fn is_space(b: u8) -> bool {
+    b.is_ascii_whitespace()
+}
+
+fn of_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"_-.+/=".contains(&b)
+}
+
+fn tokens(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+    for start in TOKENS {
+        for (at, after) in found(text, start) {
+            mark(at, at + start.len() + length(after, of_token));
+        }
+    }
+}
+
+/// What has a name in front that says what it is: `password=x`, `"token": "x"`,
+/// `PASSWORD 'x'`, `Secret("x")`, `--password x` and `Bearer x`. Not `password
+/// authentication failed`.
+fn named(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+    let small = text.to_ascii_lowercase();
+    let is_quote = |b: u8| b"\"'`\\".contains(&b);
+    let is_between = |b: u8| is_space(b) || is_quote(b) || b"=:>{[(".contains(&b);
+    for name in NAMES {
+        for (at, after) in found(&small, name) {
+            let whole = length(after, |b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+            let after_name = after.get(whole..).unwrap_or_default();
+            let closed = after_name.get(length(after_name, is_quote)..);
+            let closed = closed.unwrap_or_default().trim_ascii_start();
+            let is_set = match closed {
+                [b'=' | b':', ..] => true,
+                [b'(', b, ..] | [b, ..] => is_quote(*b),
+                [] => false,
+            };
+            let is_option = small
+                .get(..at)
+                .is_some_and(|before| before.ends_with(b"--"));
+            if is_set || is_option {
+                let mut between = whole + length(after_name, is_between);
+                let in_some = after.get(between..).and_then(|b| b.strip_prefix(b"some("));
+                if let Some(value) = in_some {
+                    between += 5 + length(value, is_between);
+                }
+                let value = after.get(between..).unwrap_or_default();
+                let value = length(value, |b| !is_space(b));
+                mark(at, at + name.len() + between + value);
+            }
+        }
+    }
+    for scheme in ["bearer ", "basic "].map(str::as_bytes) {
+        for (at, after) in found(&small, scheme) {
+            let value = length(after, of_token);
+            if value >= PIECE {
+                mark(at, at + scheme.len() + value);
+            }
+        }
+    }
+}
+
+/// A URL with a login in it, or with what can be the start of one.
+fn urls(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+    for (at, after) in found(text, b"://") {
+        let part = |of: &[u8], ends: &dyn Fn(u8) -> bool| {
+            of.get(..length(of, |b| !ends(b)))
+                .unwrap_or_default()
+                .to_vec()
+        };
+        let url = part(after, &is_space);
+        let host = part(&url, &|b| b"/?#".contains(&b));
+        // `127.0.0.1:7443,` has a port, and `factory:hunt` has not.
+        let mut parts = host.rsplit(|b| *b == b':');
+        let is_port = parts.next().is_some_and(|port| {
+            let digits = length(port, |b| b.is_ascii_digit());
+            !port.iter().skip(digits).any(|b| is_bare(*b))
+        });
+        let has_port = parts.next().is_some();
+        if url.contains(&b'@') || (has_port && !is_port) {
+            mark(at, at + 3 + url.len());
+        }
+    }
+}
+
+/// A private key, from its first line to its last. One of the two can be cut off.
+fn keys(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+    let mut begun = None;
+    for (at, _) in found(text, b"PRIVATE KEY") {
+        // `END ENCRYPTED PRIVATE KEY` is the longest.
+        let before = text.get(at.saturating_sub(16)..at).unwrap_or_default();
+        if found(before, b"END ").next().is_some() {
+            mark(begun.take().unwrap_or(0), at + 1);
+        } else {
+            begun.get_or_insert(at);
+        }
+    }
+    if let Some(begun) = begun {
+        mark(begun, text.len());
+    }
+}
+
+/// The name of a commit, or a UUID.
+fn is_id(word: &[u8], has_unknown_token: bool) -> bool {
+    let is_hex = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    let mut parts = word.split(|b| *b == b'-');
+    let is_uuid = parts.clone().map(<[u8]>::len).eq(UUID) && parts.all(|p| p.iter().all(is_hex));
+    let is_commit = word.len() == COMMIT && word.iter().all(is_hex);
+    is_uuid || (is_commit && !has_unknown_token)
+}
+
+/// A text as the debug form of its bytes: `[102, 99, 111, 95]`.
+fn numbers(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+    let (mut at, mut from, mut in_a_row) = (0_usize, 0_usize, 0);
+    for part in text.split(|b| *b == b',') {
+        let number = str::from_utf8(part.trim_ascii()).unwrap_or_default();
+        if number.parse::<u8>().is_ok() {
+            if in_a_row == 0 {
+                from = at;
+            }
+            in_a_row += 1;
+            if in_a_row >= BYTES {
+                // With the comma in front, which ends the line of the number there.
+                mark(from.saturating_sub(1), at + part.len());
+            }
+        } else {
+            in_a_row = 0;
+        }
+        at += part.len() + 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSWORD: &str = "k9/Q\"v é+%z7\\m:Wd";
+
+    /// Put together here, so that the scan for secrets finds no key in this file.
+    fn ends_of_a_key() -> [String; 2] {
+        ["BEGIN", "END"].map(|end| format!("-----{end} PRIVATE KEY-----"))
+    }
+
+    fn known(value: &str) -> Secrets {
+        Secrets::new(&[value.to_owned()])
+    }
+
+    fn lines(text: &str) -> Vec<String> {
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// The numbers of the lines of `text` that are left out.
+    fn left_out(secrets: &Secrets, text: &str) -> Vec<usize> {
+        let found = secrets.found_in(&lines(text));
+        (0..found.len()).filter(|no| found[*no]).collect()
+    }
+
+    fn percents(text: &str, is_kept: impl Fn(u8) -> bool) -> String {
+        let one = |b: u8| {
+            if is_kept(b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        };
+        text.bytes().map(one).collect()
+    }
+
+    #[test]
+    fn a_known_password_is_found_however_it_is_written() {
+        let secrets = known(PASSWORD);
+        let json = serde_json::to_string(PASSWORD).unwrap();
+        let spellings = [
+            PASSWORD.to_owned(),
+            json.clone(),
+            serde_json::to_string(&json).unwrap(),
+            format!("{PASSWORD:?}"),
+            format!("{:?}", format!("{PASSWORD:?}")),
+            percents(PASSWORD, |b| b.is_ascii_alphanumeric()),
+            percents(PASSWORD, |_| false),
+            percents(PASSWORD, |_| false).to_lowercase(),
+            percents(&percents(PASSWORD, |_| false), |b| b != b'%'),
+            PASSWORD
+                .chars()
+                .map(|c| format!("\\u{:04x}", u32::from(c)))
+                .collect::<Vec<_>>()
+                .concat(),
+            PASSWORD
+                .chars()
+                .map(|c| format!("\\u{{{:x}}}", u32::from(c)))
+                .collect::<Vec<_>>()
+                .concat(),
+            PASSWORD
+                .bytes()
+                .map(|b| format!("\\x{b:02x}"))
+                .collect::<Vec<_>>()
+                .concat(),
+            PASSWORD.replace('"', "'\\\"'"),
+            PASSWORD.replace(' ', "+"),
+            format!("{:?}", PASSWORD.as_bytes()),
+            PASSWORD[..10].to_owned(),
+            PASSWORD[10..].to_owned(),
+        ];
+        for spelling in spellings {
+            let text = format!("it starts\nno login with {spelling} here\nit ends");
+            assert_eq!(left_out(&secrets, &text), [1], "{spelling}");
+        }
+    }
+
+    #[test]
+    fn a_password_with_the_dashes_of_a_key_is_no_end_of_one() {
+        let secrets = known("-----hunter-----");
+        assert_eq!(
+            left_out(&secrets, "a\nno login with -----hunter-----\nb"),
+            [1]
+        );
+    }
+
+    /// `gh` can have a token from before 2021, and the core does not know which one.
+    #[test]
+    fn the_name_of_a_commit_goes_when_a_token_can_have_its_form() {
+        let mut secrets = Secrets::default();
+        let commit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+        let text = format!("x {commit}\nx {commit}0\nx 0A{commit}\nx {commit}, token: {commit}");
+        assert_eq!(left_out(&secrets, &text), [1, 2, 3]);
+        secrets.has_unknown_token = true;
+        let text = format!("x\nx {commit} y\nx 550e8400-e29b-41d4-a716-446655440000");
+        assert_eq!(left_out(&secrets, &text), [1]);
+        let token = known(commit);
+        assert_eq!(left_out(&token, &format!("a\nx {commit} y\nb")), [1]);
+        // Only the digits of a UUID in its groups are one.
+        let others = "550e8400e-29b-41d4-a716-446655440000\n550g8400-e29b-41d4-a716-4g6655440000";
+        assert_eq!(left_out(&Secrets::default(), others), [0, 1]);
+    }
+
+    #[test]
+    fn a_password_from_a_url_is_found_in_both_of_its_forms() {
+        for (written, meant) in [("a%2Fb", "a/b"), ("%2B%2F%3D%2B%2F%3D%2B%2F", "+/=+/=+/")] {
+            let text = format!("no\nx {written} y\nx {meant} y\nno");
+            assert_eq!(left_out(&known(written), &text), [1, 2]);
+        }
+    }
+
+    #[test]
+    fn the_debug_form_shows_no_secret() {
+        let shown = format!("{:?}", known("p@s/1"));
+        assert_eq!(shown, "Secrets(not shown)");
+    }
+
+    #[test]
+    fn a_short_password_is_found_whole_and_in_its_url_form() {
+        let secrets = known("p@s/1");
+        for text in ["x p@s/1.", "x p%40s%2f1.", "x \"p@s\\/1\"."] {
+            assert_eq!(left_out(&secrets, text), [0], "{text}");
+        }
+        assert_eq!(left_out(&secrets, "p@s 1"), [0_usize; 0]);
+        // Of a name with nothing after it, nothing is known.
+        assert_eq!(left_out(&secrets, "x\nno password"), [0_usize; 0]);
+    }
+
+    #[test]
+    fn a_secret_over_the_ends_of_lines_takes_each_of_them() {
+        let secrets = known("correct horse battery");
+        let text = "a\nno corr\nect ho\nrse battery x\nb";
+        assert_eq!(left_out(&secrets, text), [1, 2, 3]);
+        let of_journal = "Dec 26 14:00:01 pc core[7]: no cor\nDec 26 14:00:01 pc core[7]: rect h\n\
+                          Dec 26 14:00:01 pc core[7]: next";
+        assert_eq!(left_out(&secrets, of_journal), [0, 1]);
+        assert_eq!(left_out(&known("hunter2"), "x hun\nter2 y\nz"), [0, 1]);
+        // Of a token that nobody knows by its value.
+        let token = format!("a gh\no_{}\n{} b\nc", "ab".repeat(5), "cd".repeat(5));
+        assert_eq!(left_out(&Secrets::default(), &token), [0, 1, 2]);
+        let own = "a gho_abcdefgh\nfactory-core: it goes on";
+        assert_eq!(left_out(&Secrets::default(), own), [0]);
+    }
+
+    /// The part on the next line is not a secret when it stands alone.
+    #[test]
+    fn each_form_over_the_end_of_a_line_takes_both_lines() {
+        let none = Secrets::default();
+        for text in [
+            "a\nx password:\nhunter y\nb",
+            "a\nx password:     \nh y\nb",
+            "a\nx Bearer \nabcdefghi y\nb",
+            "a\nx https://us:pw\n@host y\nb",
+            "a\nx a1b2c3d4e5f6g7h\n8 y\nb",
+        ] {
+            assert_eq!(left_out(&none, text), [1, 2], "{text}");
+        }
+        let numbers = "a, b\n[1,\n2,\n3,\n4,\n5,\n6]\nb";
+        assert_eq!(left_out(&none, numbers), [1, 2, 3, 4, 5]);
+        let key = "abc\n-----END \nPRIVATE KEY-----\nb";
+        assert_eq!(left_out(&none, key), [0, 1, 2]);
+        let bare = "a\nab cd ef g\nh x\nb";
+        assert_eq!(left_out(&known("ab-cd-ef-gh"), bare), [1, 2]);
+    }
+
+    /// Nothing but the value of a short one finds it, so each escape is undone.
+    #[test]
+    fn each_escape_in_a_short_password_is_undone() {
+        for text in [
+            "p\\x40s/1",
+            "p\\u0040s/1",
+            "p\\u{40}s/1",
+            "p@\\ns/1",
+            "p%40s\\/1",
+            "\\xg p@s\\/1",
+        ] {
+            assert_eq!(
+                left_out(&known("p@s/1"), &format!("a\n{text}\nb")),
+                [1],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_line_of_a_key_in_a_file_is_known() {
+        let [begin, end] = ends_of_a_key();
+        let key = format!("{begin}\nabcdefghijkl\nmnop\n{end}\n");
+        let secrets = known(&key);
+        let text = "x cdefghij y\nthe PRIVATE part\nan mnop b\nabcdefg";
+        assert_eq!(left_out(&secrets, text), [0, 2]);
+    }
+
+    #[test]
+    fn a_secret_that_nobody_knows_is_found_by_its_form() {
+        let word = "abcdefghij";
+        let texts = [
+            format!("x ghp_{word}"),
+            format!("x gho_{word}"),
+            format!("x ghu_{word}"),
+            format!("x ghs_{word}"),
+            format!("x ghr_{word}"),
+            format!("x github_pat_{word}"),
+            format!("x sk-ant-oat01-{word}"),
+            format!("x fco_{word}"),
+            format!("(fch_{word})"),
+            format!("x eyJ{word}.{word}"),
+            "x postgres://factory:hunter@db/f".into(),
+            "x https://token@example.com/a.git".into(),
+            "x https://example.com/a?mail=b@c".into(),
+            "x postgres://factory:hunt".into(),
+            "x host=db user=f password=hunter".into(),
+            "PGPASSWORD=hunter".into(),
+            "x \"passwd\": \"hunter\"".into(),
+            "x {\\\"token\\\" : \\\"hunter\\\"}".into(),
+            "x Secret: hunter".into(),
+            "alter role f PASSWORD 'hunter'".into(),
+            "x --password hunter".into(),
+            "x authorization: hunter".into(),
+            "x Bearer hunterhunter".into(),
+            "x basic aHVudGVyOmh1bnRlcg==".into(),
+            "x [104, 117, 110, 116, 101, 114]".into(),
+            "x secret_key=hunter".into(),
+            "x passwords: hunter".into(),
+            "x pass=hunter".into(),
+            "x Secret(\"hunter\")".into(),
+            "x client_secret_v2 = hunter".into(),
+            format!("x {}", "aB3".repeat(6)),
+            format!("x SCRAM-SHA-256$4096:{}", "Q1w".repeat(8)),
+        ];
+        for text in texts {
+            let text = format!("before\n{text}\n. after");
+            let found = left_out(&Secrets::default(), &text);
+            assert_eq!(found.first(), Some(&1), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_at_the_end_of_a_line_takes_the_value_on_the_next() {
+        for text in [
+            "x password:\n  hunter\n y",
+            "x password: Some(\n  \"hunter\",\n y",
+        ] {
+            assert_eq!(left_out(&Secrets::default(), text), [0, 1], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_private_key_goes_whole_also_when_an_end_of_it_is_cut_off() {
+        let none = Secrets::default();
+        let [begin, end] = ends_of_a_key();
+        let whole = format!("a\n{begin}\nabc\ndef\n{end}\nb");
+        assert_eq!(left_out(&none, &whole), [1, 2, 3, 4]);
+        assert_eq!(left_out(&none, &format!("abc\n{end}\nb")), [0, 1]);
+        assert_eq!(left_out(&none, &format!("a\n{begin}\nabc\ndef")), [1, 2, 3]);
+        let two = format!("a\n{begin}\nabc\n{end}\nb\n{begin}\nabc\n{end}\nc");
+        assert_eq!(left_out(&none, &two), [1, 2, 3, 5, 6, 7]);
+        let encrypted = "a\n-----END ENCRYPTED PRIVATE KEY-----\nb";
+        assert_eq!(left_out(&none, encrypted), [0, 1]);
+        let in_json = format!("a\n{{\"x\":\"{begin}\\nabc\\n{end}\\n\"}}\nb");
+        assert_eq!(left_out(&none, &in_json), [1]);
+    }
+
+    /// What a core that cannot start says, which is what the tail is for.
+    #[test]
+    fn the_lines_of_a_core_that_cannot_start_stay() {
+        let text = "\
+factory-core 0.1.0 listening on 127.0.0.1:7443
+factory-core: the boot waits for Postgres, and tries again in 30 s: postgres: error connecting to server: Connection refused (os error 111)
+factory-core: postgres: db error: FATAL: password authentication failed for user \"factory\"
+factory-core: the event store failed, stopping: stored event 4711 does not decode: unknown variant `core.crash_looped`
+factory-core: the writer stopped, stopping: task 12 panicked with message \"index out of bounds: the len is 3 but the index is 7\"
+thread 'tokio-runtime-worker' panicked at crates/fc-core/src/writer.rs:149:5:
+factory-core: polling acme/widgets: GET /repos/acme/widgets/pulls/186: 502 Bad Gateway
+factory-core: calling https://127.0.0.1:7443, no answer
+factory-core: effect Arm { pr: PrRef { repo: RepoName(\"acme/widgets\"), number: 186 }, head_sha: \"0a1b2c3d4e5f60718293a4b5c6d7e8f901234567\" } failed: https://api.github.com/graphql: 401
+factory-core: no run of 550e8400-e29b-41d4-a716-446655440000 is here, and T-7 waits
+thread 'main' panicked at /rustc/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567/library/core/src/option.rs:7:5:
+the head is 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567
+factory-core: reading /etc/core.toml: No such file or directory (os error 2)
+factory-core: parsing /etc/core.toml: line 6: unknown field, expected one of `credentials`, `token_file`, `operator_tokens`
+factory-core: parsing /etc/core.toml: line 7: missing field `credentials`
+factory-core: reading the file that `token_file` names: No such file or directory (os error 2)
+factory-core: reading the file that `key_file` names: Permission denied (os error 13)
+factory-core: `gh auth token` cannot be run: No such file or directory (os error 2)
+factory-core: `gh auth token` prints nothing. Log in with `gh auth login`, or set token_file in core.toml
+factory-core: github backend http needs a [credentials] section
+factory-core: the hash of an operator token of `user` is not sha256:<hex>, as `factory-core token-hash` prints it
+factory-core: the user and the driver have the same operator token, so the core cannot tell them apart. Make a new token for the user, and do not give it to the driver. Put its hash from `factory-core token-hash` in the entry of the user in operator_tokens. The driver keeps the old token
+factory-core: the database URL does not parse (not shown, it can hold the password)
+factory-core: /etc/core/tls/key.pem: Permission denied (os error 13)
+factory-core: not supported: the GitHub App credential mode is not built yet; run with credentials mode dev
+factory-core: Address already in use (os error 98)
+factory-core: no pass for 28800 s, so the machine slept or the clock moved, stopping
+factory-core.service: Main process exited, code=exited, status=70/n/a
+dumped the events up to 123 into /dumps/factory-000000000123-20261226T031500Z.dump, 1, 2, 3 bytes
+[3 x left out: a line that can hold a secret]
+[the start is cut off]";
+        assert_eq!(
+            left_out(&known("correct horse battery"), text),
+            [0_usize; 0]
+        );
+    }
+}

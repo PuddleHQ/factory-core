@@ -1783,6 +1783,9 @@ pub enum AlertKind {
     PrClosed,
     /// An effect on GitHub keeps failing (F6-J36).
     EffectFailing,
+    /// The core ended again and again, and no surgery says how that was repaired
+    /// (flow 8 §5).
+    RepairUnrecorded,
     /// Auto-merge cannot be turned off, so GitHub may merge a head nobody
     /// attested. The most serious alert there is (F6-J37).
     DisarmFailing,
@@ -1838,6 +1841,7 @@ impl AlertKind {
             | Self::DecisionJudgeFailed
             | Self::QuestionCap
             | Self::EffectFailing
+            | Self::RepairUnrecorded
             | Self::DisarmFailing => true,
             Self::InfraRequeues
             | Self::Handovers

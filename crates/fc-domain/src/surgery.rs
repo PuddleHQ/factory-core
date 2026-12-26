@@ -4,7 +4,8 @@ use crate::decision::listed;
 use crate::ids::{AttemptRef, HostId, RepoName, SurgeryId, TaskId, Timestamp};
 use crate::model::{EvidenceFrom, SurgeryOutcome, TaskSource};
 use crate::payload::{
-    AttemptKillRequested, HostRevoked, SurgeryClosed, SurgeryOpened, TaskEvidenceAdded, TaskUnstuck,
+    AttemptKillRequested, CoreCrashLooped, HostRevoked, SurgeryClosed, SurgeryOpened,
+    TaskEvidenceAdded, TaskUnstuck,
 };
 use crate::state::{Attempt, Refused, State, Task};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,16 @@ pub struct Closed {
     pub at: Timestamp,
     pub outcome: SurgeryOutcome,
     pub detail: String,
+}
+
+/// A crash loop of the core. Its journal is in the event alone: the state is written
+/// whole at each pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrashLoop {
+    pub core_version: String,
+    pub exit_status: String,
+    /// The first surgery that named it.
+    pub surgery: Option<SurgeryId>,
 }
 
 /// What a person types to start a new run of `task_id`, as each alert says it.
@@ -98,6 +109,18 @@ impl State {
             closed: None,
         };
         self.surgeries.insert(e.surgery_id, surgery);
+        if let Some(repaired) = e.crash_loop.and_then(|at| self.crash_loops.get_mut(&at)) {
+            repaired.surgery.get_or_insert(e.surgery_id);
+        }
+    }
+
+    pub(crate) fn crash_looped(&mut self, e: &CoreCrashLooped) {
+        let crash_loop = CrashLoop {
+            core_version: e.core_version.clone(),
+            exit_status: e.exit_status.clone(),
+            surgery: None,
+        };
+        self.crash_loops.insert(e.failed_at, crash_loop);
     }
 
     /// `surgery` has a bug of its own, the first time or because the one that a
@@ -152,6 +175,15 @@ impl State {
     pub(crate) fn can_open_surgery(&self, e: &SurgeryOpened) -> Result<(), Refused> {
         if !self.repos.contains_key(&e.repo) {
             return Err(Refused(format!("{} is not an enrolled repo", e.repo)));
+        }
+        if let Some(at) = e.crash_loop
+            && !self.crash_loops.contains_key(&at)
+        {
+            return Err(Refused(format!(
+                "no crash loop of the core is recorded for {}. The alert `repair-unrecorded` in \
+                 `core status` has the number to give",
+                at.0
+            )));
         }
         let Some(bug) = e.same_as else {
             return Ok(());

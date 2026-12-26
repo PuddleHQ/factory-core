@@ -20,6 +20,10 @@ pub enum SurgeryCommand {
         /// surgery is added to it, and files no bug of its own.
         #[arg(long)]
         same_as: Option<String>,
+        /// The crash loop of the core that was repaired, with the number that the
+        /// alert `repair-unrecorded` in `core status` gives. It ends that alert.
+        #[arg(long)]
+        crash_loop: Option<i64>,
     },
     /// Record how a surgery ended.
     Close {
@@ -46,12 +50,14 @@ pub(crate) async fn run(
             reason,
             tried,
             same_as,
+            crash_loop,
         } => {
             let request = pb::SurgeryOpenRequest {
                 idempotency_key: key,
                 reason,
                 tried,
                 same_as: same_as.clone().unwrap_or_default(),
+                crash_loop,
             };
             let reply = client.surgery_open(request).await?.into_inner();
             let bug = &reply.bug_task;

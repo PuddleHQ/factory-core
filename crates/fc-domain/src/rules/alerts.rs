@@ -244,6 +244,23 @@ pub(crate) fn refused_input(state: &State) -> Batch {
     })]
 }
 
+/// A core that boots again after a crash loop was repaired, and nobody else than the
+/// one who did it knows how (flow 8 §8).
+fn unrecorded_repairs(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let loops = state.crash_loops.iter();
+    let unrecorded = loops.filter(|(_, crash_loop)| crash_loop.surgery.is_none());
+    unrecorded.map(|(Timestamp(at), crash_loop)| Alert {
+        kind: AlertKind::RepairUnrecorded,
+        subject: Subject::Core,
+        detail: format!(
+            "the core of version {} ended again and again, the last time with exit status {}, and was given up \
+             at {at}. Record how it was repaired: `core surgery open --crash-loop {at} --reason \
+             <what was wrong> --tried <what was done>`",
+            crash_loop.core_version, crash_loop.exit_status
+        ),
+    })
+}
+
 /// One PR a poll cannot read is that PR's alert alone, until it reads
 /// again: the rest of the repo is observed and lands (F6-J17).
 fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
@@ -821,6 +838,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(investigator::alerts(state));
     out.extend(raise::alerts(state));
     out.extend(redesign::alerts(state));
+    out.extend(unrecorded_repairs(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);

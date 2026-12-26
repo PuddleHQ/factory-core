@@ -35,6 +35,20 @@ enum Command {
         #[arg(long)]
         into: String,
     },
+    /// Write down that the core ended again and again and was given up, for the next
+    /// boot to record. The unit that the core's `OnFailure=` starts runs it, with the
+    /// end of the journal of the core on stdin. It needs no database.
+    CrashMarker {
+        #[arg(long, env = "FC_CONFIG")]
+        config: PathBuf,
+        /// How the core ended the last time: a number, or the name of a signal.
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
+        exit_status: String,
+        /// The folder for the marker when the config cannot be read. Give the
+        /// `state_dir` of the config: a boot looks nowhere else.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
     /// Print the hash of a token read from stdin, for `operator_tokens`.
     TokenHash,
 }
@@ -57,6 +71,17 @@ async fn main() -> std::process::ExitCode {
             }
             Err(e) => Err(e.into()),
         },
+        Command::CrashMarker {
+            config,
+            exit_status,
+            state_dir,
+        } => fc_core::crash::mark(
+            &config,
+            state_dir,
+            &exit_status,
+            std::io::stdin(),
+            fc_core::writer::now(),
+        ),
         Command::TokenHash => {
             let mut token = String::new();
             std::io::stdin()
