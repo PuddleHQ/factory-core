@@ -66,7 +66,10 @@ impl Writer {
     ) -> Result<Self, StoreError> {
         let booted_at = booted.at;
         let boot = NewEvent::new(Actor::Core, EventBody::CoreBooted(booted));
-        store.submit(&mut state, now(), boot).await?;
+        match store.submit(&mut state, now(), boot).await {
+            Err(error @ StoreError::NoAnswer { .. }) => fatal(&error),
+            recorded => recorded?,
+        };
         let (requests, inbox) = mpsc::channel(256);
         let (state_tx, state_rx) = watch::channel(Arc::new(state.clone()));
         let writer = Self {

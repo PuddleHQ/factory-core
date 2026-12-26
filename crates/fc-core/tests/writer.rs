@@ -16,8 +16,8 @@ use fc_domain::payload::{
 use fc_domain::{
     Actor, Bp, Event, EventBody, HostId, PoolId, RepoName, State, Timestamp, Unsettled,
 };
-use fc_store::{Appended, NewEvent};
-use fc_testkit::TestDb;
+use fc_store::{Appended, NewEvent, Store};
+use fc_testkit::{Cut, Lost, TestDb};
 use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,8 +33,15 @@ async fn start_with(db: &TestDb, step: fc_store::Step) -> Writer {
 }
 
 async fn start_booted(db: &TestDb, step: fc_store::Step, booted_at: Timestamp) -> Writer {
-    let mut store = db.store().await.with_step(step);
+    start_on(db.store().await.with_step(step), booted_at).await
+}
+
+async fn start_on(mut store: Store, booted_at: Timestamp) -> Writer {
     let state = store.load_state().await.unwrap();
+    boot_on(store, state, booted_at).await
+}
+
+async fn boot_on(store: Store, state: State, booted_at: Timestamp) -> Writer {
     let booted = CoreBooted {
         core_version: "0.1.0".into(),
         boot_id: "boot-1".into(),
@@ -718,6 +725,60 @@ async fn an_input_behind_a_tick_that_does_not_settle_ends_the_process() {
     let writer = start_with(&db, refusing_every_tick).await;
     writer.submit(ack(1).with_key("h1/boot-1/1")).await.ok();
     panic!("the writer answered an input whose tick did not settle");
+}
+
+/// The writer watches its connection, and this one looks whole: only the answer
+/// does not come. The limit is short here, and long enough for the first pass.
+async fn a_call_without_an_answer(call: &str) {
+    const URL: &str = "FC_WRITER_TEST_UNSEEN_URL";
+    let test = std::thread::current().name().unwrap().to_owned();
+    let is_boot = call == "core.booted";
+    let secs = if is_boot { 1 } else { 10 };
+    if let Ok(url) = std::env::var(URL) {
+        let cut = Cut::new(&url, u32::MAX, Lost::Unseen);
+        let mut store = Store::connect_as_core(&cut.url).await.unwrap();
+        store.migrate().await.unwrap();
+        let state = store.load_state().await.unwrap();
+        let store = store.with_answer_within(Duration::from_secs(secs));
+        if is_boot {
+            cut.at_the_next();
+        }
+        let writer = boot_on(store, state, now()).await;
+        cut.at_the_next();
+        // The tick is due at once.
+        tokio::time::pause();
+        // After a tick that is recorded, the process ends well.
+        writer.watch().changed().await.unwrap();
+        return;
+    }
+    let db = fc_testkit::test_db().await;
+    let out = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([&test, "--exact", "--nocapture"])
+        .env(URL, &db.url)
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        (out.status.code(), stderr.into_owned()),
+        (
+            Some(70),
+            format!(
+                "factory-core: the event store failed, stopping: no answer from Postgres to {call} \
+                 in {secs} s\n"
+            )
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_tick_that_postgres_never_answers_ends_the_process() {
+    a_call_without_an_answer("tick.clock").await;
+}
+
+#[tokio::test]
+async fn a_boot_that_postgres_never_answers_ends_the_process_as_a_tick_does() {
+    a_call_without_an_answer("core.booted").await;
 }
 
 #[test]

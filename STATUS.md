@@ -106,7 +106,6 @@ the part give the verdict.
 
 | part | worktree and branch | next step |
 |---|---|---|
-| R3b of unit 16: a pass that Postgres leaves without an answer for 120 s ends the core | `recovery`, `mwe/recovery-r3b-2` | land |
 | U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk. STATE 58 | `replace-ruling`, `mwe/replace-u2-next` | review |
 | U3a of unit 11 | `replace-ruling`, `mwe/replace-u3a` | the build goes on |
 | R4 of unit 16: the record of a surgery | `recovery`, `mwe/recovery-r4` | the build goes on after R3 |
@@ -115,7 +114,7 @@ A worktree with `review` in its name belongs to a reviewer. `live-trial` holds t
 
 ### The order
 
-1. R3b, and U2.
+1. U2.
 2. Then the rest of unit 11 and the rest of unit 16, side by side. Parts that raise `STATE_VERSION` land one after the other.
 3. The live run of unit 10, with the user's yes. Units 12 and 17 have what they need. Unit 13 needs 11 and 12. Units 18 and 19
    need nothing that is still open, so they can fill a free slot.
@@ -139,7 +138,7 @@ driver recommends to ask for that yes only after U5, U6 and U8. The change is on
 `RULES_VERSION`, and a new recording of the replay log. On the first pass after it, each open decision of the driver that qualifies applies its
 recommendation at once. So show the user the list of those first.
 
-**Unit 16, `recovery`** (`plan-recovery.md`). R1, R2, R2a and R2b have merged (#167, #169, #170), and R3 is built. After it:
+**Unit 16, `recovery`** (`plan-recovery.md`). R1, R2, R2a and R2b have merged (#167, #169, #170), and R3 and R3b are built. After them:
 
 | part | what it builds |
 |---|---|

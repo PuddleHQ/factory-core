@@ -25,10 +25,13 @@ pub enum Lost {
     Request,
     /// Postgres carries it out, and nobody is told.
     Answer,
+    /// Postgres never gets it and loses the connection, and the client's side
+    /// stays open, as with a proxy between them that says nothing.
+    Unseen,
 }
 
 struct Plan {
-    at: u32,
+    at: AtomicU32,
     lost: Lost,
     seen: AtomicU32,
 }
@@ -56,7 +59,7 @@ impl Cut {
         let socket = ".s.PGSQL.5432";
         let listener = UnixListener::bind(dir.join(socket)).expect("the socket is new");
         let plan = Arc::new(Plan {
-            at,
+            at: AtomicU32::new(at),
             lost,
             seen: AtomicU32::new(0),
         });
@@ -65,16 +68,18 @@ impl Cut {
             loop {
                 let (client, _) = listener.accept().await.expect("a new connection");
                 let server = UnixStream::connect(&to).await.expect("the server runs");
-                let ((from_client, to_client), (from_server, to_server)) =
+                let ((mut from_client, mut to_client), (from_server, to_server)) =
                     (client.into_split(), server.into_split());
-                let lost_at = Arc::new(AtomicU32::new(NONE));
-                let asking = requests(from_client, to_server, planned.clone(), lost_at.clone());
-                let answering = answers(from_server, to_client, lost_at);
+                let plan = planned.clone();
                 // Whichever ends takes the other with it, and both connections.
                 tokio::spawn(async move {
-                    tokio::select! {
-                        _ = asking => {}
-                        _ = answering => {}
+                    let lost_at = AtomicU32::new(NONE);
+                    let broken = tokio::select! {
+                        broken = requests(&mut from_client, to_server, &plan, &lost_at) => broken,
+                        _ = answers(from_server, &mut to_client, &lost_at) => Ok(()),
+                    };
+                    if broken.is_ok() && plan.lost == Lost::Unseen {
+                        std::future::pending::<()>().await;
                     }
                 });
             }
@@ -89,7 +94,13 @@ impl Cut {
     /// Whether the request came at which the connection breaks.
     #[must_use]
     pub fn happened(&self) -> bool {
-        self.plan.seen.load(Ordering::SeqCst) > self.plan.at
+        self.plan.seen.load(Ordering::SeqCst) > self.plan.at.load(Ordering::SeqCst)
+    }
+
+    /// Breaks the connection at the request that comes next.
+    pub fn at_the_next(&self) {
+        let next = self.plan.seen.load(Ordering::SeqCst);
+        self.plan.at.store(next, Ordering::SeqCst);
     }
 }
 
@@ -117,23 +128,24 @@ async fn message(from: &mut OwnedReadHalf, typed: bool) -> io::Result<Vec<u8>> {
 /// No answer of the connection gets lost.
 const NONE: u32 = u32::MAX;
 
-/// `lost_at` becomes the number of the request whose answer gets lost. The start
-/// of the connection is number 0.
+/// Ends well when it breaks the connection. `lost_at` becomes the number of the
+/// request whose answer gets lost. The start of the connection is number 0.
 async fn requests(
-    mut from: OwnedReadHalf,
+    from: &mut OwnedReadHalf,
     mut to: OwnedWriteHalf,
-    plan: Arc<Plan>,
-    lost_at: Arc<AtomicU32>,
+    plan: &Plan,
+    lost_at: &AtomicU32,
 ) -> io::Result<()> {
-    to.write_all(&message(&mut from, false).await?).await?;
+    to.write_all(&message(from, false).await?).await?;
     let mut number = 0;
     loop {
-        let message = message(&mut from, true).await?;
+        let message = message(from, true).await?;
         // Postgres answers after a query, and after a sync.
         if matches!(message.first(), Some(b'Q' | b'S')) {
             number += 1;
-            if plan.seen.fetch_add(1, Ordering::SeqCst) == plan.at {
-                if plan.lost == Lost::Request {
+            let at = plan.at.load(Ordering::SeqCst);
+            if plan.seen.fetch_add(1, Ordering::SeqCst) == at {
+                if plan.lost != Lost::Answer {
                     return Ok(());
                 }
                 lost_at.store(number, Ordering::SeqCst);
@@ -147,8 +159,8 @@ async fn requests(
 /// the answers are counted too.
 async fn answers(
     mut from: OwnedReadHalf,
-    mut to: OwnedWriteHalf,
-    lost_at: Arc<AtomicU32>,
+    to: &mut OwnedWriteHalf,
+    lost_at: &AtomicU32,
 ) -> io::Result<()> {
     let mut number = 0;
     loop {
