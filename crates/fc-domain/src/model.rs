@@ -604,8 +604,8 @@ impl JobKind {
         }
     }
 
-    /// Whether a run of this kind judges a head somebody else wrote (a
-    /// review, and later an exit check). The author of that head must not reach
+    /// Whether a run of this kind judges a head somebody else wrote, as a review
+    /// does. The author of that head must not reach
     /// anything through the run, so it gets a checkout of the commit, no shell, no
     /// settings, hooks or instructions from the checkout, and no credential helper
     /// (flow 5 §4.1, F5-J33).

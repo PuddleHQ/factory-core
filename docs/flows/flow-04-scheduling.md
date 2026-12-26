@@ -208,7 +208,8 @@ The first line that fits applies, and again if it fits the new task too:
     to `queued`, the next pass finds it.
   - Two commands are refused when they would make such a wait, except over a file:
     `core task add`, and `core goal edit` when it moves a goal. The refusal names the edge,
-    if there is one, and both milestones. Over a file they are accepted, and the alert
+    if there is one, and both milestones. That of `core task add` also names each dep to leave out, as it was typed, and
+    the milestone whose goal the task could have instead. Over a file they are accepted, and the alert
     below follows. The PR that holds the file is paid work, and it may still merge.
   - The core tests every unstarted row again on every pass, because the wait can
     arise without those commands. A planner result, a follow-up or the rows of an answer can
@@ -387,7 +388,8 @@ To lower the small rows to P3 changes only their order among themselves.
 its task's sort position, and the exemptions of a repair when its task is a fix row (**judgment**, F5-J140). A `review` job takes that of the row whose attempt pushed
 the head: the band, the priority and the age. It has that row's exemptions too (§4). For a head that a
 fixer row pushed, that is the fixer row, also when it has ended (**judgment**, F4-J81). `core status`
-shows that priority. A review whose row has ended or lost the PR has its own priority, P1 when it has
+shows that priority. Such a job never stands behind the position of the active milestone, also when the goal of its row
+moved to a later one: it finishes work that is there, and other rows can wait for the files of its row (**judgment**, F4-J106). A review whose row has ended or lost the PR has its own priority, P1 when it has
 none, and its own age (**judgment**, F4-J69). Every other one sorts in band 2 at the active
 milestone's position, with the priority that its own flow sets: a decision drafter is P1
 or P2 (F2-J3), and the job of a generator run has its generator's priority. That is P3 for
@@ -542,7 +544,8 @@ P0 work when both hold:
 - **A row that has not begun stays paced**, also when a P0 row has a dep on it. It would be new work
   that is not P0 over the line, which is what the user ruled out.
 - **The binding decides.** A P0 row that waits for a STOP, a backoff or a decision first lets nothing
-  pass, because the end of the other row would not start it.
+  pass, because the end of the other row would not start it. Nor does a P0 row whose milestone has not started, though
+  `deps` is named before `milestone` (F4-J106).
 - **It goes on through rows that have begun.** When the named row waits itself for a file or a place,
   the rows with those pass too.
 - **It ends with the wait.** The core reads it from the board in each pass. A run that has started goes
@@ -924,9 +927,10 @@ has the events.
       gives none;
     - `repair` ends by itself while the checks of the PR run again, because the row ends after 2 h. Behind
       another repair it ends with the wait of that row. The other cases have none (F6-J174, F6-J176);
-    - `needs`, `milestone`, `runtime` and `reservation` have none. A milestone ends with a release run, and nobody knows
-      when that passes. **Known gap:** a row of a later milestone brings `idle` after 2 h also when each row of the current
-      one only waits for a known end, such as the next start that the pace allows. A row that needs a decision which is not in force
+    - `milestone` ends after the last row of the current milestone, so it has an end ahead while that milestone has open rows
+      and each of them has one (F4-J106). Without an open row the milestone waits for a person or for its release run,
+      and nobody knows when that passes;
+    - `needs`, `runtime` and `reservation` have none. A row that needs a decision which is not in force
       has none under any binding, because `deps` and a backoff come first and hide it (F4-J93).
   - **A row at its pull request** has one when a landing STOP alone keeps the green head from its merge.
     A head that the STOP still takes out of the queue has none until GitHub shows that it is out.
@@ -1487,6 +1491,10 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   which is a row of the same goal. The refusal of a command follows an edge to where the core would move it, and the
   alert reads every holder of a file. Rejected: to hold the repair with its owner, because the pull request would stay red
   until the milestone starts, and its branch would fall behind.
+- **F4-J106** (2026-12-26, from the review of F4-J3 and F4-J22): three places where a later milestone got in the way of other
+  work. A job of a row sorts at the position of its row or at that of the active milestone, whichever is first. A P0 row
+  of a milestone that has not started lifts nothing that it waits for. A wait for a milestone has an end ahead while each open row of
+  the current one has, so it raises no `idle` beside them.
 
 All are reversible defaults.
 

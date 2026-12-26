@@ -54,7 +54,7 @@ impl<'a> Board<'a> {
     }
 
     /// A review goes with the row of its pull request, and an investigator with
-    /// the row whose deaths it looks into. One without such a row, and any other
+    /// the row whose deaths it looks into, but never behind the current milestone. One without such a row, and any other
     /// job, has its own priority and age. The id of a job is the number of the event
     /// that created it (F5-J1).
     pub(super) fn sort_key(&self, candidate: &Candidate<'_>) -> SortKey {
@@ -75,7 +75,13 @@ impl<'a> Board<'a> {
             Candidate::Row(row) => of_row(row),
             Candidate::Job(job, taskless) => {
                 if let Some(row) = self.state.row_behind(taskless) {
-                    return of_row(row);
+                    // It finishes work that is there already, and no milestone holds it.
+                    let of_row = of_row(row);
+                    let milestone = of_row.milestone.min(self.state.current_milestone());
+                    return SortKey {
+                        milestone,
+                        ..of_row
+                    };
                 }
                 let priority = self.state.priority_of(taskless);
                 let band = match priority {

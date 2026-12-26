@@ -51,10 +51,11 @@ impl Board<'_> {
             .any(|attempt| attempt.run.is_some())
     }
 
-    /// The rows that end the waits of these queued rows, whatever the pace says.
+    /// The rows that end the waits of these queued rows, whatever the pace says. A row of a
+    /// milestone that has not started waits on after that, so it lifts nothing.
     fn ends_of_the_waits(&self, of: impl Fn(&Task) -> bool) -> Vec<TaskId> {
         let waiting = self.waiting().filter(|waiting| match waiting.candidate {
-            Candidate::Row(row) => of(row),
+            Candidate::Row(row) => of(row) && self.state.awaited_milestone(row).is_none(),
             Candidate::Job(..) => false,
         });
         let bindings = waiting.filter_map(|waiting| {
