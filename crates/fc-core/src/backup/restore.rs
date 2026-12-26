@@ -67,7 +67,11 @@ pub async fn restore(
     let mut signals = Signals::new()?;
     let made = server.create(&made_as).await.map_err(|e| {
         let made_as = made_as.as_str();
-        format!("the new database is not made: {e}. If the connection broke, look for {made_as}")
+        format!(
+            "the new database is not made: {e}. If the connection broke, Postgres can still make \
+             {made_as}, also after this. This drops it: {}",
+            drop_statement(made_as)
+        )
     })?;
     let done = tokio::select! {
         done = fill(url, backup, &made_as, &file, &mark) => done,
@@ -223,7 +227,9 @@ async fn fill(
 }
 
 /// Drops what this run made. An answer can get lost with the connection, so it
-/// asks on a new one. `Ok` when the rename came through after all.
+/// asks on a new one. `Ok` when the rename came through after all. Postgres can
+/// still be at the rename, and the drop then waits for it and finds no such name.
+/// So the name is asked for after the drop.
 async fn give_up(
     url: &str,
     made_as: &DatabaseName,
@@ -233,11 +239,14 @@ async fn give_up(
 ) -> Result<(), Error> {
     let left = async {
         let server = Server::connect(url).await?;
+        let dropped = server.drop_made(made_as, made).await;
+        if matches!(dropped, Ok(true)) {
+            return Ok(false);
+        }
         if server.name_of(made).await?.as_deref() == Some(to.as_str()) {
             return Ok(true);
         }
-        server.drop_made(made_as, made).await?;
-        Ok::<_, StoreError>(false)
+        dropped.map(|_| false)
     };
     let made_as = made_as.as_str();
     match left.await {

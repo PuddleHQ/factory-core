@@ -558,8 +558,11 @@ database can only be checked and looked at.
      meanwhile. So what has the wanted name is whole and has the mark.
    - **What fails goes away.** On an error or a signal the command drops the database that it
      made in this run, known by its number in Postgres, and no other. What it cannot drop it
-     names, with the statement that does. After a `kill -9` the temporary database stays, and
-     the next restore names it the same way. A person drops it.
+     names, with the statement that does. When the connection breaks, Postgres still carries out
+     what it got. So a database can come after the command said that it is not made, and the
+     message names it. A rename that comes through late ends the restore well. After a
+     `kill -9` the temporary database stays, and the next restore names it the same way. A
+     person drops it.
    - **A dump that is refused for its schema** needs a person. When the old database still
      works, repair it there and run `factory-core dump` again. When only the dump is left:
      1. Restore it by hand into a new database, under a name that no `core.toml` has, with

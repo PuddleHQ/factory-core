@@ -712,6 +712,8 @@ PGHOST='{socket}' exec "$real" "$@""#
         let time = Timestamp(i64::from(at) * 1_000);
         let done = fc_core::backup::restore(&cut.url, &backup, &site.dump, &into, time).await;
 
+        // Postgres carries out what it got, also when nobody waits for it any more.
+        site.nobody_is_on_it().await;
         let there = site.databases().await;
         let left: Vec<_> = there.iter().filter(|name| **name != old).collect();
         match done {
@@ -738,6 +740,93 @@ PGHOST='{socket}' exec "$real" "$@""#
                 .await;
         }
     }
+}
+
+/// Restores into `new`. Its connections break while Postgres waits to carry out
+/// `statement`, and Postgres goes on with it once the restore has ended or waits
+/// for it. Returns the end of the restore, and the databases that are there once
+/// Postgres is done.
+async fn cut_while_postgres_is_at(site: &mut Site, statement: &str) -> (String, Vec<String>) {
+    site.rig.replace("pg_restore", HELD);
+    let dir = site.rig.dir.path().to_owned();
+    let backup = Backup {
+        dir: site.rig.dumps(),
+        pg_bin: site.rig.pg_bin.clone(),
+        keep: 2,
+    };
+    let cut = Cut::new(&site.rig.db.url, u32::MAX, Lost::Request);
+    let holder = connect(&site.url_of("postgres")).await;
+    let watcher = connect(&site.url_of("postgres")).await;
+    let waits_at = async |statement: &str| {
+        let sql = format!(
+            "select count(*) from pg_stat_activity
+             where query like '{statement}%' and wait_event_type = 'Lock'"
+        );
+        let row = watcher.query_one(&sql, &[]).await.unwrap();
+        row.get::<_, i64>(0) == 1
+    };
+    let ended = std::cell::Cell::new(false);
+    let restore = async {
+        let now = Timestamp(0);
+        let end = fc_core::backup::restore(&cut.url, &backup, &site.dump, "new", now).await;
+        ended.set(true);
+        end.map_or_else(|error| error.to_string(), |()| "restored".to_owned())
+    };
+    let breaks = async {
+        let lock = if statement == "create database" {
+            "lock table pg_database in share mode"
+        } else {
+            until("start of pg_restore", async || dir.join("began").exists()).await;
+            // Who waits for a database gets it in the order of asking.
+            "comment on database new_restoring_19700101t000000z is ''"
+        };
+        holder
+            .batch_execute(&format!("begin; {lock}"))
+            .await
+            .unwrap();
+        std::fs::write(dir.join("go"), "").unwrap();
+        until(statement, async || waits_at(statement).await).await;
+        cut.now();
+        let on_its_way = async || ended.get() || waits_at("drop database").await;
+        until("end of the restore", on_its_way).await;
+        holder.batch_execute("rollback").await.unwrap();
+    };
+    let (end, ()) = tokio::join!(restore, breaks);
+    drop((holder, watcher));
+    site.nobody_is_on_it().await;
+    (end, site.databases().await)
+}
+
+/// The command ends first, so it cannot drop what comes after it.
+#[tokio::test]
+async fn a_database_that_postgres_makes_after_the_connection_broke_is_named() {
+    let mut site = Site::new().await;
+
+    let (end, there) = cut_while_postgres_is_at(&mut site, "create database").await;
+
+    let late = "new_restoring_19700101t000000z";
+    assert_eq!(there, [site.rig.db.name.as_str(), late]);
+    assert_eq!(
+        end,
+        format!(
+            "the new database is not made: postgres: connection closed. If the connection broke, \
+             Postgres can still make {late}, also after this. This drops it: drop database \
+             \"{late}\";"
+        )
+    );
+}
+
+/// The database has its last name, is whole and has the mark. So the restore is done.
+#[tokio::test]
+async fn a_rename_that_comes_through_after_the_connection_broke_ends_the_restore_well() {
+    let mut site = Site::new().await;
+    let log = site.rig.log().await;
+
+    let (end, there) = cut_while_postgres_is_at(&mut site, "alter database").await;
+
+    assert_eq!(end, "restored");
+    assert_eq!(there, [site.rig.db.name.as_str(), "new"]);
+    site.assert_restored("new", &log).await;
 }
 
 #[tokio::test]
