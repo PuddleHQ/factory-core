@@ -476,13 +476,56 @@ a CodeQL alert of high severity or above (a14). `crates/fc-github`
 
 `.github/workflows/nightly.yml` runs at 03:17 UTC. A red job opens an issue
 titled `Nightly red: <job>`, or comments on the open one. A fix counts once
-the next run of the job is green (c1).
+the next run of the job is green (c1), and for `mutants` once a run of the part
+that found it is.
 
 | Job | What it does |
 |---|---|
 | `advisories` | `cargo deny check advisories` over every dependency. A new advisory against a dependency already on `master` lands here, not in every open pull request (a7). |
-| `mutants` | The full sweep: every mutant, sharded. It catches a test that grew weaker after the lines it guarded were last changed. |
+| `mutants` | One part of all mutants, sharded; the nights take the parts in turn ([below](#the-nightly-mutants)). It catches a test that grew weaker after the lines it guarded were last changed. |
 | `coverage-baseline` | Runs the tests and coverage on `master`. If the totals can raise the baseline by 0.1 points or more, the job is red and its issue holds the new baseline to commit. |
+
+### The nightly mutants
+
+One night cannot test every mutant. On 2026-12-25 the sweep had 6,555 mutants in
+80 shards, and 70 of them were cancelled at the limit of 90 minutes. It never
+reached 1,173 mutants, always those at the end of the list. It held the runners
+for three hours, 7,172 runner-minutes in all.
+`scripts/nightly-mutants.py` therefore plans each night:
+
+- The mutants are dealt to parts, and each night takes the next part. More
+  mutants make more parts, not a longer night. A part aims at 36 shards. On
+  2026-12-26 there were 5 parts of 37 to 40 shards.
+- What a mutant is decides its part: its file, its function and its change, not
+  its line. A merge moves no mutant to another part, unless it changes one of
+  the three or the number of parts. In a replay over 40 commits, while the parts
+  grew from 3 to 5, no mutant waited more than 7 nights for its next test.
+- The mutants of a part and a crate are dealt to shards of about 30 minutes, by
+  the measured time of one mutant of that crate (`COST_S`). A shard has one
+  crate, so its unmutated run tests that crate and not all seven. Setup and
+  unmutated run come on top, so a night is about 45 minutes (an estimate, no
+  night has run yet). A shard is cancelled after 75.
+- **A green part is not a green whole.** The name of each job, the summary of the
+  run and the issue say which part ran, such as `2/5`. A shard that fails, is
+  cancelled or runs out of time makes the job red.
+- `gh workflow run nightly.yml -f part=2/5` tests one part again. It has the
+  missed mutant as long as its file, its function and its change keep their
+  names, also when the number of parts has changed since. `part=all` tests every
+  mutant, 40 shards at a time.
+
+Three things save time, and the same mutants meet the same tests:
+
+- The build has no debug information (`CARGO_PROFILE_DEV_DEBUG`). A
+  mutant of `fc-domain` builds and links about 80 test binaries. That took 273 s
+  of processor time with debug information, and 162 s without.
+- The slow tests run last (`priority` in `.config/nextest.toml`), for pull
+  requests too. A failing quick test then ends the run of a mutant before the
+  random walks start. A mutant of `fc-domain` waits 16 s for its failing test and
+  not 30 s, computed from the logs of the run of 2026-12-25.
+- Each crate has a build cache of its own, unless GitHub dropped it: the caches
+  of the repository are at their limit of 10 GB. Before, the plan job saved the cache
+  of all shards. It builds nothing, so the cache held 72 MB, and every shard
+  built 278 crates.
 
 The weekly deep review (b2) is designed but not built. One agent reviews every
 commit of the week with sub-agents per crate, and each finding becomes an
