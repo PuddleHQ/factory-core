@@ -110,10 +110,14 @@ fn put(sim: &mut Sim, n: u64, to: TaskState) -> Vec<EventBody> {
     sim.input(changed(n, from, to, TransitionCause::Hold))
 }
 
-/// The driver moves the goal. No command does it yet, so the log does not show it.
+/// The driver moves the goal.
 fn move_goal(sim: &mut Sim, goal: u64, milestone: u64) {
-    sim.state.goals.get_mut(&GoalId(goal)).unwrap().milestone = MilestoneId(milestone);
-    sim.tick();
+    let milestone = Some(MilestoneId(milestone));
+    let moved = GoalChanged {
+        milestone,
+        ..goal_changed(goal)
+    };
+    sim.input(EventBody::GoalChanged(moved));
 }
 
 fn is_running(sim: &Sim, n: u64) -> bool {
@@ -273,21 +277,21 @@ fn a_queue_of_later_milestones_is_a_shortage_and_raises_idle() {
 }
 
 /// T-1 of M-1 waits for a start that the pace allows at a known time. T-2 waits for M-2, and that
-/// comes after T-1.
+/// comes after T-1. A last row waits for more than time.
 #[test]
 fn a_later_milestone_raises_no_idle_while_the_current_one_goes_on_by_itself() {
-    let raises_idle = |milestones: &[u64], needs_an_answer: bool| {
+    let raises_idle = |milestones: &[u64], last: Option<TaskCreated>| {
         let mut sim = Sim::ready_with(config(Some(POOL)));
         planned(&mut sim);
         sim.input(sample(20, 80, sim.clock));
         for (n, milestone) in (1..).zip(milestones) {
             add(&mut sim, row(n, Some(*milestone), &[]));
         }
-        if needs_an_answer {
-            sim.input(decisions::raised("D-1"));
-            let mut waits = row(9, Some(1), &[]);
-            waits.needs = vec!["D-1".into()];
-            add(&mut sim, waits);
+        if let Some(last) = last {
+            if !last.needs.is_empty() {
+                sim.input(decisions::raised("D-1"));
+            }
+            add(&mut sim, last);
         }
         for _ in 0..30 {
             sim.wait(Span::mins(5));
@@ -298,10 +302,14 @@ fn a_later_milestone_raises_no_idle_while_the_current_one_goes_on_by_itself() {
         alerts.any(|alert| alert.kind == AlertKind::Idle)
     };
 
-    assert!(!raises_idle(&[1], false));
-    assert!(!raises_idle(&[1, 2, 3], false));
-    assert!(raises_idle(&[2, 3], false));
-    assert!(raises_idle(&[1, 2], true));
+    assert!(!raises_idle(&[1], None));
+    assert!(!raises_idle(&[1, 2, 3], None));
+    assert!(raises_idle(&[2, 3], None));
+    let mut needs_an_answer = row(9, Some(1), &[]);
+    needs_an_answer.needs = vec!["D-1".into()];
+    assert!(raises_idle(&[1, 2], Some(needs_an_answer)));
+    // It waits for T-2, and M-2 waits for it. That T-1 goes on does not help.
+    assert!(raises_idle(&[1, 2], Some(row(9, Some(1), &[2]))));
 }
 
 /// T-1 is of a goal that moves to M-2 while its pull request is open.
@@ -471,6 +479,53 @@ fn a_review_never_goes_behind_the_current_milestone() {
     }
 }
 
+/// A review of work for the goal before the current one goes before the maintenance work, as
+/// its row does. M-1 is done, and somebody moved no row of it.
+#[test]
+fn a_review_keeps_a_place_before_the_current_milestone() {
+    let mut sim = Sim::ready_with(config_with_complex(None));
+    planned(&mut sim);
+    sim.input(requiring(&["ci", "review"]));
+    let at = sim.start_row(row(1, Some(1), &[]));
+    sim.input(finish_with_branch(at, HEAD));
+    slots(&mut sim, 0);
+    sim.input(pr_opened(7, HEAD));
+    sim.input(observed(observation(HEAD, Some(Conclusion::Success))));
+    add(&mut sim, at_priority(Priority::P1, row(2, None, &[])));
+    let (review, _) = active_review(&sim, 7).unwrap();
+    assert_eq!(queue(&sim), [2, review]);
+
+    sim.input(milestone_done(1));
+
+    assert_eq!(queue(&sim), [review, 2]);
+}
+
+/// The repair T-2 of T-1 has a lower priority from a person, and then the goal of both moves.
+/// T-3 is maintenance, and T-4 is of M-2, as the repair is.
+#[test]
+fn a_repair_with_a_lower_priority_never_goes_behind_the_current_milestone() {
+    let mut sim = board();
+    add(&mut sim, row(1, Some(1), &[]));
+    open_pr_with(&mut sim, 1, 7, &[A], None);
+    slots(&mut sim, 0);
+    let mut red = observation(HEAD, Some(Conclusion::Failure));
+    red.changed_files = Some(vec![A.into()]);
+    sim.input(observed(red));
+    assert!(sim.state.tasks[&TaskId(2)].fix_of.is_some());
+    sim.input(EventBody::TaskPriorityChanged(TaskPriorityChanged {
+        task_id: TaskId(2),
+        from: Priority::P0,
+        to: Priority::P3,
+    }));
+    add(&mut sim, at_priority(Priority::P3, row(3, None, &[])));
+    add(&mut sim, at_priority(Priority::P1, row(4, Some(2), &[])));
+    assert_eq!(queue(&sim), [2, 3, 4]);
+
+    move_goal(&mut sim, 1, 2);
+
+    assert_eq!(queue(&sim), [2, 3, 4]);
+}
+
 /// A job that belongs to no row goes with the maintenance work.
 #[test]
 fn a_job_without_a_row_has_the_place_of_the_current_milestone() {
@@ -568,6 +623,23 @@ fn a_task_that_would_wait_for_a_later_milestone_is_refused() {
     let one_is_bad = verdict(&sim, row(5, Some(1), &[4, 1]));
     let way_out = " Leave out the dep on T-1, or use a goal of M-2";
     assert!(one_is_bad.ends_with(way_out), "{one_is_bad}");
+}
+
+/// T-1 is of M-2 and T-2 of M-3, and T-3 waits for T-2. In M-2 the task would wait for M-3.
+#[test]
+fn the_refusal_names_the_last_milestone_behind_the_deps() {
+    let mut sim = board();
+    add(&mut sim, row(1, Some(2), &[]));
+    add(&mut sim, row(2, Some(3), &[]));
+    add(&mut sim, row(3, None, &[2]));
+
+    for deps in [[1, 2], [1, 3]] {
+        for goal in [1, 2] {
+            let why = verdict(&sim, row(4, Some(goal), &deps));
+            assert!(why.ends_with(", or use a goal of M-3"), "{why}");
+        }
+        assert_eq!(verdict(&sim, row(4, Some(3), &deps)), "admitted");
+    }
 }
 
 /// Only an unstarted row waits for its milestone.
@@ -972,6 +1044,48 @@ fn the_alerts_name_the_rows_that_a_plain_search_finds_on_random_boards() {
             assert_eq!(admitted, !stuck.contains(&n), "seed {seed}, T-{n}");
             assert_eq!(stuck_rows(&sim), stuck, "seed {seed}, T-{n}");
             seen[usize::from(admitted)] = true;
+        }
+    }
+    assert_eq!(seen, [true, true]);
+}
+
+/// The same boards, of rows that nobody refused. A move is refused for the first row that is
+/// stuck after it and was not before.
+#[test]
+fn a_move_is_refused_for_the_rows_that_a_plain_search_finds_on_random_boards() {
+    let mut seen = [false; 2];
+    for seed in 1..=300 {
+        let mut dice = Dice(seed);
+        let mut sim = board();
+        slots(&mut sim, 0);
+        let mut goals = Vec::new();
+        let mut waits = BTreeSet::new();
+        for n in 1..=8 {
+            let of = Some(dice.below(4)).filter(|of| *of > 0);
+            let deps = Vec::from_iter((n > 1).then(|| 1 + dice.below(n - 1)));
+            goals.push(of);
+            waits.extend(deps.iter().map(|dep| (n, *dep)));
+            add(&mut sim, row(n, of, &deps));
+        }
+        let before = stuck_by_the_model(&goals, &waits);
+        for (from, to) in [(1, 2), (1, 3), (2, 1), (2, 3), (3, 1), (3, 2)] {
+            let moved = goals
+                .iter()
+                .map(|of| of.map(|of| if of == from { to } else { of }));
+            let after = stuck_by_the_model(&moved.collect::<Vec<_>>(), &waits);
+            let first = after.iter().find(|n| !before.contains(n));
+            let edit = EventBody::GoalChanged(GoalChanged {
+                milestone: Some(MilestoneId(to)),
+                ..goal_changed(from)
+            });
+            let expected = first.map_or_else(
+                || "admitted".to_owned(),
+                |n| format!("GL-{from} cannot move to M-{to}, because T-{n} would never start: "),
+            );
+            let got = sim.state.admit(&edit);
+            let got = got.map_or_else(|Refused(why)| why, |()| "admitted".to_owned());
+            assert!(got.starts_with(&expected), "seed {seed}, GL-{from}: {got}");
+            seen[usize::from(first.is_none())] = true;
         }
     }
     assert_eq!(seen, [true, true]);

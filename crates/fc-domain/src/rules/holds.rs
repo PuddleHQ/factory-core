@@ -97,8 +97,7 @@ fn research(state: &State, decision: &Decision, proposal: &str) -> TaskCreated {
              {id} is then written from what you find.\n\nThe proposal:\n\n{proposal}"
         ),
         kind: TaskKind::Research,
-        // No goal is open before goals are built, so this is the lane of the subject.
-        goal: subject.and_then(|subject| subject.goal),
+        goal: subject.and_then(|subject| state.open_goal(subject)),
         priority: carry::priority(state, decision, subject),
         footprint: Footprint::default(),
         required_tags: [].into(),

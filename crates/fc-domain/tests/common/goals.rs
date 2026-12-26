@@ -42,3 +42,30 @@ pub fn goal(n: u64, milestone: u64, criteria: &[&str]) -> GoalCreated {
         source: GoalSource::Driver,
     }
 }
+
+/// GL-`n` in M-1, which starts.
+pub fn add_goal(sim: &mut super::Sim, n: u64) {
+    sim.input(EventBody::MilestoneCreated(milestone(1, None)));
+    sim.input(EventBody::GoalCreated(goal(n, 1, &["it works"])));
+}
+
+/// An edit of GL-`n` that changes nothing by itself.
+pub fn goal_changed(n: u64) -> GoalChanged {
+    GoalChanged {
+        goal_id: GoalId(n),
+        name: None,
+        milestone: None,
+        spec_ids: None,
+        acceptance: None,
+        exit_check: None,
+        source: GoalSource::Driver,
+    }
+}
+
+pub fn goal_withdrawn(n: u64) -> EventBody {
+    EventBody::GoalWithdrawn(GoalWithdrawn {
+        goal_id: GoalId(n),
+        reason: "nobody needs it".into(),
+        source: GoalSource::Driver,
+    })
+}

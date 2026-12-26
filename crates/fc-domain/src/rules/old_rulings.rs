@@ -1,19 +1,70 @@
-//! The rows of a ruling that another option replaced (flow 2 §7.1). One that runs goes on
-//! to its end, and none of them ever starts again, not even by `core task unstick`: the
-//! option that applies now has the work.
+//! The rows of a ruling that another option replaced (flow 2 §7.1), and those of a withdrawn
+//! goal (flow 11 §6.1). One that runs goes on to its end, and none of them ever starts again,
+//! not even by `core task unstick`: the option that applies now has the work, or nobody wants
+//! it.
 
 use super::investigator::in_quotes;
 use super::{Batch, cancelled_jobs, landing, redesign};
 use crate::decision::{Decision, Ruling, listed, quoted};
 use crate::event::EventBody;
-use crate::ids::{PrRef, TaskId};
+use crate::goal::GoalState;
+use crate::ids::{GoalId, PrRef, TaskId};
 use crate::model::{
-    Alert, AlertKind, CloseReason, DropReason, RulingRef, Subject, TaskSource, TaskState,
-    TransitionCause,
+    Alert, AlertKind, BlockedReason, CloseReason, DropReason, RulingRef, Subject, TaskSource,
+    TaskState, TransitionCause,
 };
 use crate::state::{LandingRecord, State, Task};
 
+/// Why no run of a row ever starts again.
+pub(crate) enum Unwanted<'s> {
+    /// Another option replaced the one that the row was made for or ran with.
+    Option(&'s Decision, &'s Ruling),
+    Goal(GoalId),
+}
+
+impl Unwanted<'_> {
+    fn in_words(&self, task_id: TaskId) -> String {
+        match self {
+            Self::Option(decision, old) => {
+                format!("{task_id} worked for {}", in_words((decision, old)))
+            }
+            Self::Goal(goal_id) => format!("{task_id} is of {goal_id}, which was withdrawn"),
+        }
+    }
+
+    fn drop_reason(&self) -> (DropReason, TransitionCause) {
+        match self {
+            Self::Option(decision, _) => {
+                let decision_id = decision.asked.decision_id.clone();
+                let reason = DropReason::RulingReplaced { decision_id };
+                (reason, TransitionCause::RulingReplaced)
+            }
+            Self::Goal(goal_id) => {
+                let reason = DropReason::GoalWithdrawn { goal_id: *goal_id };
+                (reason, TransitionCause::GoalWithdrawn)
+            }
+        }
+    }
+}
+
 impl State {
+    /// `None` for a row that can start. A fix row can always, because it follows its pull
+    /// request, which can still merge.
+    pub(crate) fn unwanted<'s>(&'s self, row: &'s Task) -> Option<Unwanted<'s>> {
+        if let Some((decision, old)) = self.replaced_rulings(row).next() {
+            return Some(Unwanted::Option(decision, old));
+        }
+        self.withdrawn_goal(row).map(Unwanted::Goal)
+    }
+
+    /// The goal of the row, when it was withdrawn. A fix row has none here, because it follows
+    /// its pull request.
+    fn withdrawn_goal(&self, row: &Task) -> Option<GoalId> {
+        let goal = self.goals.get(&row.goal?)?;
+        let is_withdrawn = goal.state == GoalState::Withdrawn && row.fix_of.is_none();
+        is_withdrawn.then_some(goal.goal_id)
+    }
+
     /// Each replaced ruling that the row was made for or ran with, with its decision. A
     /// fix row has none, because it follows its pull request.
     pub(crate) fn replaced_rulings<'s>(
@@ -51,9 +102,10 @@ impl State {
     }
 
     /// Why no command starts another run of a running row, and how a person ends it. `None`
-    /// for a row of no replaced ruling.
+    /// for a row that can start.
     pub(crate) fn starts_no_new_run(&self, row: &Task) -> Option<String> {
-        let (task_id, option) = (row.task_id, self.replaced_in_words(row.task_id)?);
+        let task_id = row.task_id;
+        let why = self.unwanted(row)?.in_words(task_id);
         let linked = row.prs.iter().filter_map(|pr| self.landing(pr));
         let open = linked.filter(|record| record.is_open());
         let open: Vec<&PrRef> = open.map(|record| &record.pr).collect();
@@ -70,9 +122,7 @@ impl State {
         } else {
             format!("`core task drop {task_id} --reason <text>` ends it")
         };
-        Some(format!(
-            "{task_id} worked for {option}, so no new run of it starts. {way_out}"
-        ))
+        Some(format!("{why}, so no new run of it starts. {way_out}"))
     }
 }
 
@@ -81,22 +131,30 @@ fn in_words((decision, old): (&Decision, &Ruling)) -> String {
     format!("option {option} of {id}, which another option replaced")
 }
 
-/// Drops the first row of a replaced ruling that waits for a launch or would come to wait
-/// for one: also a run that died, or whose pull request was closed.
+/// Drops the first of these rows that waits for a launch or would come to wait for one: also
+/// a run that died, or whose pull request was closed. A duplicate of a withdrawn goal ends as
+/// one all the same ([`landing::duplicates`]), and what waits for it follows the original.
 pub(crate) fn drops(state: &State) -> Batch {
-    let mut unstarted = state.tasks.values().filter(|row| row.state.is_unstarted());
+    let ends_as_a_duplicate = |row: &&Task| {
+        let is_one = matches!(
+            &row.state,
+            TaskState::Blocked {
+                reason: BlockedReason::Duplicate { .. }
+            }
+        );
+        is_one && !state.is_of_a_replaced_ruling(row)
+    };
+    let unstarted = state.tasks.values().filter(|row| row.state.is_unstarted());
+    let mut unstarted = unstarted.filter(|row| !ends_as_a_duplicate(row));
     let dropped = unstarted.find_map(|row| dropped(state, row));
     dropped.unwrap_or_default()
 }
 
-/// The end of a row of a replaced ruling in any state, and the close of its open pull
-/// requests, also of one that somebody opened again after a close. `None` for any other row.
+/// The end of such a row in any state, and the close of its open pull requests, also of one
+/// that somebody opened again after a close. `None` for any other row.
 pub(super) fn dropped(state: &State, row: &Task) -> Option<Batch> {
-    let (decision, _) = state.replaced_rulings(row).next()?;
-    let decision_id = decision.asked.decision_id.clone();
-    let reason = DropReason::RulingReplaced { decision_id };
-    let to = TaskState::Dropped { reason };
-    let ended = landing::transition(row, to, TransitionCause::RulingReplaced);
+    let (reason, cause) = state.unwanted(row)?.drop_reason();
+    let ended = landing::transition(row, TaskState::Dropped { reason }, cause);
     let batch = std::iter::once(ended)
         .chain(cancelled_jobs(state, row))
         .chain(landing::closes(state, row, CloseReason::Dropped))
@@ -104,41 +162,46 @@ pub(super) fn dropped(state: &State, row: &Task) -> Option<Batch> {
     Some(batch.collect())
 }
 
-/// The alert on a pull request that the core closes with a row of a replaced ruling although
-/// a person can want it.
+/// The alert on a pull request that the core closes with such a row although a person can want
+/// it.
 pub(super) fn closes(state: &State, row: &Task, record: &LandingRecord) -> Option<EventBody> {
-    let option = state.replaced_in_words(row.task_id)?;
+    let because = state.unwanted(row)?.in_words(row.task_id);
     let why = redesign::why_wanted(state, row, record)?;
-    let (task_id, branch) = (row.task_id, row.branch());
+    let branch = row.branch();
     Some(EventBody::AlertRaised(Alert {
         kind: AlertKind::PrClosed,
         subject: Subject::Pr {
             pr: record.pr.clone(),
         },
         detail: format!(
-            "{why}. The core closes the pull request, because {task_id} worked for {option}. The \
-             branch {branch} stays. Once the pull request is closed, you can open it again on \
-             GitHub, and the core leaves it open"
+            "{why}. The core closes the pull request, because {because}. The branch \
+             {branch} stays. Once the pull request is closed, you can open it again on GitHub, and \
+             the core leaves it open"
         ),
     }))
 }
 
-/// The alert on a follow-up of work for the option. The core reads no text, so it cannot
-/// tell whether the row is about the option at all. A follow-up of other work that only ran
-/// with the option is no such row. No command prints the text of a dropped row, so the alert
-/// has its title.
+/// The alert on a follow-up of work for the option or for the withdrawn goal. The core reads no
+/// text, so it cannot tell whether the row is about either at all. A follow-up of other work
+/// that only ran with the option is no such row. No command prints the text of a dropped row, so
+/// the alert has its title.
 fn told(state: &State, row: &Task) -> Option<EventBody> {
     let TaskSource::FollowUp { parent } = &row.source else {
         return None;
     };
     let mut made_for = row.rulings.iter();
-    let option = in_words(made_for.find_map(|named| state.replaced_ruling(named))?);
+    let option = made_for.find_map(|named| state.replaced_ruling(named));
+    let work = match (option, state.withdrawn_goal(row)) {
+        (Some(option), _) => in_words(option),
+        (None, Some(goal_id)) => format!("{goal_id}, which was withdrawn"),
+        (None, None) => return None,
+    };
     let (task_id, title) = (row.task_id, in_quotes(&row.title));
     Some(EventBody::AlertRaised(Alert {
         kind: AlertKind::FollowUpsDropped,
         subject: Subject::Task { task_id },
         detail: format!(
-            "{parent} asked for {task_id}, {title}, while it worked on {option}. So the core \
+            "{parent} asked for {task_id}, {title}, while it worked on {work}. So the core \
              dropped {task_id}, and it cannot tell whether {task_id} is about something else. If \
              it still matters, add it again with `core task add`"
         ),

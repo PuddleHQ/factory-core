@@ -209,7 +209,7 @@ The first line that fits applies, and again if it fits the new task too:
   - Two commands are refused when they would make such a wait, except over a file:
     `core task add`, and `core goal edit` when it moves a goal. The refusal names the edge,
     if there is one, and both milestones. That of `core task add` also names each dep to leave out, as it was typed, and
-    the milestone whose goal the task could have instead. Over a file they are accepted, and the alert
+    the milestone whose goal the task could have instead. That of `core goal edit` names the other goal, which has to move first. When the moves go round, because rows of two goals wait for each other's, it names `core task remove-dep` and `core task drop` with the tasks (F11-J42). Over a file they are accepted, and the alert
     below follows. The PR that holds the file is paid work, and it may still merge.
   - The core tests every unstarted row again on every pass, because the wait can
     arise without those commands. A planner result, a follow-up or the rows of an answer can
@@ -223,8 +223,8 @@ The first line that fits applies, and again if it fits the new task too:
     for it, since that would count as a death of a run that did its work.
   - A maintenance row that keeps no milestone may wait for a later one. It only waits, and
     its binding says for what.
-  - **Built** (2026-12-26, `later_milestone.rs`) for the rows of a goal, with the refusal of `core task add` and the alert.
-    No command can make a goal yet, so neither can happen. `core goal edit` brings its refusal, and the
+  - **Built** (2026-12-26, `later_milestone.rs`) for the rows of a goal, with both refusals and the alert.
+    No command can make a goal yet, so none of them can happen. The
     research row of an item and the release rows come with units 13 and 15.
     - The refusal looks at the state that the command would leave. So a dep on a task that handed its work on counts as
       one on the task that has the work now.
@@ -389,7 +389,7 @@ its task's sort position, and the exemptions of a repair when its task is a fix 
 the head: the band, the priority and the age. It has that row's exemptions too (§4). For a head that a
 fixer row pushed, that is the fixer row, also when it has ended (**judgment**, F4-J81). `core status`
 shows that priority. Such a job never stands behind the position of the active milestone, also when the goal of its row
-moved to a later one: it finishes work that is there, and other rows can wait for the files of its row (**judgment**, F4-J106). A review whose row has ended or lost the PR has its own priority, P1 when it has
+moved to a later one: it finishes work that is there, and other rows can wait for the files of its row (**judgment**, F4-J106). A fix row does not either. A review whose row has ended or lost the PR has its own priority, P1 when it has
 none, and its own age (**judgment**, F4-J69). Every other one sorts in band 2 at the active
 milestone's position, with the priority that its own flow sets: a decision drafter is P1
 or P2 (F2-J3), and the job of a generator run has its generator's priority. That is P3 for
@@ -1093,7 +1093,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
     F4-J21).
 14. **A `core task add` or `core goal edit` that makes a row wait for a later milestone than
     the one it keeps**: refused, except over a file. When the wait arises in another way, it raises
-    `dep-later-milestone` (F4-J22). Built for `core task add`.
+    `dep-later-milestone` (F4-J22). Both checks are built, and `core goal edit` is not.
 15. **Removing an `ended` edge by command, or any edge of a row that is not unstarted**:
     refused (F4-J23).
 16. **Dropping a row that is not unstarted by command, or any row without a reason**: refused. A
@@ -1492,7 +1492,7 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   alert reads every holder of a file. Rejected: to hold the repair with its owner, because the pull request would stay red
   until the milestone starts, and its branch would fall behind.
 - **F4-J106** (2026-12-26, from the review of F4-J3 and F4-J22): three places where a later milestone got in the way of other
-  work. A job of a row sorts at the position of its row or at that of the active milestone, whichever is first. A P0 row
+  work. A fix row and a job of a row sort at the position of the milestone of the row or at that of the active one, whichever is first. A P0 row
   of a milestone that has not started lifts nothing that it waits for. A wait for a milestone has an end ahead while each open row of
   the current one has, so it raises no `idle` beside them.
 

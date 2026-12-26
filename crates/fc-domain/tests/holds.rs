@@ -11,6 +11,7 @@
 mod common;
 use common::decisions::*;
 use common::drafts::*;
+use common::goals::{add_goal, goal_withdrawn};
 use common::*;
 use fc_domain::binding::Binding;
 use fc_domain::decision::*;
@@ -49,6 +50,7 @@ fn asked_with(config: CoreConfig, defaults_apply: bool) -> Sim {
     let mut sim = Sim::ready_with(config);
     sim.defaults_apply = defaults_apply;
     sim.input(host());
+    add_goal(&mut sim, 3);
     sim.start_row(TaskCreated {
         goal: Some(GoalId(3)),
         priority: Priority::P1,
@@ -261,6 +263,18 @@ fn the_row_of_a_steer_is_as_urgent_as_the_work_that_waits() {
     give(&mut sim, steer("D-1", Person::Driver));
 
     assert_eq!(sim.state.tasks[&TaskId(3)].priority, Priority::P0);
+}
+
+/// T-1 runs for GL-3, which takes no tasks any more (F11-J28).
+#[test]
+fn the_row_of_a_steer_is_maintenance_when_the_goal_of_its_subject_was_withdrawn() {
+    let mut sim = asked();
+    sim.input(goal_withdrawn(3));
+
+    give(&mut sim, steer("D-1", Person::Driver));
+
+    assert_eq!(sim.state.tasks[&TaskId(2)].goal, None);
+    assert_eq!(sim.task_state(2), TaskState::Running);
 }
 
 /// The hold ends with the row, and the new draft is ordered in the same pass. With the

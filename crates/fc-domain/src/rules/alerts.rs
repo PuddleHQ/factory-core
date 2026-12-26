@@ -278,7 +278,8 @@ fn unlisted_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     late.filter(move |record| waiting.contains(&record.pr.repo))
         .filter_map(|record| {
             let task_id = record.task_id;
-            let after_a_close = if state.replaced_in_words(task_id).is_some() {
+            let row = state.tasks.get(&task_id);
+            let after_a_close = if row.is_some_and(|row| state.unwanted(row).is_some()) {
                 format!("After a close on GitHub the core drops {task_id}")
             } else {
                 format!(

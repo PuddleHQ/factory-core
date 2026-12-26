@@ -120,10 +120,10 @@ A goal that cites spec ids needs a repo enrolled with `spec_paths`. Each id must
 exist once in the spec (confirmed, J34).
 
 **Built** (2026-12-26), in `goal.rs` and `apply/goals.rs`: the event `goal.created` with its checks,
-and the goal in the state, with a name, a repo, a milestone, its criteria and its exit check. A goal is
-`open` and nothing changes that yet. Its decisions, and the ties of its rows to them, are not built.
-No command records the event yet, so no log has a goal, and `core task add --goal` is refused for each
-one. The checks are for the command to come:
+and the goal in the state, with a name, a repo, a milestone, its criteria and its exit check. A goal
+starts `open`. [§6.1](#61-states) says what can change it. Its decisions, and the ties of its rows to
+them, are not built. No command records these events yet, so no log has a goal, and
+`core task add --goal` is refused for each one. The checks are for the commands to come:
 
 - The repo is enrolled, and the milestone is `pending` or `active`.
 - A goal has 1 to 50 criteria with a text of at most 2,000 characters, and a name of one line
@@ -549,6 +549,28 @@ follow-ups go to the maintenance lane, since J32 refuses a row on this goal, as
 follow-up of a replaced ruling is dropped instead. A running row that would return to
 `queued` or become `blocked` is dropped (`goal-withdrawn`).
 
+**Built** (2026-12-26): the events `goal.changed` and `goal.withdrawn` with their checks, and what a
+withdrawal does. No command records either yet. Nothing makes a goal `closing` or `closed`.
+
+- **An edit** (**judgment**, F11-J41) can rename an `open` goal, move it to a milestone that is `pending` or
+  `active`, and add and remove criteria. An edit that changes nothing is refused. So is the removal of the
+  last criterion, and the refusal names the withdrawal. `goal.changed` has whole lists.
+  `State::edited` makes it of an edit by criterion and of the goal as it is when the event is recorded, so
+  two edits at once both count.
+- **A move** is refused when a row that keeps a milestone would then wait for a later one (F4-J22,
+  F11-J42). A running row of the goal goes on, and the others wait for the new milestone.
+- **A withdrawal** (**judgment**, F11-J40) needs a reason of at most 1,000 characters. The rows end by the rule that
+  also ends those of a replaced ruling (`rules/old_rulings.rs`), with their jobs and pull requests. A hard
+  STOP does not hold that. The pull request of a *running* row goes on: one that is armed or in the merge queue merges,
+  and its reviews and repairs go on. That of a row that does not run is closed with the row, also when a person armed it.
+  GitHub can merge it before the core closes it, and `dep-dropped` then names the merge to what waits for the row.
+- **A follow-up that goes with the goal** can report something that has nothing to do with the goal, such as a bug. The
+  alert `follow-ups-dropped` names it with its title, as for a replaced option ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row)).
+- **What waits for a dropped row** over a `done` edge raises `dep-dropped`, which names the goal, until a
+  person removes the edge. An `ended` edge is met.
+- **A question about a dropped row** follows [flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision):
+  the redesign of the driver closes as `original-dropped`, and that of the user stays open.
+
 ### 6.2 The goal rule: a goal is never idle
 
 An `open` goal of the **active** milestone is *idle* when it has no non-terminal task
@@ -863,8 +885,8 @@ decision otherwise, as `task.created` already is.
 | `ingest.submitted` | input | driver / user | `ingest_id`, `repo`, `text`, `milestone?` |
 | `ingest.item_state_changed` | decision | core | `item_id`, `state` ([§5.5](#55-item-states)), `title`, `verdict?`, `goal_id?`, `task_id?`, `decision_ids[]`, `rulings[]`, `reason?` |
 | `goal.created` | input / decision | driver / core | `goal_id`, `name`, `repo`, `milestone`, `spec_ids[]`, `acceptance[]`, each with `from`, `exit_check` with `job_found?`, `source` |
-| `goal.changed` | input / decision | driver / core (`join-goal`, or criteria taken back, §5.6) | `goal_id`, the changed fields: `name`, `milestone`, `spec_ids`, `acceptance`, `exit_check` |
-| `goal.withdrawn` | input / decision | driver / core (§5.6) | `goal_id`, `reason` |
+| `goal.changed` | input / decision | driver / core (`join-goal`, or criteria taken back, §5.6) | `goal_id`, the changed fields: `name`, `milestone`, `spec_ids`, `acceptance`, `exit_check`, and `source` |
+| `goal.withdrawn` | input / decision | driver / core (§5.6) | `goal_id`, `reason`, `source` |
 | `goal.state_changed` | decision | core | `goal_id`, `from`, `to`, `reason`. From `closing` to `open` the reason is `check-failed` or `waits-for-decision` ([§6.1](#61-states)) |
 | `goal.check_started` | decision | core | `goal_id`, `check_no`, `check`, `job_id?` |
 | `goal.check_recorded` | decision | core | `goal_id`, `check_no`, `pass`, `checked_sha`, `items[]`, `fault_tasks[]` |
@@ -1049,6 +1071,25 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
   that were posted before goals had ids can hold any words there. A goal that nobody made means the maintenance
   lane ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)) and refuses no draft. Until the rows of an option
   take goals (part G4 of unit 12), the core ignores the name of a goal that exists too, and the row is maintenance.
+- **F11-J40** (2026-12-26, builds F11-J28): one rule ends the rows of a withdrawn goal and those of a replaced
+  ruling, and a row of both ends for its ruling. No `core task unstick` starts such a row again. Two kinds of rows
+  do not end by it. A fix row follows its pull request, which can still merge. A row that names a duplicate ends as
+  one, so what waits for it goes on with the original. A row that ends for its question with
+  `finish-needs-decision` hands its work to a follow-up, and that one is maintenance too. So the work goes on after
+  the answer although the goal is gone, and a person who does not want it drops the row. A question from a result
+  stays open when its row is dropped, as after `core task drop`, because it can be about more than that row.
+  **Waits for the answer of the user:** a run that ends for its question *after* the withdrawal hands its work on as
+  maintenance, while the row that such a run made just *before* it is dropped with the goal. So the same work goes on or
+  ends by the moment of the withdrawal. Until the user answers, that is what the core does.
+- **F11-J41** (2026-12-26, adds to F11-J36): the core makes `goal.changed` of an edit by criterion and of the goal
+  as it is when the event is recorded. A criterion that stays keeps its text and its place, and each new one takes the number
+  after the highest that the goal ever had. Rejected: a whole list from the person, because one made of an older
+  goal would take back what another person added since. A reason for a withdrawal has at most 1,000 characters.
+- **F11-J42** (2026-12-26, builds F4-J22): the move of a goal is refused for a row that waits for a later milestone after
+  the move and did not before. A row that did already refuses no move. Otherwise no goal could move while one row is stuck,
+  and a move is one of the ways out. The refusal names the goal that has to move first. When that one is refused in its
+  turn for a goal before it, no order works, and the refusal names the commands that end the wait. `core task remove-dep` loses
+  the edge, so one command that moves several goals at once is in the plan.
 
 ## Open questions
 

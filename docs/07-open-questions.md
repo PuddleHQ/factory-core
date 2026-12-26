@@ -1318,7 +1318,7 @@ code does until the answer.
 
 ### Goals, with the code, 2026-12-26
 
-Unit 12 settled F11-J34 to F11-J39, F4-J105 and F4-J106 while it was built. The user has seen none of them. One narrows
+Unit 12 settled F11-J34 to F11-J42, F4-J105 and F4-J106 while it was built. The user has seen none of them. One narrows
 something that is confirmed:
 
 - **F11-J37, on J34 and round 7** (goals cite spec requirement ids, and each id exists once in the spec). A goal with a

@@ -805,7 +805,9 @@ impl Walk {
                         assert!(old.iter().any(is_it), "{place}, T-{n}: {decision_id}");
                         How::Replaced
                     }
-                    DropReason::PrClosed | DropReason::Redesign => unreachable!("{place}, T-{n}"),
+                    DropReason::PrClosed
+                    | DropReason::Redesign
+                    | DropReason::GoalWithdrawn { .. } => unreachable!("{place}, T-{n}"),
                 },
                 TaskState::Paused { .. } | TaskState::Blocked { .. } => {
                     unreachable!("{place}, T-{n}")
