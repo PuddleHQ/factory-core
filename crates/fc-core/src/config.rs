@@ -57,6 +57,55 @@ struct File {
     /// Where daemons clone and push a repo, when not GitHub: a path or URL.
     #[serde(default)]
     remotes: BTreeMap<String, String>,
+    /// Only `factory-core dump` uses it.
+    #[serde(default)]
+    backup: Option<Backup>,
+}
+
+/// Where `factory-core dump` puts the dumps, and what it runs.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backup {
+    /// No default: a dump beside the database is lost with it.
+    pub dir: PathBuf,
+    /// The folder of `pg_dump` and `pg_restore`, not older than the server.
+    pub pg_bin: PathBuf,
+    /// How many dumps stay.
+    #[serde(default = "default_keep")]
+    pub keep: usize,
+}
+
+fn default_keep() -> usize {
+    14
+}
+
+fn read(path: &Path) -> Result<File, ConfigError> {
+    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    toml::from_str(&text).map_err(|error| {
+        let before = error.span().and_then(|span| text.get(..span.start));
+        ConfigError::Parse {
+            path: path.to_owned(),
+            line: before.map_or(1, |before| before.matches('\n').count() + 1),
+            message: without_values(error.message()),
+        }
+    })
+}
+
+/// The database URL and the backup settings of the config at `path`. It reads no
+/// credential: a dump needs none.
+pub fn backup(path: &Path) -> Result<(String, Backup), ConfigError> {
+    let file = read(path)?;
+    let backup = file.backup.ok_or_else(|| {
+        ConfigError::Invalid(
+            "the config has no [backup] section: set `dir`, the folder for the dumps, and \
+             `pg_bin`, the folder of pg_dump"
+                .into(),
+        )
+    })?;
+    Ok((file.database_url, backup))
 }
 
 /// What `toml` says of an error, without the text of the file that it quotes:
@@ -178,18 +227,7 @@ pub struct Config {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
-            path: path.to_owned(),
-            source,
-        })?;
-        let file: File = toml::from_str(&text).map_err(|error| {
-            let before = error.span().and_then(|span| text.get(..span.start));
-            ConfigError::Parse {
-                path: path.to_owned(),
-                line: before.map_or(1, |before| before.matches('\n').count() + 1),
-                message: without_values(error.message()),
-            }
-        })?;
+        let file = read(path)?;
         let github = match file.github {
             GitHubFile::Fake { path } => GitHubBackend::Fake(path),
             GitHubFile::Http => GitHubBackend::Http(credentials(file.credentials)?),
@@ -385,6 +423,30 @@ mod tests {
             matches!(&config.github, GitHubBackend::Fake(path) if path == Path::new("/g")),
             "{:?}",
             config.github
+        );
+    }
+
+    #[test]
+    fn the_backup_settings_are_read_without_the_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("core.toml");
+        let github = http("[credentials]\nmode = \"dev\"\ntoken_file = \"/not/there\"\n");
+        let read = |section: &str| {
+            std::fs::write(&path, format!("{github}{section}")).unwrap();
+            backup(&path).map(|(url, b)| (url, b.dir, b.pg_bin, b.keep))
+        };
+        let folders = "[backup]\ndir = \"/dumps\"\npg_bin = \"/pg/bin\"\n";
+        let expected = |keep| {
+            let (dir, pg_bin) = (PathBuf::from("/dumps"), PathBuf::from("/pg/bin"));
+            ("postgres://x".to_owned(), dir, pg_bin, keep)
+        };
+
+        assert_eq!(read(folders).unwrap(), expected(14));
+        assert_eq!(read(&format!("{folders}keep = 3\n")).unwrap(), expected(3));
+        assert_eq!(
+            read("").unwrap_err().to_string(),
+            "the config has no [backup] section: set `dir`, the folder for the dumps, and \
+             `pg_bin`, the folder of pg_dump"
         );
     }
 

@@ -1700,12 +1700,15 @@ async fn an_attested_remote_is_recorded_as_the_repo_it_serves() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other() {
     let (h, token) = enrolled(&[]).await;
+    // No merge, and so no cleanup, before the host is gone.
+    h.ci_after(u32::MAX);
     let daemon =
         daemon::StubDaemon::spawn(h.endpoint(), h.ca(), HOST, &token, h.fake.path().into());
     h.cli(TASK_ADD).await.unwrap();
     wait_for_event(&h, "result.received").await;
     // The host that ran the task goes away, so its cleanup stays owed.
     drop(daemon);
+    h.ci_after(0);
     wait_for_event(&h, "cleanup.requested").await;
     assert!(
         !types(&h.events().await).contains(&"cleanup.done"),

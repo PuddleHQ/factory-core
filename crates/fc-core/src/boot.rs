@@ -12,6 +12,22 @@ pub fn retry_after(failed: u32) -> Duration {
     Duration::from_secs(1 << failed.min(5)).min(Duration::from_secs(30))
 }
 
+/// A boot that migrates for longer waits for a lock, or has much to do.
+const SAY_AFTER: Duration = Duration::from_secs(2);
+
+/// Migrates the schema, and says when that takes long. `pg_dump` holds a lock on
+/// every table, and a migration that alters one waits until it has ended.
+pub async fn migrate(store: &mut Store) -> Result<(), StoreError> {
+    let mut migrating = std::pin::pin!(store.migrate());
+    if let Ok(done) = tokio::time::timeout(SAY_AFTER, &mut migrating).await {
+        return done;
+    }
+    crate::diag(format_args!(
+        "the boot waits in the migration of the schema: a dump or another core can hold a lock"
+    ));
+    migrating.await
+}
+
 /// Connects to Postgres, and waits for it without a limit (F8-J2): a core that
 /// exited here would reach the start limit of its supervisor within minutes,
 /// and stay down after an outage.

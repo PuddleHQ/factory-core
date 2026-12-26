@@ -566,6 +566,7 @@ dependencies = [
  "fc-proto",
  "fc-store",
  "fc-testkit",
+ "nix",
  "prost",
  "prost-types",
  "rcgen",
@@ -647,6 +648,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-postgres",
+ "tokio-stream",
 ]
 
 [[package]]
