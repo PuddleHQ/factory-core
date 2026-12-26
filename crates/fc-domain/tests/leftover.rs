@@ -233,6 +233,7 @@ fn unstick() -> (Sim, AttemptRef) {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     let fix = sim.current(1);
     sim.start_from(fix, HEAD);

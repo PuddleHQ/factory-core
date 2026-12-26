@@ -63,7 +63,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 38;
+pub const RULES_VERSION: u32 = 39;
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another
@@ -84,6 +84,8 @@ pub(crate) const RULES: &[Rule] = &[
     attempts::rejects,
     attempts::results,
     attempts::deaths,
+    // After every rule that reads how a run ended by itself.
+    attempts::surgical_kills,
     attempts::hung,
     attempts::budgets,
     attempts::unanswered_kills,
@@ -202,7 +204,8 @@ fn backoff_end(
         | Cause::Cancelled
         | Cause::Checkpoint
         | Cause::InvalidResult
-        | Cause::BudgetExceeded => None,
+        | Cause::BudgetExceeded
+        | Cause::Surgery => None,
     }
 }
 
@@ -222,14 +225,13 @@ fn cancelled_jobs(state: &State, task: &Task) -> impl Iterator<Item = EventBody>
         .map(|job| finished(job, JobOutcome::Cancelled))
 }
 
-/// What ends a live attempt that nobody needs any more. `None` when its end is
-/// under way.
+/// What ends a live attempt before its time. `None` when its end is under way.
 fn stopped(state: &State, job: &Job, attempt: &Attempt, reason: KillReason) -> Option<Batch> {
     // No `Assign` goes out before the token, so no host knows the attempt, and
     // a `Kill` would overtake the `Assign` (F6-J52).
     if attempt.state == AttemptState::Assigned && attempt.tokens.is_empty() {
         let by = AttestedBy::Core;
-        return Some(death(state, job, attempt, Cause::Cancelled, by, None));
+        return Some(death(state, job, attempt, reason.cause(), by, None));
     }
     let is_ending = attempt.kill_ordered.is_some() || attempt.end_received();
     (!is_ending).then(|| {

@@ -205,7 +205,8 @@ message Totals { uint32 turns = 1; uint64 input_tokens = 2; uint64 output_tokens
                  uint64 cache_read_tokens = 4; uint64 cache_write_tokens = 5;
                  double cost_usd_estimate = 6; }
 
-// The closed set of flow 5 §7.1. An unmapped exit is UNKNOWN (refusal 10).
+// The closed set of flow 5 §7.1, without `surgery`, which only the core attests.
+// An unmapped exit is UNKNOWN (refusal 10).
 enum Cause { UNKNOWN = 0; USAGE = 1; HOST_LOST = 2; RUNTIME_DROPPED = 3;
              NETWORK = 4; CORE_RESTART = 5; CANCELLED = 6; CHECKPOINT = 7;
              INVALID_RESULT = 8; BUDGET_EXCEEDED = 9; }

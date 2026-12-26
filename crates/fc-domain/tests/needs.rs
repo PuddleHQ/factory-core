@@ -236,6 +236,7 @@ fn an_unstick_passes_a_decision_that_is_not_in_force() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "the option is safe".into(),
+        surgery_id: None,
     }));
 
     assert_ne!(sim.current(1).job_id, before.job_id);

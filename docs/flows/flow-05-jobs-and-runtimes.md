@@ -24,8 +24,8 @@ adapter corrected (F5-J18 revised), job-stream usage samples, and J100–J105.
 [11](flow-11-generators-goals.md), and not yet reviewed in these places: jobs
 without a task and the new job kinds (§1.1), `questions[]` and
 `follow_ups[].needs` (§5.1, §5.2), the redesign shape of J67 (§5.3), the
-exit-check, judge and review payloads (§5.4 to §5.6), what a follow-up row inherits
-(§5.2), and the cause `surgery` (§7.1).
+exit-check, judge and review payloads (§5.4 to §5.6), and what a follow-up row inherits
+(§5.2).
 None of this is built.*
 
 *Extended 2026-12-23, before the `review` job of flow 6 is built, and not reviewed by the
@@ -204,7 +204,7 @@ glossary ([§1.3](../05-glossary.md#13-host_tags); **judgment**, J69, F5-J4).
 | `online` | an accepted `Register` | placement allowed |
 | `suspect` | no message for `lease_ttl` (30 s) | nothing new placed; reservations stay charged (J57, F5-J5) |
 | `lost` | silent for HOST_LOST_MIN (10 min), **counted only in the core's uptime since its current boot** | its attempts die with cause `host-lost` (not counted), reservations released, tokens revoked, rows relaunch on any host with the tags (confirmed, G17; core-up counting J57) |
-| `revoked` | `core host revoke` (user) | stream closed; attempts die `host-lost`; registration refused (judgment, F5-J6) |
+| `revoked` | `core host revoke` (the user, or the driver with an open surgery) | stream closed; attempts die `host-lost`; registration refused (judgment, F5-J6) |
 
 "Counted only in the core's uptime since its current boot" is computed from the
 recorded `core.booted` and `tick.clock` events: silence runs from the later of
@@ -1747,7 +1747,7 @@ ask GitHub for this.
 
   | state of the task at its cap | what the core does | what a person can do |
   |---|---|---|
-  | its investigator waits for a launch or runs | nothing to the task: its brief, its backoff and its `current_job` stay. `core status` and `core queue` show the job as `investigator the deaths of T-1 in J-5`, with what holds it. There is no alert `relaunch-cap`. When no registered host fits the job, `unfittable` names it | wait, or `core task unstick <task> --reason <text>`, which cancels the investigator with `superseded` and starts a new run. `core task drop` cancels it too. A `hard` STOP holds its launch |
+  | its investigator waits for a launch or runs | nothing to the task: its brief, its backoff and its `current_job` stay. `core status` and `core queue` show the job as `investigator the deaths of T-1 in J-5`, with what holds it. There is no alert `relaunch-cap`. When no registered host fits the job, `unfittable` names it | wait, or `core task unstick <task> --surgery <S-n> --reason <text>`, which cancels the investigator with `superseded` and starts a new run. `core task drop` cancels it too. A `hard` STOP holds its launch |
   | its investigator waits, and the config names no runtime for `tiers.complex` | nothing launches it before the config changes. So the alert `relaunch-cap` says that at once, also while a STOP or a backoff holds it, and a red pull request of the task does not wait for the verdict | name a runtime there and start the core again, which launches the investigator, or `unstick` or `drop` |
   | verdict `infrastructure`: that is the class of every death | `deaths.excused` takes them from the count, the job is `active` again, and the task is `queued` with the backoff for the cause: that of `network` when one of the deaths has that cause, and else none. No reset time is known for a death of the cause `usage`, because the core counts no death that has one, and the gate `usage` holds the launch while a limit is on. The next run is the next attempt of the same job | nothing is needed. `core judgment show <V-n>` prints what was said of each death |
   | verdict `task`: that is the class of one death or more | no death leaves the count. In the same pass the core raises a redesign decision with the reason of the verdict, and the task is `blocked` with the reason `redesign` ([flow 2 §3](flow-02-decisions.md#3-raising-a-question), F5-J157). No alert `relaunch-cap` stands. When the runs of a fix row died, the decision is about the task that it repairs, and the fix row is dropped | answer the decision, or `drop` the task |
@@ -2124,9 +2124,10 @@ limit hit (G33) confirms that shape as a fixture.
   count of its current job, `task.current_job` (§1.1; "relaunch n of 2",
   flow 1 §7) (**judgment**, F5-J1, J101).
 - Counted: `invalid-result`, `budget-exceeded`, `unknown`. Not counted: every
-  attested infrastructure cause, including `core-restart`, and `checkpoint`
+  attested infrastructure cause, including `core-restart`, `checkpoint` and `surgery`
   (confirmed for infrastructure and checkpoint; `core-restart` **judgment**,
-  J78, F5-J12). A `Reject` is not a death and is not counted (J81).
+  J78, F5-J12; `surgery` F8-J10). No daemon knows the kill reason `surgery`. It reports such a
+  death as `unknown`, and the core attests the cause. A `Reject` is not a death and is not counted (J81).
 - A counted death relaunches while the job's relaunches so far are below
   RELAUNCH_MAX (2). **The third counted death** sets the task `blocked` with
   reason `relaunch-cap`, and an investigator in `deaths` mode is dispatched
@@ -2134,8 +2135,7 @@ limit hit (G33) confirms that shape as a fixture.
   2; flow 1 §5). The investigator is built, and §5.3 says what a person sees in each
   state. The driver's `unstick` clears the block at any time, also while the investigator
   works, by creating a new worker job (attempt reason `unstick`) that starts with no
-  counted deaths (**judgment**, J98). Not built: that
-  `unstick` needs an open surgery
+  counted deaths (**judgment**, J98). It needs an open surgery
   ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)). A job with no task at that point raises an alert and ends
   `failed` (**judgment**, F5-J1).
 - Only the investigator's typed classification removes a counted death from the
@@ -2606,7 +2606,7 @@ after which a recorded input gives other decisions raises the version.
 | `tick.clock` | input | core | `tick_no`, `now`, `trigger` (the input event or the periodic tick, J87) | the only clock decisions read |
 | `input.refused` | input | the refused input's producer | `input` (its event type or daemon message name), `reason` | recorded in the input's place, under its idempotency key, when the input's own pass does not settle or a daemon message cannot be read; raises one `input-refused` alert (J124). An input whose preceding tick does not settle is not recorded at all (J131) |
 | `host.enrolled` | input | user (`core host add`) | `host_id`, `name`, `tags`, `token_hash`, `usage_probe_pool?` | host known; the probe host of that pool (§1.6, J97) |
-| `host.revoked` | input | user; driver with an open surgery [MWE] | `host_id`, `surgery_id?` | host `revoked`. The event is not built, and no command exists yet ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)) |
+| `host.revoked` | input | user; driver with an open surgery [MWE] | `host_id`, `surgery_id?`, `reason` | host `revoked`, its attempts dead with `host-lost` ([flow 8 §7.2](flow-08-recovery.md#72-the-surgical-commands-for-recovery-mwe)) |
 | `host.registered` | input | daemon | `host_id`, `boot_id`, `daemon_version`, `protocol`, `tags`, `resources`, `properties`, `runtimes`, `running[]`, `finished[]`, `spool[]` | host `online`; a `finished` attempt waits for its spooled `Result` or `Death` (§3.5, J106) |
 | `host.session_opened` | decision | core | `host_id`, `session_epoch`, `dispositions[]` | epoch; adopt or kill per attempt |
 | `host.spool_acked` | input | core (the writer, at a `Register` or before an ack) | `host_id`, `boot_id`, `seq` | recorded only when a `finished` attempt named at or below `seq` has no `Result` or `Death`: it dies `core-restart` (§3.5, J106) |

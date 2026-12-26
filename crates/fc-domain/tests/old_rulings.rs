@@ -554,7 +554,7 @@ fn stuck_rows() -> [Sim; 2] {
     [of_the_option, that_needs_it].map(|mut sim| {
         open_pr(&mut sim, 1, 7, HEAD);
         sim.input(observed(observation(HEAD, STOPPED)));
-        assert_eq!(sim.state.admit(&unstick(1, "again")), Ok(()));
+        assert_eq!(admitted(&sim.state, &unstick(1, "again")), Ok(()));
         sim
     })
 }
@@ -683,7 +683,7 @@ fn no_alert_on_the_pull_request_of_an_old_row_names_unstick() {
             assert_eq!(alerts.len(), 1, "{kind:?}");
             alerts.remove(0).1
         };
-        let command = "`core task unstick T-1 --reason <text>`";
+        let command = "`core task unstick T-1 --surgery <S-n> --reason <text>`";
         assert!(told(&sim).contains(command), "{}", told(&sim));
 
         replace_the_option_of_t1(&mut sim);
@@ -773,7 +773,7 @@ fn t1_waits_for_its_pull_request() -> (Sim, AttemptRef) {
     }));
     sim.input(finish_with_branch(run, HEAD));
     sim.input(does_not_open(run, 5, 900));
-    assert_eq!(sim.state.admit(&unstick(1, "again")), Ok(()));
+    assert_eq!(admitted(&sim.state, &unstick(1, "again")), Ok(()));
     replace_the_option_of_t1(&mut sim);
     (sim, run)
 }
@@ -800,7 +800,7 @@ fn an_old_row_whose_pull_request_never_opens_ends_with_a_drop() {
     assert_eq!(told, format!("{refused}. {way_out}"));
     assert_eq!(sim.task_state(2), queued(None));
 
-    assert_eq!(sim.state.admit(&drop_task(1)), Ok(()));
+    assert_eq!(admitted(&sim.state, &drop_task(1)), Ok(()));
     sim.input(drop_task(1));
 
     let dropped = TaskState::Dropped {
@@ -889,7 +889,7 @@ fn an_old_row_whose_pull_request_github_does_not_show_ends_with_a_drop() {
         unreadable(format!("{gone}. {way_out}"))
     );
 
-    assert_eq!(sim.state.admit(&drop_task(1)), Ok(()));
+    assert_eq!(admitted(&sim.state, &drop_task(1)), Ok(()));
     let decisions = sim.input(drop_task(1));
 
     let reason = DropReason::User;
@@ -1296,7 +1296,7 @@ fn the_page_of_a_question_says_that_its_task_works_for_an_old_option() {
 }
 
 fn why_not(sim: &Sim, command: &EventBody) -> String {
-    let Err(Refused(why)) = sim.state.admit(command) else {
+    let Err(Refused(why)) = admitted(&sim.state, command) else {
         panic!("{command:?} is taken");
     };
     why

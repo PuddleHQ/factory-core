@@ -1,4 +1,5 @@
-//! `core surgery`: the record of a repair of the running factory (flow 8 §7.1).
+//! `core surgery`: the record of a repair of the running factory, and the commands
+//! that belong to one (flow 8 §7.1, §7.2).
 
 use crate::{Client, Error, duplicate_note, quoted};
 use clap::Subcommand;
@@ -82,8 +83,16 @@ pub(crate) async fn run(
                 detail,
             };
             let reply = client.surgery_close(request).await?.into_inner();
+            let taken_back = if reply.taken_back.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ". It takes back the unstick of {}, which had not started",
+                    reply.taken_back.join(", ")
+                )
+            };
             vec![format!(
-                "closed {surgery} as {outcome}, event {}{}",
+                "closed {surgery} as {outcome}, event {}{}{taken_back}",
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
             )]
@@ -98,6 +107,90 @@ pub(crate) async fn run(
             }
         }
     })
+}
+
+/// `core attempt kill`.
+pub(crate) async fn kill(
+    client: &mut Client,
+    key: String,
+    attempt: String,
+    surgery: Option<String>,
+    reason: String,
+) -> Result<Vec<String>, Error> {
+    let request = pb::AttemptKillRequest {
+        idempotency_key: key,
+        attempt: attempt.clone(),
+        surgery_id: surgery.unwrap_or_default(),
+        reason,
+    };
+    let reply = client.attempt_kill(request).await?.into_inner();
+    let how = if reply.told.is_empty() {
+        "it had not been sent to a host, so it ended at once".to_owned()
+    } else {
+        format!("{} is told to end it", reply.told)
+    };
+    Ok(vec![format!(
+        "asked for the end of {attempt} as event {}{}: {how}. Its job starts again by itself, and \
+         the death does not count",
+        reply.event_seq,
+        duplicate_note(reply.duplicate)
+    )])
+}
+
+/// Ends what a daemon left. Each process of a run has the variable, and a read of `/proc`
+/// can hang.
+const END_RUNS: &str = "for p in /proc/[0-9]*; do timeout -s KILL 1 grep -sqz \
+     '^FC_ATTEMPT=<work_root>:' $p/environ && kill -9 ${p#/proc/}; done";
+
+/// `core host revoke`.
+pub(crate) async fn revoke(
+    client: &mut Client,
+    key: String,
+    host: String,
+    surgery: Option<String>,
+    reason: String,
+) -> Result<Vec<String>, Error> {
+    let request = pb::HostRevokeRequest {
+        idempotency_key: key,
+        host_id: host.clone(),
+        surgery_id: surgery.unwrap_or_default(),
+        reason,
+    };
+    let reply = client.host_revoke(request).await?.into_inner();
+    let ended = if reply.ended.is_empty() {
+        "no run was on it".to_owned()
+    } else {
+        let go_on = if reply.none_left {
+            ""
+        } else {
+            ". Their jobs start again on another host"
+        };
+        format!("ended with it: {}{go_on}", reply.ended.join(", "))
+    };
+    let mut lines = vec![
+        format!(
+            "revoked {host} as event {}{}: {ended}",
+            reply.event_seq,
+            duplicate_note(reply.duplicate)
+        ),
+        format!(
+            "The core cannot reach {host} any more. A run that is still there goes on and can \
+             push, also after the end of its daemon. To end it, enrol the machine under a new name, \
+             and start its daemon with that name, the new token and the same state_dir. Or stop the \
+             daemon and run this there, with the work_root of its daemon.toml: {END_RUNS}"
+        ),
+    ];
+    if reply.none_left {
+        lines.push("No host is left, so nothing can run until one is enrolled".to_owned());
+    }
+    let pool = &reply.usage_probe_pool;
+    if !pool.is_empty() {
+        lines.push(format!(
+            "{host} alone reported the usage of {pool}. Without a report nothing is launched on \
+             it, so enrol a host with --usage-probe {pool}"
+        ));
+    }
+    Ok(lines)
 }
 
 /// The surgeries that are open.

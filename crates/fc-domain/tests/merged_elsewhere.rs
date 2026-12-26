@@ -34,7 +34,7 @@ fn told(name: &str) -> Alert {
         subject: Subject::Pr { pr: pr(7) },
         detail: format!(
             "it was merged into `release` and not into `main`, so {name} is not done. The core \
-             leaves that merge as it is. `core task unstick {name} --reason <text>` starts a run \
+             leaves that merge as it is. `core task unstick {name} --surgery <S-n> --reason <text>` starts a run \
              that brings the work to `main` with a new pull request. `core task drop {name} \
              --reason <text>` ends {name}, if the work belongs on `release` alone"
         ),
@@ -112,7 +112,7 @@ fn a_merge_into_another_branch_is_no_merge_without_a_verdict() {
 fn an_unstick_brings_the_work_to_the_integration_branch_with_a_new_pull_request() {
     let mut sim = waiting();
 
-    assert_eq!(sim.state.admit(&unstick(1, "main needs it")), Ok(()));
+    assert_eq!(admitted(&sim.state, &unstick(1, "main needs it")), Ok(()));
     let on_unstick = sim.input(unstick(1, "main needs it"));
     let at = sim.current(1);
     sim.start(at);
@@ -378,7 +378,7 @@ fn a_merge_into_another_branch_ends_the_arm_of_the_core() {
 fn a_drop_ends_the_task_and_leaves_the_merge_as_it_is() {
     let mut sim = waiting();
 
-    assert_eq!(sim.state.admit(&drop_task()), Ok(()));
+    assert_eq!(admitted(&sim.state, &drop_task()), Ok(()));
     let on_drop = sim.input(drop_task());
 
     assert_eq!(
@@ -450,6 +450,6 @@ fn a_blocked_row_whose_pull_request_was_merged_into_another_branch_names_both_wa
     let on_merge = merged_into(&mut sim, "release");
 
     assert!(on_merge.contains(&EventBody::AlertRaised(told("T-1"))));
-    assert_eq!(sim.state.admit(&unstick(1, "main needs it")), Ok(()));
-    assert_eq!(sim.state.admit(&drop_task()), Ok(()));
+    assert_eq!(admitted(&sim.state, &unstick(1, "main needs it")), Ok(()));
+    assert_eq!(admitted(&sim.state, &drop_task()), Ok(()));
 }

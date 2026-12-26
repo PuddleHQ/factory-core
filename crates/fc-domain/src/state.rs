@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 59;
+pub const STATE_VERSION: u32 = 62;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -270,6 +270,12 @@ pub enum FinishedClaim {
 }
 
 impl Host {
+    /// Whether a person took the host out. Nothing brings it back.
+    #[must_use]
+    pub fn is_revoked(&self) -> bool {
+        self.state == HostState::Revoked
+    }
+
     /// `None` when the latest `Register` did not report `at` finished.
     #[must_use]
     pub fn finished_claim(&self, at: AttemptRef) -> Option<FinishedClaim> {
@@ -440,8 +446,8 @@ pub struct Task {
     /// A `pr.open_requested` with no `task.pr_linked` or `pr.updated` yet. A
     /// row that ended keeps it when the core only found a PR (F6-J140).
     pub pr_intent: Option<PrIntent>,
-    /// The reason of an `unstick` whose job is not placed yet (J98).
-    pub unstick: Option<String>,
+    /// An `unstick` whose job is not placed yet (J98).
+    pub unstick: Option<Unstick>,
     /// The reason of the `unstick` that started the task's current job. Each
     /// prompt of the job has it.
     pub unstuck_for: Option<String>,
@@ -461,6 +467,14 @@ pub struct Task {
     /// the row in the launch queue, or of its `unstick`. Never of both, since
     /// a `queued` row has its `unstick` cancelled.
     pub held: Option<Hold>,
+}
+
+/// What a person asked with `core task unstick`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unstick {
+    pub reason: String,
+    /// `None` on a request from before surgeries.
+    pub surgery_id: Option<SurgeryId>,
 }
 
 impl Task {
@@ -707,6 +721,8 @@ pub struct Attempt {
     pub peaks: Size,
     /// The first typed limit signal of the attempt (J103).
     pub limit: Option<LimitSignal>,
+    /// Whether a person asked for its kill (F8-J10).
+    pub kill_asked: bool,
     pub kill_ordered: Option<KillOrder>,
     pub handover: Handover,
     /// A `Result` the core has not applied or refused yet.
@@ -1464,8 +1480,15 @@ impl State {
         })
     }
 
+    /// Whether a person took the host out with `core host revoke`.
+    #[must_use]
+    pub fn is_revoked(&self, host_id: &HostId) -> bool {
+        self.hosts.get(host_id).is_some_and(Host::is_revoked)
+    }
+
     /// Every cleanup asked for: the tasks' in task order, then those of the
-    /// jobs with directories of their own in job order.
+    /// jobs with directories of their own in job order. None of a revoked host,
+    /// whose directories are left to a person.
     pub fn cleanups(&self) -> impl Iterator<Item = (CleanupOf, &Cleanup)> {
         let of_tasks = self.tasks.values().flat_map(|task| {
             task.cleanups
@@ -1476,7 +1499,9 @@ impl State {
             let cleanups = job.cleanups().unwrap_or_default();
             cleanups.iter().map(|c| (CleanupOf::Job(job.job_id), c))
         });
-        of_tasks.chain(of_jobs)
+        of_tasks
+            .chain(of_jobs)
+            .filter(|(_, cleanup)| !self.is_revoked(&cleanup.host_id))
     }
 
     /// The boot of the daemon that registered last from `host_id`.
@@ -1795,9 +1820,15 @@ impl State {
         let Some(task) = self.tasks.get(&task_id) else {
             return Err(Refused(format!("{task_id} is not a task")));
         };
-        if task.unstick.is_some() {
+        if let Some(waiting) = &task.unstick {
+            let of = waiting.surgery_id.map_or_else(String::new, |id| {
+                format!(
+                    " of {id}, and `core queue` says for what. It starts by itself. `core surgery \
+                     close {id} --outcome <resolved|failed|escalated>` takes it back"
+                )
+            });
             return Err(Refused(format!(
-                "{task_id} already has an unstick waiting for a host"
+                "{task_id} already has an unstick waiting{of}"
             )));
         }
         self.unstick_applies(task)

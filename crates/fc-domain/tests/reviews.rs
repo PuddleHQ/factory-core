@@ -670,6 +670,7 @@ fn a_review_ends_with_the_row_and_with_a_merge_that_leaves_the_row_running() {
         sim.input(EventBody::TaskUnstuck(TaskUnstuck {
             task_id: TaskId(1),
             reason: "red PR".into(),
+            surgery_id: None,
         }));
         let worker = sim.current(1);
         sim.start(worker);

@@ -1,9 +1,11 @@
 //! The record of a surgery on the running factory (flow 8 §7.1, F8-J9).
 
 use crate::decision::listed;
-use crate::ids::{AttemptRef, RepoName, SurgeryId, TaskId, Timestamp};
+use crate::ids::{AttemptRef, HostId, RepoName, SurgeryId, TaskId, Timestamp};
 use crate::model::{EvidenceFrom, SurgeryOutcome, TaskSource};
-use crate::payload::{SurgeryClosed, SurgeryOpened, TaskEvidenceAdded};
+use crate::payload::{
+    AttemptKillRequested, HostRevoked, SurgeryClosed, SurgeryOpened, TaskEvidenceAdded, TaskUnstuck,
+};
 use crate::state::{Attempt, Refused, State, Task};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +36,35 @@ pub struct Closed {
     pub outcome: SurgeryOutcome,
     pub detail: String,
 }
+
+/// What a person types to start a new run of `task_id`, as each alert says it.
+pub(crate) fn unstick_command(task_id: TaskId) -> String {
+    format!(
+        "`{} --surgery <S-n> --reason <text>`",
+        start_of_unstick(task_id)
+    )
+}
+
+/// The start of a command, as a refusal repeats it.
+#[must_use]
+pub fn start_of_unstick(task_id: TaskId) -> String {
+    format!("core task unstick {task_id}")
+}
+
+/// As `start_of_unstick`.
+#[must_use]
+pub fn kill_command(at: AttemptRef) -> String {
+    format!("core attempt kill {at}")
+}
+
+/// As `start_of_unstick`.
+#[must_use]
+pub fn revoke_command(host_id: &HostId) -> String {
+    format!("core host revoke {host_id}")
+}
+
+/// The most open surgeries that a refusal names.
+const NAMED_MAX: usize = 3;
 
 impl State {
     #[must_use]
@@ -157,6 +188,100 @@ impl State {
         Err(Refused(format!(
             "{why}. Leave out --same-as, and the surgery gets a bug of its own"
         )))
+    }
+
+    fn is_open(&self, id: SurgeryId) -> bool {
+        self.surgeries.get(&id).is_some_and(|s| s.closed.is_none())
+    }
+
+    /// Whether the surgery of a recorded request is over. One from before
+    /// surgeries has none that could end.
+    pub(crate) fn has_ended(&self, id: Option<SurgeryId>) -> bool {
+        id.is_some_and(|id| !self.is_open(id))
+    }
+
+    /// The surgery that a surgical `command` belongs to, which is open (flow 8
+    /// §11). The refusal says what to type next.
+    pub fn needs_surgery(
+        &self,
+        id: Option<SurgeryId>,
+        command: &str,
+    ) -> Result<SurgeryId, Refused> {
+        let why = match id.map(|id| (id, self.surgeries.get(&id))) {
+            None => "this command belongs to a surgery, and none is named".to_owned(),
+            Some((id, None)) => format!("{id} is not a surgery"),
+            Some((id, Some(surgery))) if surgery.closed.is_none() => return Ok(id),
+            Some((id, Some(_))) => format!("{id} is closed"),
+        };
+        let newest_first = self.surgeries.keys().rev();
+        let open: Vec<String> = newest_first
+            .filter(|id| self.is_open(**id))
+            .take(NAMED_MAX)
+            .map(|id| format!("`{command} --surgery {id} --reason <text>`"))
+            .collect();
+        let go_on = if open.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " For the fault of a surgery that is open, give {}. For another fault:",
+                open.join(" or ")
+            )
+        };
+        Err(Refused(format!(
+            "{why}.{go_on} `core surgery open --reason <what is wrong> --tried <the ordinary \
+             actions that did not help>` prints an id S-n, and then `{command} --surgery <S-n> \
+             --reason <text>` does this"
+        )))
+    }
+
+    /// The checks of `core attempt kill` on the attempt itself. They come before
+    /// that on the surgery, so that nobody opens one for nothing.
+    pub fn can_kill(&self, at: AttemptRef) -> Result<(), Refused> {
+        let why = match self.attempt(at) {
+            None => format!("{at} is not an attempt"),
+            Some(attempt) if !attempt.state.is_live() => format!("{at} has ended already"),
+            Some(attempt) if attempt.end_received() => {
+                format!("{at} has ended by itself, and the core is about to record how")
+            }
+            Some(attempt) if attempt.kill_ordered.is_some() => {
+                format!(
+                    "{at} is being ended already, and {} was told so",
+                    attempt.host_id
+                )
+            }
+            Some(_) => return Ok(()),
+        };
+        Err(Refused(why))
+    }
+
+    /// As `can_kill`, of `core host revoke`.
+    pub fn can_revoke(&self, host_id: &HostId) -> Result<(), Refused> {
+        let why = match self.hosts.get(host_id) {
+            None => format!("{host_id} is not a host"),
+            Some(host) if host.is_revoked() => format!("{host_id} is revoked already"),
+            Some(_) => return Ok(()),
+        };
+        Err(Refused(why))
+    }
+
+    pub(crate) fn admit_unstick(&self, e: &TaskUnstuck) -> Result<(), Refused> {
+        self.can_unstick(e.task_id)?;
+        self.needs_surgery(e.surgery_id, &start_of_unstick(e.task_id))?;
+        Ok(())
+    }
+
+    pub(crate) fn admit_kill(&self, e: &AttemptKillRequested) -> Result<(), Refused> {
+        self.can_kill(e.at)?;
+        self.needs_surgery(Some(e.surgery_id), &kill_command(e.at))?;
+        Ok(())
+    }
+
+    pub(crate) fn admit_revoke(&self, e: &HostRevoked) -> Result<(), Refused> {
+        self.can_revoke(&e.host_id)?;
+        if e.surgery_id.is_some() {
+            self.needs_surgery(e.surgery_id, &revoke_command(&e.host_id))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn can_close_surgery(&self, id: SurgeryId) -> Result<(), Refused> {

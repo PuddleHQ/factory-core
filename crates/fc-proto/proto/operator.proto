@@ -43,6 +43,10 @@ service Operator {
   // Both tokens (flow 8 §7.1). Both refuse a key first used for something else.
   rpc SurgeryOpen(SurgeryOpenRequest) returns (SurgeryOpenReply);
   rpc SurgeryClose(SurgeryCloseRequest) returns (SurgeryCloseReply);
+  // Both tokens, within an open surgery, as TaskUnstick (flow 8 §7.2). The user
+  // can revoke a host without one. Both refuse a key first used for something else.
+  rpc AttemptKill(AttemptKillRequest) returns (AttemptKillReply);
+  rpc HostRevoke(HostRevokeRequest) returns (HostRevokeReply);
   // Both tokens. It changes nothing but what JudgmentShow says of the judgment.
   rpc JudgmentFlag(JudgmentFlagRequest) returns (JudgmentFlagReply);
   // The reads. They record nothing and carry no key.
@@ -99,6 +103,7 @@ message TaskUnstickRequest {
   string idempotency_key = 1;
   string task_id = 2;
   string reason = 3;
+  string surgery_id = 4;               // the open surgery that it belongs to
 }
 message TaskUnstickReply {
   uint64 event_seq = 1; bool duplicate = 2;
@@ -157,7 +162,32 @@ message SurgeryCloseRequest {
   string outcome = 3;                  // resolved, failed or escalated
   string detail = 4;                   // at most 1000 characters; can be empty
 }
-message SurgeryCloseReply { uint64 event_seq = 1; bool duplicate = 2; }
+message SurgeryCloseReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  repeated string taken_back = 3;      // the tasks whose unstick of it had not started
+}
+message AttemptKillRequest {
+  string idempotency_key = 1;
+  string attempt = 2;                  // J-41/2
+  string surgery_id = 3;
+  string reason = 4;                   // at most 1000 characters
+}
+message AttemptKillReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string told = 3;                     // the host that is to end it; empty when it ended at once
+}
+message HostRevokeRequest {
+  string idempotency_key = 1;
+  string host_id = 2;
+  string surgery_id = 3;               // empty: the user takes the host out without a fault
+  string reason = 4;                   // at most 1000 characters
+}
+message HostRevokeReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  repeated string ended = 3;           // the attempts that ended with it, as J-41/2
+  string usage_probe_pool = 4;         // the pool whose usage it reported; empty for none
+  bool none_left = 5;                  // no host is left that is not revoked
+}
 message SurgeryListRequest {}
 // The open ones first, then the closed ones; in both, the newest first.
 message SurgeryListReply { repeated SurgeryStatus surgeries = 1; }

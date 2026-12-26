@@ -465,7 +465,10 @@ fn only_an_unstick_attempt_clears_the_waiting_unstick() {
         &sim.state,
         classified(at, Cause::Network, AttestedBy::Daemon, true),
     );
-    sim.state.tasks.get_mut(&TaskId(1)).expect("task").unstick = Some("red PR".into());
+    sim.state.tasks.get_mut(&TaskId(1)).expect("task").unstick = Some(state::Unstick {
+        reason: "red PR".into(),
+        surgery_id: None,
+    });
     let next = AttemptRef {
         job_id: at.job_id,
         attempt: 2,
@@ -474,6 +477,7 @@ fn only_an_unstick_attempt_clears_the_waiting_unstick() {
         fold(&sim.state, attempt_created(next, "h1", reason)).tasks[&TaskId(1)]
             .unstick
             .clone()
+            .map(|asked| asked.reason)
     };
 
     assert_eq!(unstick(AttemptReason::Relaunch), Some("red PR".into()));

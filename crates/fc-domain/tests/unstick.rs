@@ -13,6 +13,7 @@ fn unstick() -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     })
 }
 
@@ -390,7 +391,7 @@ fn an_unstick_waits_for_the_end_of_a_hard_stop() {
             red_cleared(),
         ]
     );
-    assert_eq!(waiting, Some("red PR".to_owned()));
+    assert_eq!(waiting.map(|asked| asked.reason), Some("red PR".to_owned()));
     let new = sim.current(1);
     assert_eq!(
         after_stop,
@@ -433,7 +434,7 @@ fn p4_refuses_a_pr_whose_task_is_not_running() {
                 Subject::Pr { pr: pr(7) },
                 &format!(
                     "P4 refuses {HEAD}: T-1 is not running. It is blocked. Start a new run with \
-                     `core task unstick T-1 --reason <text>`, or end it with \
+                     `core task unstick T-1 --surgery <S-n> --reason <text>`, or end it with \
                      `core task drop T-1 --reason <text>`, which closes the PR"
                 ),
             ),
@@ -442,7 +443,7 @@ fn p4_refuses_a_pr_whose_task_is_not_running() {
 }
 
 fn refusal(sim: &Sim, command: &EventBody) -> String {
-    match sim.state.admit(command) {
+    match admitted(&sim.state, command) {
         Err(Refused(why)) => why,
         Ok(()) => "admitted".to_owned(),
     }

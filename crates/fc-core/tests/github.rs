@@ -4524,6 +4524,7 @@ async fn a_second_head_is_not_queued_before_the_core_judged_it_and_does_not_merg
     let unstick = TaskUnstuck {
         task_id: TaskId(1),
         reason: "ci is red".into(),
+        surgery_id: None,
     };
     input(&writer, EventBody::TaskUnstuck(unstick)).await;
     let state = writer.state();
@@ -5394,6 +5395,7 @@ async fn red_with_a_second_attempt(
     let unstick = TaskUnstuck {
         task_id: TaskId(1),
         reason: "ci is red".into(),
+        surgery_id: None,
     };
     input(&writer, EventBody::TaskUnstuck(unstick)).await;
     let state = writer.state();
@@ -5679,6 +5681,7 @@ async fn a_pr_merged_into_another_branch_waits_for_an_unstick_that_opens_a_new_o
     let unstick = TaskUnstuck {
         task_id: TaskId(1),
         reason: "main needs it".into(),
+        surgery_id: None,
     };
     input(&writer, EventBody::TaskUnstuck(unstick)).await;
     let state = writer.state();
@@ -5725,6 +5728,7 @@ async fn a_task_merged_into_another_branch_ends_without_a_push_only_once_main_ha
     let unstick = TaskUnstuck {
         task_id: TaskId(1),
         reason: "look again".into(),
+        surgery_id: None,
     };
     input(&writer, EventBody::TaskUnstuck(unstick)).await;
     let current = |state: &fc_domain::State| {
@@ -5763,6 +5767,7 @@ async fn a_branch_with_unmerged_commits_costs_no_question_about_the_merge_elsewh
     let unstick = TaskUnstuck {
         task_id: TaskId(1),
         reason: "look again".into(),
+        surgery_id: None,
     };
     input(&writer, EventBody::TaskUnstuck(unstick)).await;
     let state = writer.state();
@@ -5808,6 +5813,7 @@ async fn a_pr_that_a_person_opens_from_the_branch_of_an_ended_row_is_left_alone(
     let unstick = TaskUnstuck {
         task_id: TaskId(1),
         reason: "decide first".into(),
+        surgery_id: None,
     };
     input(&writer, EventBody::TaskUnstuck(unstick)).await;
     let state = writer.state();

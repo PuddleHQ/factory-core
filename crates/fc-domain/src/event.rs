@@ -7,26 +7,26 @@
 use crate::ids::{Actor, Timestamp};
 use crate::model::{Alert, DepCause, TaskSource};
 use crate::payload::{
-    AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptRejected,
-    AttemptResultResumed, AttemptStarted, BranchRead, BranchReadOrdered, BranchRunObserved,
-    BriefUpdateRefused, BriefUpdated, CleanupDone, CleanupRequested, CoreBooted, DeathClassified,
-    DeathReported, DeathsExcused, DecisionAnswered, DecisionCarried, DecisionClosed,
-    DecisionDefaulted, DecisionDeferred, DecisionHeld, DecisionMarked, DecisionPosted,
-    DecisionRaised, DecisionRedraft, DecisionReleased, DecisionSteered, DecisionWithdrawn,
-    DirectiveDelivered, DirectiveIssued, EffectFailed, EffectGivenUp, EffectRetried, FillStopped,
-    GhPoll, GhRateLimited, GoalCreated, HostCmdAcked, HostEnrolled, HostHeartbeat, HostRegistered,
-    HostSessionOpened, HostSilence, HostSpoolAcked, InputRefused, JobAssignPending, JobCreated,
-    JobFinished, JudgmentFlagged, JudgmentRecorded, LanderArm, LanderDisarm, LanderDisarmed,
-    LanderPrecheckRefused, MilestoneCreated, MilestoneStateChanged, PrClose, PrClosed,
-    PrHeadAttested, PrObserved, PrOpenRequested, PrReadBack, PrUnreadable, QueueHeld, RepoEnrolled,
-    RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied,
-    ResultReceived, ResultRefused, ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError,
-    RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet,
-    SurgeryClosed, SurgeryOpened, TaskCreated, TaskDepChanged, TaskDropRequested,
-    TaskEvidenceAdded, TaskPrLinked, TaskPrUnlinked, TaskPriorityChanged, TaskStateChanged,
-    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
-    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
-    UsageSampled,
+    AttachmentStored, AttemptAccepted, AttemptCreated, AttemptKillOrdered, AttemptKillRequested,
+    AttemptRejected, AttemptResultResumed, AttemptStarted, BranchRead, BranchReadOrdered,
+    BranchRunObserved, BriefUpdateRefused, BriefUpdated, CleanupDone, CleanupRequested, CoreBooted,
+    DeathClassified, DeathReported, DeathsExcused, DecisionAnswered, DecisionCarried,
+    DecisionClosed, DecisionDefaulted, DecisionDeferred, DecisionHeld, DecisionMarked,
+    DecisionPosted, DecisionRaised, DecisionRedraft, DecisionReleased, DecisionSteered,
+    DecisionWithdrawn, DirectiveDelivered, DirectiveIssued, EffectFailed, EffectGivenUp,
+    EffectRetried, FillStopped, GhPoll, GhRateLimited, GoalCreated, HostCmdAcked, HostEnrolled,
+    HostHeartbeat, HostRegistered, HostRevoked, HostSessionOpened, HostSilence, HostSpoolAcked,
+    InputRefused, JobAssignPending, JobCreated, JobFinished, JudgmentFlagged, JudgmentRecorded,
+    LanderArm, LanderDisarm, LanderDisarmed, LanderPrecheckRefused, MilestoneCreated,
+    MilestoneStateChanged, PrClose, PrClosed, PrHeadAttested, PrObserved, PrOpenRequested,
+    PrReadBack, PrUnreadable, QueueHeld, RepoEnrolled, RepoSettingsApplied, ReservationCharged,
+    ReservationReleased, ResourceSampled, ResultApplied, ResultReceived, ResultRefused,
+    ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError, RuntimeSessionInit,
+    RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet, SurgeryClosed,
+    SurgeryOpened, TaskCreated, TaskDepChanged, TaskDropRequested, TaskEvidenceAdded, TaskPrLinked,
+    TaskPrUnlinked, TaskPriorityChanged, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck,
+    TickClock, TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked,
+    UsageLimitHit, UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -384,6 +384,7 @@ catalogue! {
 
     Input    "repo.enrolled"           v 1 => RepoEnrolled(RepoEnrolled),
     Input    "host.enrolled"           v 1 => HostEnrolled(HostEnrolled),
+    Input    "host.revoked"            v 1 => HostRevoked(HostRevoked),
     Input    "milestone.created"       v 1 => MilestoneCreated(MilestoneCreated),
     Decision "milestone.state_changed" v 1 => MilestoneStateChanged(MilestoneStateChanged),
     Input    "goal.created"            v 1 => GoalCreated(GoalCreated),
@@ -450,6 +451,7 @@ catalogue! {
     Decision "judgment.recorded"       v 2 => JudgmentRecorded(JudgmentRecorded),
     Input    "judgment.flagged"        v 1 => JudgmentFlagged(JudgmentFlagged),
     Input    "death.reported"          v 1 => DeathReported(DeathReported),
+    Input    "attempt.kill_requested"  v 1 => AttemptKillRequested(AttemptKillRequested),
     Decision "attempt.kill_ordered"    v 1 => AttemptKillOrdered(AttemptKillOrdered),
     Decision "death.classified"        v 2 => DeathClassified(DeathClassified),
     Decision "deaths.excused"          v 1 => DeathsExcused(DeathsExcused),
@@ -788,7 +790,8 @@ mod tests {
             body,
             EventBody::TaskUnstuck(TaskUnstuck {
                 task_id: TaskId(7),
-                reason: "red PR".into()
+                reason: "red PR".into(),
+                surgery_id: None,
             })
         );
     }
@@ -825,7 +828,8 @@ mod tests {
             body,
             EventBody::TaskUnstuck(TaskUnstuck {
                 task_id: TaskId(7),
-                reason: "red PR".into()
+                reason: "red PR".into(),
+                surgery_id: None,
             })
         );
     }

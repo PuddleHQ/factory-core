@@ -40,7 +40,7 @@ pub(super) fn rooms<'a>(state: &'a State) -> Vec<HostRoom<'a>> {
     }
     let mut reserved = state.ledgers();
     let room = |host: &'a Host| {
-        let registration = host.registration.as_ref()?;
+        let registration = host.registration.as_ref().filter(|_| !host.is_revoked())?;
         let on_its_tags = state.stops_on().filter(|stop| {
             matches!(&stop.scope, StopScope::HostTag(tag) if registration.tags.contains(tag))
         });

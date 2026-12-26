@@ -137,6 +137,7 @@ fn waiting_unstick(sim: &mut Sim, cores: u32, slots: u32) {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
 }
 

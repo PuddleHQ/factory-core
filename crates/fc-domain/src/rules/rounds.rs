@@ -20,6 +20,7 @@ use crate::payload::{
     Handoff, Investigated, InvestigationVerdict, Judged, JudgmentRecorded, TaskCreated,
 };
 use crate::state::{LandingRecord, NextRemoval, Repo, State, Task};
+use crate::surgery::unstick_command;
 
 /// Why the core starts no round for a pull request now.
 #[derive(Debug, PartialEq, Eq)]
@@ -228,7 +229,7 @@ pub(super) fn due<'s>(state: &'s State, record: &'s LandingRecord) -> Result<Due
         let way_out = match state.can_unstick(owner.task_id) {
             Ok(()) => {
                 let owner = owner.task_id;
-                format!(". `core task unstick {owner} --reason <text>` starts a run of {owner}")
+                format!(". {} starts a run of {owner}", unstick_command(owner))
             }
             Err(_) => state
                 .starts_no_new_run(owner)

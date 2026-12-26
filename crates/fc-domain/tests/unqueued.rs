@@ -142,16 +142,16 @@ fn not_queued(detail: &str) -> Alert {
 
 const AFTER_ARMS: &str = "1111111111111111111111111111111111111111: GitHub could merge it and did \
      not queue it after 3 arms. The core arms it again each time GitHub could merge it for 30 \
-     min. Add it to the merge queue on GitHub, or get a new head with `core task unstick T-1 --reason <text>`";
+     min. Add it to the merge queue on GitHub, or get a new head with `core task unstick T-1 --surgery <S-n> --reason <text>`";
 
 const HELD: &str = "1111111111111111111111111111111111111111: it is armed, its required checks \
      pass, and after 15 min GitHub said `blocked`. Look on GitHub for the rule that holds it, \
-     such as a missing code scanning result, or get a new head with `core task unstick T-1 --reason <text>`";
+     such as a missing code scanning result, or get a new head with `core task unstick T-1 --surgery <S-n> --reason <text>`";
 
 const SCANNING: &str = "1111111111111111111111111111111111111111: it is armed, its required \
      checks pass, and after 15 min GitHub said `unstable`, while these checks still ran: Analyze, \
      CodeQL. Look on GitHub for the rule that holds it, such as a missing code scanning result, \
-     or get a new head with `core task unstick T-1 --reason <text>`";
+     or get a new head with `core task unstick T-1 --surgery <S-n> --reason <text>`";
 
 const NOT_STUCK: &str = "T-1 is Running: unstick needs blocked relaunch-cap, or running or blocked with a \
      red, conflicting, queue-failed, refused or unqueued PR, or one that was merged into another branch";
@@ -697,6 +697,7 @@ fn unstick() -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "GitHub scans only a new head".into(),
+        surgery_id: None,
     })
 }
 

@@ -5,7 +5,7 @@ use super::dispatch::token_scope;
 use super::raise::Asked;
 use super::{
     Batch, at, death, death_that, drafts, finished, fixer, investigator, judges, landing, name,
-    release, research, reviews, subject_job_failed,
+    release, research, reviews, stopped, subject_job_failed,
 };
 use crate::event::EventBody;
 use crate::ids::{DecisionId, PrRef, TaskId, Timestamp};
@@ -886,6 +886,10 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
         Cause::BudgetExceeded if core_ordered(KillReason::BudgetExceeded) => {
             return Some(plain(Cause::BudgetExceeded, AttestedBy::Core));
         }
+        // No daemon knows this reason, and each calls such a death `unknown`.
+        Cause::Surgery | Cause::Unknown if core_ordered(KillReason::Surgery) => {
+            return Some(plain(Cause::Surgery, AttestedBy::Core));
+        }
         // The run ended at TURN_CEILING, which the adapter reads from the
         // runtime's typed exit (§7.4). The cause counts, so taking the
         // daemon's word hides no death from the count (refusal 11).
@@ -898,6 +902,7 @@ fn classify(state: &State, attempt: &Attempt, report: &DeathReport) -> Option<Ve
         | Cause::CoreRestart
         | Cause::Cancelled
         | Cause::Checkpoint
+        | Cause::Surgery
         | Cause::Unknown => {}
     }
 
@@ -939,6 +944,16 @@ fn is_reachable(state: &State, attempt: &Attempt) -> bool {
     state.hosts.get(&attempt.host_id).is_some_and(|host| {
         host.state == HostState::Online && host.session_boot == state.boot_count
     })
+}
+
+/// `core attempt kill` (F8-J10). The host is told whatever its state, and a run
+/// that ended by itself before that keeps its own end.
+pub(crate) fn surgical_kills(state: &State) -> Batch {
+    state
+        .live_attempts()
+        .filter(|(_, attempt)| attempt.kill_asked)
+        .find_map(|(job, attempt)| stopped(state, job, attempt, KillReason::Surgery))
+        .unwrap_or_default()
 }
 
 /// §7.5: a run that stopped producing events is killed. The idle clock does

@@ -27,7 +27,7 @@ use crate::state::{
     KillOrder, LandingRecord, Leftover, LimitHit, LimitSignal, NextRemoval, Owner, Poll, PrIntent,
     ProbeHealth, ReceivedResult, Refusal, Registered, Registration, Release, Removals, Repo,
     RepoSettings, Reservation, ReviewPost, Revoke, Run, Sample, State, Stop, Stray, Task, Token,
-    Wait,
+    Unstick, Wait,
 };
 use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -174,6 +174,12 @@ impl State {
                     unproven: Vec::new(),
                 });
             }
+            EventBody::HostRevoked(e) => {
+                self.set_host_state(&e.host_id, HostState::Revoked);
+                if let Some(host) = self.hosts.get_mut(&e.host_id) {
+                    host.unproven.clear();
+                }
+            }
             EventBody::MilestoneCreated(e) => self.milestone_created(e),
             EventBody::MilestoneStateChanged(e) => self.milestone_state_changed(e),
             EventBody::GoalCreated(e) => self.goal_created(e),
@@ -182,7 +188,10 @@ impl State {
                 if self.can_unstick(e.task_id).is_ok()
                     && let Some(task) = self.tasks.get_mut(&e.task_id)
                 {
-                    task.unstick = Some(e.reason.clone());
+                    task.unstick = Some(Unstick {
+                        reason: e.reason.clone(),
+                        surgery_id: e.surgery_id,
+                    });
                 }
             }
             EventBody::TaskUnstickCancelled(e) => {
@@ -219,6 +228,8 @@ impl State {
             }
             EventBody::StopCleared(e) => self.stops.retain(|stop| stop.scope != e.scope),
 
+            // Its call passed the check of the token before the revoke.
+            EventBody::HostRegistered(e) if self.is_revoked(&e.host_id) => {}
             EventBody::HostRegistered(e) => {
                 let now = self.now;
                 if let Some(host) = self.hosts.get_mut(&e.host_id) {
@@ -687,6 +698,11 @@ impl State {
                         at: now,
                         seq,
                     });
+                }
+            }
+            EventBody::AttemptKillRequested(e) => {
+                if let Some(attempt) = self.attempt_mut(e.at) {
+                    attempt.kill_asked = true;
                 }
             }
             EventBody::AttemptKillOrdered(e) => {
@@ -1263,6 +1279,8 @@ impl State {
             .retain(|stray| !(stray.at == at && stray.host_id == *host_id));
     }
 
+    /// A revoked host gets no session again, and nobody can tell it anything.
+    ///
     /// A lost host that is still silent has no session to send a `Kill` on.
     /// If it returns, its `Register` names every attempt it runs, and each is
     /// answered with KILL (flow 5 §3.6), so nothing is owed to it (F5-J47).
@@ -1270,7 +1288,9 @@ impl State {
         let mut strays = std::mem::take(&mut self.strays);
         strays.retain(|stray| {
             self.hosts.get(&stray.host_id).is_some_and(|host| {
-                host.state != HostState::Lost || self.silence(host) < knobs::HOST_LOST
+                let is_gone =
+                    host.state == HostState::Lost && self.silence(host) >= knobs::HOST_LOST;
+                !(is_gone || host.is_revoked())
             })
         });
         self.strays = strays;
@@ -1365,7 +1385,7 @@ impl State {
                 if let Some(task) = self.tasks.get_mut(task_id) {
                     task.held = None;
                     if e.reason == AttemptReason::Unstick {
-                        task.unstuck_for = task.unstick.take();
+                        task.unstuck_for = task.unstick.take().map(|asked| asked.reason);
                     }
                 }
             }
@@ -1392,6 +1412,7 @@ impl State {
             total_tokens: 0,
             peaks: Size::default(),
             limit: None,
+            kill_asked: false,
             kill_ordered: None,
             handover: Handover::NotAsked,
             result: None,

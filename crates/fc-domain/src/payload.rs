@@ -149,6 +149,10 @@ pub struct TaskDepChanged {
 pub struct TaskUnstuck {
     pub task_id: TaskId,
     pub reason: String,
+    /// The surgery that it belongs to (F8-J10). `None` on what a core recorded
+    /// before it asked for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surgery_id: Option<SurgeryId>,
 }
 
 /// A recorded `unstick` that was not placed before its task left the
@@ -212,6 +216,26 @@ pub struct SurgeryClosed {
     pub outcome: SurgeryOutcome,
     /// Empty when the person said no more.
     pub detail: String,
+}
+
+/// `core attempt kill`: a person ends a run that no rule ends (F8-J10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptKillRequested {
+    #[serde(flatten)]
+    pub at: AttemptRef,
+    pub surgery_id: SurgeryId,
+    pub reason: String,
+}
+
+/// `core host revoke`: the host's token opens nothing from here on, and nothing
+/// undoes that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRevoked {
+    pub host_id: HostId,
+    /// The user can take a host out without a fault (F8-J23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surgery_id: Option<SurgeryId>,
+    pub reason: String,
 }
 
 /// Something else showed the fault of an open task, so it gets no task of its

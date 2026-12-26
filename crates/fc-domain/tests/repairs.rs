@@ -169,6 +169,7 @@ fn unstick(sim: &mut Sim, n: u64) {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(n),
         reason: "again".into(),
+        surgery_id: None,
     }));
 }
 
@@ -942,8 +943,9 @@ impl Walk {
                 let command = EventBody::TaskUnstuck(TaskUnstuck {
                     task_id: TaskId(self.one_of(&[1, 2])),
                     reason: "again".into(),
+                    surgery_id: None,
                 });
-                if self.sim.state.admit(&command).is_ok() {
+                if admitted(&self.sim.state, &command).is_ok() {
                     self.sim.input(command);
                 }
             }

@@ -400,6 +400,10 @@ fn each_end_of_a_run_has_words() {
             "died, recorded as budget-exceeded: it reached a limit of turns or tokens",
         ),
         (
+            dead(Cause::Surgery),
+            "died, recorded as surgery: a person ended it to repair the factory",
+        ),
+        (
             dead(Cause::Unknown),
             "died, recorded as unknown: nobody knows why",
         ),

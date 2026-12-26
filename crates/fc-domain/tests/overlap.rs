@@ -130,6 +130,7 @@ fn unstick(sim: &mut Sim, n: u64) -> AttemptRef {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(n),
         reason: "again".into(),
+        surgery_id: None,
     }));
     let at = sim.current(n);
     sim.start(at);
@@ -1602,6 +1603,7 @@ impl Walk {
             self.input(&EventBody::TaskUnstuck(TaskUnstuck {
                 task_id,
                 reason: "again".into(),
+                surgery_id: None,
             }));
         } else if let Some(record) = record.cloned() {
             self.shows(&record, PrState::Merged);
@@ -1868,6 +1870,7 @@ impl Walk {
             self.input(&EventBody::TaskUnstuck(TaskUnstuck {
                 task_id,
                 reason: "again".into(),
+                surgery_id: None,
             }));
         } else if let Some(record) = record {
             let states = [

@@ -30,6 +30,7 @@ fn an_attempt_of_a_job_the_task_moved_on_from_is_not_current() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     let fix = sim.current(1);
 

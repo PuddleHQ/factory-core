@@ -129,13 +129,14 @@ pub fn write_status(error: WriteError) -> Status {
     }
 }
 
-/// The host whose enrolment token this is (refusal 14).
+/// The host whose enrolment token this is (refusal 14). `core host revoke` ends
+/// the token.
 fn host_of_token<'s>(state: &'s State, token: &str) -> Result<&'s Host, Status> {
     let hash = token_hash(token);
     state
         .hosts
         .values()
-        .find(|host| host.token_hash == hash)
+        .find(|host| host.token_hash == hash && !host.is_revoked())
         .ok_or_else(|| Status::unauthenticated("unknown or revoked host token"))
 }
 
@@ -487,12 +488,12 @@ impl<G: GitHub> Session<G> {
     }
 
     /// Sends what the state owes this host and this session has not sent.
-    /// A newer session of the host ends this one.
+    /// A newer session of the host ends this one, and so does its revoke.
     async fn sync(&mut self, state: &State) -> bool {
         if state
             .hosts
             .get(&self.host)
-            .is_none_or(|host| host.session_epoch != self.epoch)
+            .is_none_or(|host| host.session_epoch != self.epoch || host.is_revoked())
         {
             return false;
         }

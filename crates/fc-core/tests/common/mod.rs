@@ -111,7 +111,7 @@ tls_dir = "{dir}/tls"
 poll_fast_ms = 100
 poll_slow_ms = {poll_slow_ms}
 required_checks = {required_checks}
-
+factory_repo = "{REPO}"
 [github]
 backend = "fake"
 path = "{fake}"
@@ -273,6 +273,22 @@ model = "scripted"
         let mut log = std::fs::read_to_string(self.dir.path().join("core.log")).unwrap_or_default();
         log.truncate(log.rfind('\n').map_or(0, |end| end + 1));
         log
+    }
+
+    /// `core task unstick` in a new surgery. A hard STOP holds the bug of that until it
+    /// is dropped, so that only `task` runs.
+    pub async fn unstick(&self, task: &str, reason: &str) {
+        let user = async |args: &[&str]| self.cli_with("user.token", args).await.unwrap();
+        let hard = ["--scope", "hard"];
+        let until = ["--until", "2h", "--reason", "a surgery"];
+        user(&[&["stop", "set"], &hard[..], &until].concat()).await;
+        let opened = user(&["surgery", "open", "--reason", reason, "--tried", "retry"]).await;
+        let surgery = opened.split_whitespace().nth(1).unwrap();
+        let bug = opened.split_whitespace().next_back().unwrap();
+        user(&["task", "drop", bug, "--reason", "not in this test"]).await;
+        user(&["stop", "clear", "--scope", "hard"]).await;
+        let unstick = ["task", "unstick", task, "--surgery", surgery];
+        user(&[&unstick[..], &["--reason", reason]].concat()).await;
     }
 
     /// Runs the `core` CLI against this core with the driver's token.

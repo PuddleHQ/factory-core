@@ -873,6 +873,7 @@ fn unstick_with_an_unanswered_kill() -> (Sim, AttemptRef) {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     let old = sim.current(1);
     sim.start_from(old, HEAD);

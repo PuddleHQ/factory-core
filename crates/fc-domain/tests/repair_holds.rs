@@ -1188,7 +1188,7 @@ fn a_stop_on_the_repairs_starts_no_round_and_the_alert_says_so_until_its_end() {
 
     let why = format!(
         "{HEAD} after 0 of 3 fix rounds: the next fix round starts after the end of the `repairs` STOP. \
-         `core task unstick T-1 --reason <text>` starts a run of T-1"
+         `core task unstick T-1 --surgery <S-n> --reason <text>` starts a run of T-1"
     );
     assert_eq!(none, (1, vec![(AlertKind::PrRed, why)]));
     let of_an_alert =
@@ -1207,6 +1207,7 @@ fn a_person_can_still_start_a_run_of_the_task_itself() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "by hand".into(),
+        surgery_id: None,
     }));
 
     assert_eq!((runs(&sim, 1), on_prs(&sim)), (2, vec![]));
@@ -1250,6 +1251,7 @@ fn it_holds_the_unstick_of_a_fix_row_until_somebody_clears_it() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(2),
         reason: "again".into(),
+        surgery_id: None,
     }));
     let held = binding(&sim, of_row(2));
 

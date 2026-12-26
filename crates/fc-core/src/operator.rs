@@ -23,6 +23,7 @@ use fc_domain::payload::{
 };
 use fc_domain::placement::{Board, Candidate};
 use fc_domain::state::{Close, FailingEffect, Job, LandingRecord, Owner, State, Task};
+use fc_domain::surgery::start_of_unstick;
 use fc_domain::{
     Actor, Bp, Event, EventBody, HostId, Intent, JobId, JudgmentId, NoReview, ParseIdError, PoolId,
     PrRef, RepoName, Span, TaskId, knobs,
@@ -208,7 +209,7 @@ fn priority(text: &str) -> Result<Priority, Status> {
 
 /// Refuses to answer `requested` with the record of another request, which
 /// used the key first: another command, or the same with other arguments.
-fn same_command(recorded: &Event, requested: &EventBody) -> Result<(), Status> {
+pub(crate) fn same_command(recorded: &Event, requested: &EventBody) -> Result<(), Status> {
     if recorded.body == *requested {
         return Ok(());
     }
@@ -493,13 +494,19 @@ impl Operator for OperatorService {
                 r.reason.len()
             )));
         }
-        let unstuck = EventBody::TaskUnstuck(TaskUnstuck {
-            task_id,
-            reason: r.reason,
+        let surgery_id = surgeries::named(&r.surgery_id)?;
+        let factory_repo = self.factory_repo.clone();
+        let build: Build = Box::new(move |state: &State| {
+            state.can_unstick(task_id).map_err(|refused| refused.0)?;
+            let command = start_of_unstick(task_id);
+            surgeries::needed(state, surgery_id, &command, factory_repo.as_ref())?;
+            Ok(EventBody::TaskUnstuck(TaskUnstuck {
+                task_id,
+                reason: r.reason,
+                surgery_id,
+            }))
         });
-        let (input, duplicate) = self
-            .record(&r.idempotency_key, actor, Box::new(move |_| Ok(unstuck)))
-            .await?;
+        let (input, duplicate) = self.record(&r.idempotency_key, actor, build).await?;
         Ok(Response::new(pb::TaskUnstickReply {
             event_seq: input.seq,
             duplicate,
@@ -789,6 +796,20 @@ impl Operator for OperatorService {
         request: Request<pb::SurgeryOpenRequest>,
     ) -> Result<Response<pb::SurgeryOpenReply>, Status> {
         surgeries::open(self, request).await.map(Response::new)
+    }
+
+    async fn attempt_kill(
+        &self,
+        request: Request<pb::AttemptKillRequest>,
+    ) -> Result<Response<pb::AttemptKillReply>, Status> {
+        surgeries::kill(self, request).await.map(Response::new)
+    }
+
+    async fn host_revoke(
+        &self,
+        request: Request<pb::HostRevokeRequest>,
+    ) -> Result<Response<pb::HostRevokeReply>, Status> {
+        surgeries::revoke(self, request).await.map(Response::new)
     }
 
     async fn surgery_close(

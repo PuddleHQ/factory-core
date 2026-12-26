@@ -679,7 +679,7 @@ fn an_investigator_at_its_own_cap_waits_for_a_person() {
     let (_, job) = (5, sim.state.tasks[&TaskId(5)].current_job.unwrap());
     let of_the_row = format!(
         "{job}: 3 counted deaths, and it looks into a red pull request itself, so nobody looks \
-         into these. `core task unstick T-5 --reason <text>` starts a new run, which reads that \
+         into these. `core task unstick T-5 --surgery <S-n> --reason <text>` starts a new run, which reads that \
          reason. `core task drop T-5 --reason <text>` ends the task and every repair of \
          acme/widgets#7 by the core"
     );
@@ -1015,7 +1015,7 @@ fn a_stop_on_the_repairs_holds_the_investigator_back_and_says_so() {
         "an investigator starts after the end of the `repairs` STOP",
     ))
     .replacen(
-        ". `core task unstick T-1 --reason <text>` starts a run of T-1",
+        ". `core task unstick T-1 --surgery <S-n> --reason <text>` starts a run of T-1",
         "",
         1,
     );

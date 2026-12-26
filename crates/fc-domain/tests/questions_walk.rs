@@ -265,7 +265,7 @@ impl Walk {
                 ("a withdrawal", EventBody::DecisionWithdrawn(withdrawn))
             }
         };
-        if self.sim.state.admit(&command).is_ok() {
+        if admitted(&self.sim.state, &command).is_ok() {
             self.reached.insert(what);
             self.input(command);
         }
@@ -296,9 +296,13 @@ impl Walk {
         let command = if self.dice.below(3) == 0 {
             EventBody::TaskDropRequested(TaskDropRequested { task_id, reason })
         } else {
-            EventBody::TaskUnstuck(TaskUnstuck { task_id, reason })
+            EventBody::TaskUnstuck(TaskUnstuck {
+                task_id,
+                reason,
+                surgery_id: None,
+            })
         };
-        if self.sim.state.admit(&command).is_ok() {
+        if admitted(&self.sim.state, &command).is_ok() {
             self.input(command);
         }
     }
@@ -445,7 +449,7 @@ impl Walk {
             }
             None => redraft(&id.0),
         };
-        assert_eq!(self.sim.state.admit(&command), Ok(()));
+        assert_eq!(admitted(&self.sim.state, &command), Ok(()));
         self.input(command);
     }
 }

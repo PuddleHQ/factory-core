@@ -53,6 +53,8 @@ pub enum Command {
     #[command(subcommand)]
     Task(TaskCommand),
     #[command(subcommand)]
+    Attempt(AttemptCommand),
+    #[command(subcommand)]
     Effect(EffectCommand),
     #[command(subcommand)]
     Judgment(JudgmentCommand),
@@ -100,6 +102,36 @@ pub enum HostCommand {
         /// This host's daemon runs the usage probe of this pool.
         #[arg(long)]
         usage_probe: Option<String>,
+    },
+    /// Take a host out for good, one that keeps breaking its runs. They end and
+    /// start again on another host, and its token opens nothing any more. To use
+    /// the machine again, enrol it under another name.
+    Revoke {
+        host: String,
+        /// The open surgery that this belongs to, such as S-3: `core surgery open`
+        /// opens one. Only the user can revoke a host without one.
+        #[arg(long)]
+        surgery: Option<String>,
+        /// Write a text that starts with a hyphen as `--reason=-x`.
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AttemptCommand {
+    /// End a run that is stuck. Its job starts again with a new run, and the
+    /// death does not count.
+    Kill {
+        /// Its job and its number, such as J-41/2, as `core status` shows it.
+        attempt: String,
+        /// The open surgery that this belongs to, such as S-3: `core surgery open`
+        /// opens one.
+        #[arg(long)]
+        surgery: Option<String>,
+        /// Write a text that starts with a hyphen as `--reason=-x`.
+        #[arg(long)]
+        reason: String,
     },
 }
 
@@ -177,6 +209,10 @@ pub enum TaskCommand {
     /// worker job.
     Unstick {
         task: String,
+        /// The open surgery that this belongs to, such as S-3: `core surgery open`
+        /// opens one. Its close takes back an `unstick` that still waits.
+        #[arg(long)]
+        surgery: Option<String>,
         /// Write a text that starts with a hyphen as `--reason=-x`.
         #[arg(long)]
         reason: String,
@@ -337,23 +373,12 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 duplicate_note(reply.duplicate)
             )]
         }
-        Command::Host(HostCommand::Add {
-            name,
-            tags,
-            load_ceiling_pct,
-            max_jobs,
-            usage_probe,
-        }) => {
-            let request = pb::HostAddRequest {
-                idempotency_key: key,
-                name,
-                tags,
-                load_ceiling_pct,
-                max_jobs,
-                usage_probe_pool: usage_probe.unwrap_or_default(),
-            };
-            host_added(&client.host_add(request).await?.into_inner())
-        }
+        Command::Host(command) => host(&mut client, key, command).await?,
+        Command::Attempt(AttemptCommand::Kill {
+            attempt,
+            surgery,
+            reason,
+        }) => surgery::kill(&mut client, key, attempt, surgery, reason).await?,
         Command::Task(command) => task(&mut client, key, command).await?,
         Command::Effect(EffectCommand::Retry { reason }) => {
             let reply = client
@@ -379,6 +404,37 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
     Ok(lines.iter().map(|line| one_line(line)).collect())
 }
 
+async fn host(
+    client: &mut Client,
+    key: String,
+    command: HostCommand,
+) -> Result<Vec<String>, Error> {
+    match command {
+        HostCommand::Add {
+            name,
+            tags,
+            load_ceiling_pct,
+            max_jobs,
+            usage_probe,
+        } => {
+            let request = pb::HostAddRequest {
+                idempotency_key: key,
+                name,
+                tags,
+                load_ceiling_pct,
+                max_jobs,
+                usage_probe_pool: usage_probe.unwrap_or_default(),
+            };
+            Ok(host_added(&client.host_add(request).await?.into_inner()))
+        }
+        HostCommand::Revoke {
+            host,
+            surgery,
+            reason,
+        } => surgery::revoke(client, key, host, surgery, reason).await,
+    }
+}
+
 async fn task(
     client: &mut Client,
     key: String,
@@ -386,12 +442,17 @@ async fn task(
 ) -> Result<Vec<String>, Error> {
     Ok(match command {
         TaskCommand::Add(add) => task_add(client, key, add).await?,
-        TaskCommand::Unstick { task, reason } => {
+        TaskCommand::Unstick {
+            task,
+            surgery,
+            reason,
+        } => {
             let reply = client
                 .task_unstick(pb::TaskUnstickRequest {
                     idempotency_key: key,
                     task_id: task.clone(),
                     reason,
+                    surgery_id: surgery.unwrap_or_default(),
                 })
                 .await?
                 .into_inner();
