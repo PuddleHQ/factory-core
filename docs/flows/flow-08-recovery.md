@@ -476,10 +476,56 @@ too. The dump's details and the restore are **judgment**, F8-J13.)
 - The secrets in the dump are encrypted. Their key is not in the dump, so the
   user keeps a copy of it elsewhere.
 
-**Restore.** The damaged database is renamed, never dropped, so the restore can
-be undone.
+**Restore.** The damaged database is not touched, so the restore can be undone: the old
+`database_url` still names it. Steps 2 to 5 are not built. Until they are, a restored
+database can only be checked and looked at.
 
-1. Restore the dump into a new database.
+1. Restore the dump into a new database (**judgment**, F8-J20):
+   `factory-core restore --config <file> --dump <file> --into <name>`.
+   - **Only a new one.** The command writes to no database that exists, and has no argument
+     that changes this. The name is of small letters, digits and `_`, so it means the same
+     with and without quotes, and a name that differs from an existing one only in capitals
+     is refused too. The new database is on the server of `database_url`, whose user must be
+     allowed to make one.
+   - **One core.** The command holds the lock of F8-J19 on the old database until it ends, and
+     refuses while a core has it, or another restore. Two cores on two databases would act on
+     the same GitHub. The config can name another database than the core that runs, so a core
+     on any database of the server refuses the restore. A core of a version from before F8-J19
+     takes no lock. The command names every other session on the old database, and goes on. An
+     old database that takes no connection cannot be locked. The command then says that a person
+     has to stop a core that runs elsewhere, and goes on.
+   - **The dump first.** Before anything is made, the dump must have the size and the hash of
+     its mark, no hole, and as many events as the mark says. A dump without its mark is
+     refused.
+   - **A dump is code.** To restore one runs the SQL in it, with the rights of the user of
+     `database_url`. A superuser can start any program on the machine that way. The mark proves
+     that the dump is not damaged. It does not prove who made it: whoever can write to the
+     folder can write a dump and a mark that fits. The planned folder is on the Windows drive,
+     where every program of the Windows user can write. So restore only a dump of your own, and
+     give the core a user that is no superuser and may make a database.
+   - **The name last.** It works in `<name>_restoring_<UTC time>`. There it restores without
+     the owners and the rights of the old server, so all of it belongs to the user of
+     `database_url`, and a right of another user has to be given again. It compares the hash
+     over the events with the mark, and brings the schema to its own version. It makes that
+     schema a second time in a transaction that it does not commit, and refuses a database
+     that lacks one of its columns, constraints, indexes, triggers or functions. A damaged
+     dump can restore without the constraint on `idempotency_key`, and the events do not show
+     it. Then it writes the state that the events give, and sets the mark of a restore. Only
+     then it renames the database. Postgres refuses that when somebody took the name
+     meanwhile. So what has the wanted name is whole and has the mark.
+   - **What fails goes away.** On an error or a signal the command drops the database that it
+     made in this run, known by its number in Postgres, and no other. What it cannot drop it
+     names, with the statement that does. After a `kill -9` the temporary database stays, and
+     the next restore names it the same way. A person drops it.
+   - **No core boots on it.** The mark is the table `restore_pending` and a trigger that refuses
+     every insert into `events`. A boot reads the table, says why it stops, and ends with code 1.
+     The trigger stops a binary that does not know the table, because a boot records
+     `core.booted` before it serves or calls anything. `factory-core dump` and
+     `fc-dev replay-check` work on such a database: neither writes to it.
+   - **The end of the mark.** Step 2 removes the trigger `events_wait_for_the_restored_boot`, its
+     function `no_event_after_a_restore` and the table in the transaction that records
+     `store.restored`. So the mark goes with the record of the lost period, or not at all.
+     Nobody removes it by hand: a core would go on as if nothing had been lost.
 2. Find the highest task and job numbers in GitHub's branches and PRs and in the
    daemons' ledgers. Boot the core with `--restored --id-floor <n>`. It records
    `store.restored {dump_seq, id_floor}` right after `core.booted`, and gives
@@ -621,6 +667,10 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J19**: a core holds a session lock on its database for as long as it runs. A second one
   waits for it without a limit, and says so. A core whose connection ends stops at once, and
   one whose connection is lost without a word stops within 25 s.
+
+- **F8-J20**: a restore makes a new database and changes no other. It keeps the core of the old
+  one away, gives the wanted name last, and marks the database so that no core writes to it
+  before a restored boot (§9 steps 2 to 4).
 
 ## 13. UI view
 

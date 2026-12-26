@@ -1,7 +1,8 @@
 //! The schema of the event store (D-f1, J85), as ordered migrations.
 
 use crate::StoreError;
-use tokio_postgres::Client;
+use std::collections::BTreeSet;
+use tokio_postgres::{Client, Transaction};
 
 /// Applied in order, each in its own transaction. Append only: a released
 /// migration is never edited.
@@ -38,20 +39,49 @@ const MIGRATIONS: &[&str] = &[
     ",
 ];
 
+/// Which migrations a database has. Made before the first one.
+const APPLIED: &str = "
+    create table if not exists schema_migrations (
+        version    integer     primary key,
+        applied_at timestamptz not null default now()
+    )";
+
+/// Every part of the schema at the front of the search path, one line each. The
+/// names in them have no schema.
+const PARTS: &str = "
+    with here as (select oid from pg_namespace where nspname = current_schema())
+    select format('column %s.%s %s%s%s', relname, attname, format_type(atttypid, atttypmod),
+                  case when attnotnull then ' not null' end,
+                  ' default ' || pg_get_expr(adbin, adrelid, true))
+    from pg_class c join here on relnamespace = here.oid
+    join pg_attribute a on attrelid = c.oid and attnum > 0 and not attisdropped
+    left join pg_attrdef on adrelid = attrelid and adnum = attnum
+    where relkind = 'r'
+    union all
+    -- A column that takes no null says so above.
+    select format('constraint %s of %s: %s', conname, relname, pg_get_constraintdef(k.oid, true))
+    from pg_constraint k join here on connamespace = here.oid join pg_class c on c.oid = conrelid
+    where contype <> 'n'
+    union all
+    select format('index %s%s', pg_get_indexdef(indexrelid, 0, true),
+                  case when not indisvalid then ' (not valid)' end)
+    from pg_index join pg_class c on c.oid = indexrelid join here on relnamespace = here.oid
+    union all
+    select format('trigger %s%s', pg_get_triggerdef(t.oid, true),
+                  case when tgenabled <> 'O' then ' (not as made)' end)
+    from pg_trigger t join pg_class c on c.oid = tgrelid join here on relnamespace = here.oid
+    where not tgisinternal
+    union all
+    select format('function %s: %s', p.oid::regprocedure, prosrc)
+    from pg_proc p join here on pronamespace = here.oid";
+
 /// An arbitrary constant: the advisory lock that serialises migrators.
 const MIGRATION_LOCK: i64 = 0x0066_635f_6d69_6772;
 
 /// Refuses a schema that a newer version made. This one would read and write
 /// past what it does not know, such as a mark that a boot has to heed.
 pub(crate) async fn migrate(client: &mut Client) -> Result<(), StoreError> {
-    client
-        .batch_execute(
-            "create table if not exists schema_migrations (
-                 version    integer     primary key,
-                 applied_at timestamptz not null default now()
-             )",
-        )
-        .await?;
+    client.batch_execute(APPLIED).await?;
     let found: i32 = client
         .query_one(
             "select coalesce(max(version), 0) from schema_migrations",
@@ -86,4 +116,26 @@ pub(crate) async fn migrate(client: &mut Client) -> Result<(), StoreError> {
         tx.commit().await?;
     }
     Ok(())
+}
+
+/// What the migrations of this version make and the database does not have. What
+/// it has beside that is not named.
+pub(crate) async fn missing(client: &mut Client) -> Result<Vec<String>, StoreError> {
+    // Makes the schema a second time, and never commits it.
+    let tx = client.transaction().await?;
+    let there = parts(&tx).await?;
+    tx.batch_execute("create schema fc_as_made; set local search_path = fc_as_made")
+        .await?;
+    tx.batch_execute(APPLIED).await?;
+    for migration in MIGRATIONS {
+        tx.batch_execute(migration).await?;
+    }
+    let made = parts(&tx).await?;
+    tx.rollback().await?;
+    Ok(made.difference(&there).cloned().collect())
+}
+
+async fn parts(tx: &Transaction<'_>) -> Result<BTreeSet<String>, StoreError> {
+    let rows = tx.query(PARTS, &[]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }

@@ -12,6 +12,9 @@
 //! Everything else in the folder stays.
 
 mod folder;
+mod restore;
+
+pub use restore::restore;
 
 use crate::Error;
 use crate::config::Backup;
@@ -27,7 +30,7 @@ use std::io::{self, BufRead as _, Read as _, Seek as _, Write as _};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const MADE_BY: &str = "factory-core dump";
 /// A mark is far smaller. A bigger file is none.
@@ -62,14 +65,32 @@ fn say(line: &str) {
 /// the new one contains, over `backup.keep`. A signal ends it, and then ends
 /// `pg_dump` too and removes the half dump.
 pub async fn dump(url: &str, backup: &Backup, now: Timestamp) -> Result<(), Error> {
-    let mut term = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut hang_up = signal(SignalKind::hangup())?;
+    let mut signals = Signals::new()?;
     tokio::select! {
         done = dump_checked(url, backup, now) => done,
-        _ = term.recv() => Err("a signal ended the dump".into()),
-        _ = interrupt.recv() => Err("a signal ended the dump".into()),
-        _ = hang_up.recv() => Err("a signal ended the dump".into()),
+        () = signals.any() => Err("a signal ended the dump".into()),
+    }
+}
+
+/// The signals that end a command, and by default the process with it.
+struct Signals([Signal; 3]);
+
+impl Signals {
+    fn new() -> io::Result<Self> {
+        Ok(Self([
+            signal(SignalKind::terminate())?,
+            signal(SignalKind::interrupt())?,
+            signal(SignalKind::hangup())?,
+        ]))
+    }
+
+    async fn any(&mut self) {
+        let [term, interrupt, hang_up] = &mut self.0;
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = hang_up.recv() => {}
+        }
     }
 }
 
@@ -281,6 +302,15 @@ async fn write(
     let events = export.events;
     drop(export);
 
+    let read = events_in_dump(file, backup).await?;
+    if read != events {
+        return Err(format!("the new dump has {read} events, and the log has {events}").into());
+    }
+    Ok(())
+}
+
+/// Reads the whole dump as `pg_restore` does, and counts its events.
+async fn events_in_dump(file: &File, backup: &Backup) -> Result<u64, Error> {
     let mut pg_restore = Command::new(backup.pg_bin.join("pg_restore"));
     let mut from_the_start = file.try_clone()?;
     from_the_start.rewind()?;
@@ -288,16 +318,12 @@ async fn write(
         .arg("--file=-")
         .stdin(from_the_start)
         .stdout(Stdio::piped());
-    let what = "pg_restore, which reads the new dump,";
+    let what = "pg_restore, which reads the dump,";
     let mut child = start(what, pg_restore, vec![])?;
     let script = child.stdout.take().ok_or("pg_restore has no output")?;
     let (read, ended) = tokio::join!(events_in(script), ended(what, child));
     ended?;
-    let read = read?;
-    if read != events {
-        return Err(format!("the new dump has {read} events, and the log has {events}").into());
-    }
-    Ok(())
+    Ok(read?)
 }
 
 fn start(

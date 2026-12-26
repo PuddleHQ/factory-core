@@ -8,9 +8,11 @@
 mod deep;
 mod export;
 mod nul;
+mod restore;
 mod schema;
 
-pub use export::{Export, client_env};
+pub use export::{Export, client_env, database_of};
+pub use restore::{DatabaseName, Made, Server, drop_statement};
 
 use deep::Deep;
 use fc_domain::payload::{InputRefused, TickClock, TickTrigger};
@@ -53,6 +55,16 @@ pub enum StoreError {
          run the version that made it, or a newer one"
     )]
     NewerSchema { found: i32, known: i32 },
+    #[error(
+        "this database was restored from {dump}, up to event {at_seq}, and no core boots on it: it \
+         would go on as if nothing had been lost. The boot that a restore needs does not exist \
+         yet. Until it does, a person can only look at the database and check it with `fc-dev \
+         replay-check --url-file <a file with its URL>`. Nothing in it has changed"
+    )]
+    Restored { dump: String, at_seq: i64 },
+    /// Only from [`Store::finish_restore`].
+    #[error("the restored database lacks a part that every core makes: {}", .0.join("; "))]
+    Incomplete(Vec<String>),
     #[error("stored event {seq} does not decode: {source}")]
     Decode { seq: u64, source: DecodeError },
     #[error("stored event {seq} has actor {actor:?}, which is not an actor")]
@@ -351,6 +363,23 @@ impl Snapshot<'_> {
 /// An arbitrary constant: the advisory lock of the core that runs on a database.
 const CORE_LOCK: i64 = 0x0066_635f_636f_7265;
 
+/// A session of Postgres, as a person finds it again.
+const SESSION: &str = "format('with process %s of Postgres since %s', pid,
+    to_char(backend_start at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))";
+
+/// Each database of the server that a core holds, with the core.
+async fn cores(client: &Client) -> Result<Vec<(String, String)>, StoreError> {
+    let sql = format!(
+        "select datname::text, string_agg({SESSION}, ', ')
+         from pg_locks join pg_stat_activity using (pid)
+         where locktype = 'advisory' and granted
+           and (classid::bigint << 32) + objid::bigint = $1
+         group by datname order by datname"
+    );
+    let rows = client.query(&sql, &[&CORE_LOCK]).await?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+}
+
 pub struct Store {
     client: Client,
     /// The error that ended the connection.
@@ -476,22 +505,12 @@ impl Store {
         if row.get(0) {
             return Ok(store);
         }
-        let row = store
-            .client
-            .query_one(
-                "select coalesce(
-                     string_agg(format('with process %s of Postgres since %s', pid,
-                         to_char(backend_start at time zone 'UTC',
-                                 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')), ', '),
-                     'which has just ended')
-                 from pg_locks join pg_stat_activity using (pid)
-                 where locktype = 'advisory' and granted
-                   and datname = current_database()
-                   and (classid::bigint << 32) + objid::bigint = $1",
-                &[&CORE_LOCK],
-            )
-            .await?;
-        Err(StoreError::AnotherCore { holder: row.get(0) })
+        let here = "select current_database()::text";
+        let here: String = store.client.query_one(here, &[]).await?.get(0);
+        let holder = cores(&store.client).await?;
+        let holder = holder.into_iter().find(|(database, _)| *database == here);
+        let holder = holder.map_or_else(|| "which has just ended".into(), |(_, core)| core);
+        Err(StoreError::AnotherCore { holder })
     }
 
     /// Waits for the end of the connection, and with it of the lock. `None` when
@@ -502,8 +521,9 @@ impl Store {
 
     /// Brings the schema to this code's version. Safe to run on every boot.
     /// Fails with [`StoreError::NewerSchema`] when it is past that already, and
-    /// then changes nothing.
+    /// with [`StoreError::Restored`] after a restore. It then changes nothing.
     pub async fn migrate(&mut self) -> Result<(), StoreError> {
+        restore::refuse_a_restored(&self.client).await?;
         schema::migrate(&mut self.client).await
     }
 

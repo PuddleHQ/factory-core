@@ -1,4 +1,4 @@
-//! `factory-core dump` against a real Postgres, with the real `pg_dump` and
+//! `factory-core dump` and `restore` against a real Postgres, with the real `pg_dump` and
 //! `pg_restore` (flow 8 §9, F8-J17).
 
 #![expect(
@@ -7,6 +7,8 @@
 )]
 
 mod common;
+#[path = "backup/restore.rs"]
+mod restoring;
 
 use common::{HANG, Harness, REPO};
 use fc_core::config::{Backup, token_hash};
@@ -726,13 +728,13 @@ async fn a_dump_that_fails_or_does_not_read_leaves_the_folder_as_it_was() {
         (
             "pg_dump",
             r#""$real" "$@" | head -c 3000"#,
-            "factory-core: pg_restore, which reads the new dump, failed, exit status: 1: \
+            "factory-core: pg_restore, which reads the dump, failed, exit status: 1: \
              pg_restore: error: could not read from input file: end of file\n",
         ),
         (
             "pg_dump",
             "",
-            "factory-core: pg_restore, which reads the new dump, failed, exit status: 1: \
+            "factory-core: pg_restore, which reads the dump, failed, exit status: 1: \
              pg_restore: error: input file is too short (read 0, expected 5)\n",
         ),
         (
@@ -748,7 +750,7 @@ async fn a_dump_that_fails_or_does_not_read_leaves_the_folder_as_it_was() {
         (
             "pg_restore",
             "exit 3",
-            "factory-core: pg_restore, which reads the new dump, failed, exit status: 3: \n",
+            "factory-core: pg_restore, which reads the dump, failed, exit status: 3: \n",
         ),
     ];
     for (program, script, error) in cases {
