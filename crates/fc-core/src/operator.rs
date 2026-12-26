@@ -320,11 +320,17 @@ const MAX_REPO: usize = 100;
 /// call could reach. Only this
 /// command holds a name to the rule: a log that enrolled another name
 /// before the rule replays as it was recorded (F6-J21).
-pub(crate) fn check_repo(repo: &str) -> Result<(), String> {
+fn check_repo(repo: &str) -> Result<(), Status> {
+    repo_fault(repo).map_err(|why| invalid(format!("{repo:?} {why}")))
+}
+
+/// As `check_repo`, and the error does not have the name in it: in a config a secret can
+/// stand in its place.
+pub(crate) fn repo_fault(repo: &str) -> Result<(), String> {
     let (owner, name) = repo
         .split_once('/')
         .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
-        .ok_or_else(|| format!("{repo:?} is not owner/repo"))?;
+        .ok_or("is not owner/repo")?;
     let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     let why = if !owner.chars().all(word) {
         "its owner has a character other than a letter, a digit, '-' or '_'"
@@ -339,7 +345,7 @@ pub(crate) fn check_repo(repo: &str) -> Result<(), String> {
     } else {
         return Ok(());
     };
-    Err(format!("{repo:?} is not a repository on GitHub: {why}"))
+    Err(format!("is not a repository on GitHub: {why}"))
 }
 
 #[tonic::async_trait]
@@ -350,7 +356,7 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::RepoAddReply>, Status> {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
-        check_repo(&r.repo).map_err(invalid)?;
+        check_repo(&r.repo)?;
         // An empty branch is the domain's to refuse: no name is assumed.
         if !r.integration_branch.is_empty() {
             fc_proto::branch::check(&r.integration_branch)

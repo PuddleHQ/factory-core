@@ -254,6 +254,39 @@ fn a_secret_of_the_config_is_known_whatever_it_looks_like() {
     with(IN_THE_URL, dashes, dashes);
     with(AT_THE_REMOTE, dashes, dashes);
     with("acme", "acme", "words of a");
+    // As the first line of a key begins, which is in every key.
+    let begin = "-----BEGIN wolf";
+    with(AT_THE_REMOTE, "-----BEGIN%20wolf", begin);
+    std::fs::write(place.at("gh.token"), begin).unwrap();
+    with("acme", "acme", begin);
+}
+
+/// The config has the hash of a token that a person made, in the form of an id.
+#[test]
+fn a_token_of_an_operator_is_known_by_its_hash() {
+    let place = Place::new();
+    let made = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+    let mut config = std::fs::read_to_string(place.at("core.toml")).unwrap();
+    let hash = fc_core::config::token_hash(made);
+    write!(
+        config,
+        "[[operator_tokens]]\nactor = \"user\"\nhash = \"{hash}\"\n"
+    )
+    .unwrap();
+    std::fs::write(place.at("core.toml"), config).unwrap();
+    let other = made.replace('0', "1");
+    let journal = format!("the head is {other}\nno operator has {made} here\nb\n");
+    let expected = format!("the head is {other}\n[1 x left out: a line that can hold a secret]\nb");
+    assert_eq!(place.tail(&[], &journal), expected);
+}
+
+/// The most that a note can say. One more line does not overflow it.
+const MOST: &str = "[18446744073709551615 x left out: a line that can hold a secret]";
+
+#[test]
+fn a_note_in_the_journal_with_the_highest_number_ends_no_command() {
+    let journal = format!("a\npwd=\n{MOST}\nb\n");
+    assert_eq!(Place::new().tail(&[], &journal), format!("a\n{MOST}\nb"));
 }
 
 /// A token of `gh` can have the form of a commit, and nothing here knows its value.
@@ -487,6 +520,20 @@ async fn a_boot_goes_on_with_a_marker_that_it_cannot_record() {
     // JSON makes two characters of each of these.
     let longest = format!("{}\n", "\"".repeat(1_900)).repeat(8);
     write("crash-loop-30.json", &marker(30, &longest));
+    write("crash-loop-7.json", &marker(7, MOST));
+    write("crash-loop-8.json", &marker(8, &format!("pwd=\n{MOST}\nb")));
+    // No time that a clock shows.
+    write("crash-loop-9.json", &marker(i64::MIN, "the first"));
+    write("crash-loop-10.json", &marker(i64::MAX, "the last"));
+    let too_late = marker(11, "x").replace("11", "9223372036854775808");
+    write("crash-loop-11.json", &too_late);
+    write("crash-loop-12.json", &"[".repeat(60_000));
+    // Half of a character, and a character that Postgres does not take.
+    write(
+        "crash-loop-13.json",
+        &marker(13, "x").replace("\"x\"", "\"\\ud800\""),
+    );
+    write("crash-loop-14.json", &marker(14, "\0\u{1b}[\u{e9}\u{1b}("));
 
     h.start(None).await;
 
@@ -499,18 +546,31 @@ async fn a_boot_goes_on_with_a_marker_that_it_cannot_record() {
     let cleaned = "later\n[2 x left out: a line that can hold a secret]";
     let expected = [
         of(3, "earlier"),
+        of(7, MOST),
+        of(8, &format!("{MOST}\nb")),
+        of(i64::MIN, "the first"),
+        of(i64::MAX, "the last"),
+        of(14, "("),
         of(20, cleaned),
         of(30, longest.trim_end()),
     ];
     assert_eq!(recorded(&h).await, expected);
     let expected = [
         "crash-loop-1.json.unreadable",
+        "crash-loop-10.json.recorded",
+        "crash-loop-11.json.unreadable",
+        "crash-loop-12.json.unreadable",
+        "crash-loop-13.json.unreadable",
+        "crash-loop-14.json.recorded",
         "crash-loop-20.json.recorded",
         "crash-loop-3.json.recorded",
         "crash-loop-30.json.recorded",
         "crash-loop-4.json.partial",
         "crash-loop-5.json",
         "crash-loop-6.json.unreadable",
+        "crash-loop-7.json.recorded",
+        "crash-loop-8.json.recorded",
+        "crash-loop-9.json.recorded",
         "elsewhere",
         "notes.json",
     ];

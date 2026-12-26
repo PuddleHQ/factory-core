@@ -4,8 +4,10 @@
 //!
 //! A secret is known by its value, when the config has it or names its file, or by its
 //! form. Both are looked for in each line and over the ends of the lines, and as the
-//! text is written and with its escapes undone.
+//! text is written and with its escapes undone, with the codes of a terminal and without.
 
+use super::codes;
+use crate::config::token_hash;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -52,8 +54,8 @@ const NAMES: &[&[u8]] = &[
 const RANDOM: usize = 16;
 const RANDOM_CHANGES: usize = 4;
 
-/// The digits of the name of a commit, and of the parts of a UUID. No secret of the core
-/// has the form of a UUID. Only a token of GitHub from before 2021 has that of a commit.
+/// The digits of the name of a commit, and of the parts of a UUID. A token of GitHub from
+/// before 2021 has the form of a commit, and one that a person made can have either.
 const COMMIT: usize = 40;
 const UUID: [usize; 5] = [8, 4, 4, 4, 12];
 
@@ -70,6 +72,10 @@ pub struct Secrets {
     short: Vec<Vec<u8>>,
     /// Whether there is a token of GitHub that is not among the values.
     pub has_unknown_token: bool,
+    /// What `token_hash` gives for the token of each operator.
+    pub operators: HashSet<String>,
+    /// Whether the tokens of the operators have hashes that are not in `operators`.
+    has_unknown_operators: bool,
 }
 
 impl fmt::Debug for Secrets {
@@ -79,19 +85,40 @@ impl fmt::Debug for Secrets {
 }
 
 impl Secrets {
-    /// Each line of `values` is a secret of its own, as a key in a file has many. One
-    /// from a URL can have percents in it, and is known without them too.
+    /// Each line of `values` is a secret of its own.
     pub fn new(values: &[String]) -> Self {
         let mut known = Self::default();
-        let lines = values.iter().flat_map(|value| value.lines()).map(str::trim);
-        for line in lines.filter(|line| !line.is_empty() && !is_end_of_a_key(line)) {
-            let written: Text = line.bytes().map(|b| (b, 0)).collect();
-            let meant = written.without_percents();
-            for secret in [Some(written), meant].into_iter().flatten() {
-                known.add(secret.bytes);
-            }
+        for line in values.iter().flat_map(|value| value.lines()) {
+            known.add_line(line);
         }
         known
+    }
+
+    /// Nothing is known by its value then, and no word can be told from a token.
+    pub fn without_a_config() -> Self {
+        Self {
+            has_unknown_token: true,
+            has_unknown_operators: true,
+            ..Self::default()
+        }
+    }
+
+    /// The lines of a file with a private key, without the first and the last one, which
+    /// are the same in every key.
+    pub fn add_key(&mut self, file: &str) {
+        let is_end = |line: &str| line.starts_with("-----BEGIN ") || line.starts_with("-----END ");
+        for line in file.lines().filter(|line| !is_end(line)) {
+            self.add_line(line);
+        }
+    }
+
+    /// A secret from a URL can have percents in it, and is known without them too.
+    fn add_line(&mut self, line: &str) {
+        let written: Text = line.trim().bytes().map(|b| (b, 0)).collect();
+        let meant = written.without_percents();
+        for secret in [Some(written), meant].into_iter().flatten() {
+            self.add(secret.bytes);
+        }
     }
 
     fn add(&mut self, secret: Vec<u8>) {
@@ -106,11 +133,20 @@ impl Secrets {
 
     /// For each of `lines`, whether it can hold a secret or a part of one.
     pub fn found_in(&self, lines: &[String]) -> Vec<bool> {
-        let mut found = vec![false; lines.len()];
-        let apart = Text::of(lines, "\n", |line| line);
-        let joined = Text::of(lines, "", |line| line);
-        let messages = Text::of(lines, "", message);
-        for text in [apart, joined, messages] {
+        let mut found = Marks::none(lines.len());
+        // A code can stand in a name, and `ESC[password=x` is no code.
+        let plain: Vec<String> = lines.iter().map(|line| codes::plain(line)).collect();
+        let is_shown = |c: &char| *c == '\t' || !c.is_control();
+        let with_codes = lines
+            .iter()
+            .map(|line| line.chars().filter(is_shown).collect());
+        let with_codes: Vec<String> = with_codes.collect();
+        let texts = [&plain, &with_codes].into_iter().flat_map(|lines| {
+            let apart = Text::of(lines, "\n", |line| line);
+            let joined = Text::of(lines, "", |line| line);
+            [apart, joined, Text::of(lines, "", message)]
+        });
+        for text in texts {
             let mut forms = vec![text];
             for _ in 0..DEPTH {
                 for text in &forms {
@@ -118,7 +154,10 @@ impl Secrets {
                 }
                 forms = forms
                     .iter()
-                    .flat_map(|text| [text.without_percents(), text.without_escapes()])
+                    .flat_map(|text| {
+                        let codes = text.without_codes();
+                        [text.without_percents(), text.without_escapes(), codes]
+                    })
                     .flatten()
                     .collect();
             }
@@ -126,17 +165,15 @@ impl Secrets {
                 self.mark(text, &mut found);
             }
         }
-        found
+        found.lines()
     }
 
-    fn mark(&self, text: &Text, found: &mut [bool]) {
+    fn mark(&self, text: &Text, found: &mut Marks) {
         let mut mark = |from: usize, to: usize| {
             let to = to.min(text.line_of.len());
             let lines = text.line_of.get(from..to).unwrap_or_default();
-            let first = lines.first().copied().unwrap_or_default();
-            let after = lines.last().map_or(0, |last| last + 1);
-            for line in found.iter_mut().take(after).skip(first) {
-                *line = true;
+            if let ([first, ..], [.., last]) = (lines, lines) {
+                found.add(*first, *last);
             }
         };
         self.values(&text.bytes, &mut mark);
@@ -168,7 +205,19 @@ impl Secrets {
         }
     }
 
-    /// What no person wrote: letters and digits without the shape of words.
+    /// Whether `word` is the token of an operator, or can be a token that is not known.
+    fn is_token(&self, word: &[u8]) -> bool {
+        let is_operator = || {
+            let hash = token_hash(&String::from_utf8_lossy(word));
+            self.operators.contains(&hash)
+        };
+        (self.has_unknown_token && is_commit(word))
+            || (self.has_unknown_operators && is_uuid(word))
+            || (!self.operators.is_empty() && is_operator())
+    }
+
+    /// What no person wrote: letters and digits without the shape of words. The name of a
+    /// commit and a UUID stay when they are no token.
     fn random(&self, text: &Text, mark: &mut impl FnMut(usize, usize)) {
         let all: Vec<(usize, u8)> = text.bytes.iter().copied().enumerate().collect();
         let of_id = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
@@ -179,7 +228,10 @@ impl Secrets {
         let mut is_random = false;
         for word in words {
             let bytes: Vec<u8> = word.iter().map(|(_, b)| *b).collect();
-            let is_id = is_id(&bytes, self.has_unknown_token);
+            if let (true, Some((from, _))) = (self.is_token(&bytes), word.first()) {
+                mark(*from, from + word.len());
+            }
+            let is_id = is_commit(&bytes) || is_uuid(&bytes);
             for (at, b) in word.iter().copied() {
                 if is_id || !(b.is_ascii_alphanumeric() || b"_-+/=".contains(&b)) {
                     run.clear();
@@ -205,16 +257,48 @@ impl Secrets {
     }
 }
 
-/// The first or the last line of a key in a file, which is the same in every key.
-fn is_end_of_a_key(line: &str) -> bool {
-    ["-----BEGIN ", "-----END "]
-        .iter()
-        .any(|start| line.starts_with(start))
-}
-
 /// A letter or a digit, or a part of a letter that is not ASCII.
 fn is_bare(b: u8) -> bool {
     b.is_ascii_alphanumeric() || !b.is_ascii()
+}
+
+/// Which lines are marked. A mark costs the same for one line and for thousands, or a
+/// text made for it would keep the boot busy for minutes.
+struct Marks {
+    /// How many marks begin with each line.
+    begin: Vec<usize>,
+    end: Vec<usize>,
+}
+
+impl Marks {
+    fn none(lines: usize) -> Self {
+        let none = vec![0; lines];
+        Self {
+            begin: none.clone(),
+            end: none,
+        }
+    }
+
+    fn add(&mut self, first: usize, last: usize) {
+        for (counts, line) in [(&mut self.begin, first), (&mut self.end, last)] {
+            if let Some(count) = counts.get_mut(line) {
+                *count += 1;
+            }
+        }
+    }
+
+    fn lines(self) -> Vec<bool> {
+        let mut open = 0;
+        let lines = self.begin.into_iter().zip(self.end);
+        lines
+            .map(|(begin, end)| {
+                open += begin;
+                let is_marked = open > 0;
+                open -= end;
+                is_marked
+            })
+            .collect()
+    }
 }
 
 fn pieces(of: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
@@ -270,6 +354,11 @@ impl Text {
             [b'\\', b, ..] => Some((vec![*b], 2)),
             _ => None,
         })
+    }
+
+    /// Without the codes of a terminal that an escape stood for.
+    fn without_codes(&self) -> Option<Self> {
+        self.decoded(|rest| Some((vec![], codes::length(rest)?)))
     }
 
     /// `decode` gives the bytes that an escape at the start of a text stands for, and
@@ -328,6 +417,27 @@ fn length(text: &[u8], is_so: impl Fn(u8) -> bool) -> usize {
     text.iter().take_while(|b| is_so(**b)).count()
 }
 
+/// For each place in a text, how many bytes in a row are so from there on. For a run in
+/// which many names stand: to count it again for each of them takes minutes.
+struct Runs(Vec<usize>);
+
+impl Runs {
+    fn of(text: &[u8], is_so: impl Fn(u8) -> bool) -> Self {
+        let mut run = 0;
+        let from_the_end = text.iter().rev().map(|b| {
+            run = if is_so(*b) { run + 1 } else { 0 };
+            run
+        });
+        let mut runs: Vec<usize> = from_the_end.collect();
+        runs.reverse();
+        Self(runs)
+    }
+
+    fn at(&self, place: usize) -> usize {
+        self.0.get(place).copied().unwrap_or_default()
+    }
+}
+
 fn is_space(b: u8) -> bool {
     b.is_ascii_whitespace()
 }
@@ -337,9 +447,11 @@ fn of_token(b: u8) -> bool {
 }
 
 fn tokens(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+    let runs = Runs::of(text, of_token);
     for start in TOKENS {
-        for (at, after) in found(text, start) {
-            mark(at, at + start.len() + length(after, of_token));
+        for (at, _) in found(text, start) {
+            let rest = at + start.len();
+            mark(at, rest + runs.at(rest));
         }
     }
 }
@@ -351,9 +463,12 @@ fn named(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
     let small = text.to_ascii_lowercase();
     let is_quote = |b: u8| b"\"'`\\".contains(&b);
     let is_between = |b: u8| is_space(b) || is_quote(b) || b"=:>{[(".contains(&b);
+    let of_names = Runs::of(text, |b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+    let of_values = Runs::of(text, |b| !is_space(b));
     for name in NAMES {
         for (at, after) in found(&small, name) {
-            let whole = length(after, |b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+            let rest = at + name.len();
+            let whole = of_names.at(rest);
             let after_name = after.get(whole..).unwrap_or_default();
             let closed = after_name.get(length(after_name, is_quote)..);
             let closed = closed.unwrap_or_default().trim_ascii_start();
@@ -371,9 +486,8 @@ fn named(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
                 if let Some(value) = in_some {
                     between += 5 + length(value, is_between);
                 }
-                let value = after.get(between..).unwrap_or_default();
-                let value = length(value, |b| !is_space(b));
-                mark(at, at + name.len() + between + value);
+                let value = rest + between;
+                mark(at, value + of_values.at(value));
             }
         }
     }
@@ -389,14 +503,12 @@ fn named(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
 
 /// A URL with a login in it, or with what can be the start of one.
 fn urls(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+    let whole = Runs::of(text, |b| !is_space(b));
+    let without_login = Runs::of(text, |b| !is_space(b) && b != b'@');
     for (at, after) in found(text, b"://") {
-        let part = |of: &[u8], ends: &dyn Fn(u8) -> bool| {
-            of.get(..length(of, |b| !ends(b)))
-                .unwrap_or_default()
-                .to_vec()
-        };
-        let url = part(after, &is_space);
-        let host = part(&url, &|b| b"/?#".contains(&b));
+        let start = at + 3;
+        let host = length(after, |b| !is_space(b) && !b"/?#".contains(&b));
+        let host = after.get(..host).unwrap_or_default();
         // `127.0.0.1:7443,` has a port, and `factory:hunt` has not.
         let mut parts = host.rsplit(|b| *b == b':');
         let is_port = parts.next().is_some_and(|port| {
@@ -404,8 +516,9 @@ fn urls(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
             !port.iter().skip(digits).any(|b| is_bare(*b))
         });
         let has_port = parts.next().is_some();
-        if url.contains(&b'@') || (has_port && !is_port) {
-            mark(at, at + 3 + url.len());
+        let has_login = without_login.at(start) != whole.at(start);
+        if has_login || (has_port && !is_port) {
+            mark(at, start + whole.at(start));
         }
     }
 }
@@ -427,13 +540,18 @@ fn keys(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
     }
 }
 
-/// The name of a commit, or a UUID.
-fn is_id(word: &[u8], has_unknown_token: bool) -> bool {
-    let is_hex = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+fn is_hex(word: &[u8]) -> bool {
+    let is_digit = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    word.iter().all(is_digit)
+}
+
+fn is_commit(word: &[u8]) -> bool {
+    word.len() == COMMIT && is_hex(word)
+}
+
+fn is_uuid(word: &[u8]) -> bool {
     let mut parts = word.split(|b| *b == b'-');
-    let is_uuid = parts.clone().map(<[u8]>::len).eq(UUID) && parts.all(|p| p.iter().all(is_hex));
-    let is_commit = word.len() == COMMIT && word.iter().all(is_hex);
-    is_uuid || (is_commit && !has_unknown_token)
+    parts.clone().map(<[u8]>::len).eq(UUID) && parts.all(is_hex)
 }
 
 /// A text as the debug form of its bytes: `[102, 99, 111, 95]`.
@@ -536,11 +654,61 @@ mod tests {
 
     #[test]
     fn a_password_with_the_dashes_of_a_key_is_no_end_of_one() {
-        let secrets = known("-----hunter-----");
-        assert_eq!(
-            left_out(&secrets, "a\nno login with -----hunter-----\nb"),
-            [1]
-        );
+        for password in ["-----hunter-----", "-----BEGIN hunter", "-----END hunter"] {
+            let text = format!("a\nno login with {password}\nb");
+            assert_eq!(left_out(&known(password), &text), [1]);
+        }
+    }
+
+    /// The core has only its hash.
+    #[test]
+    fn a_token_that_a_person_made_goes_whatever_its_form() {
+        for token in [
+            "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "550E8400-E29B-41D4-A716-446655440000",
+            // Nothing in its form tells that it is one.
+            "1111111111111111111111111111111111111111",
+            "11111111-1111-1111-1111-111111111111",
+            "correct-horse",
+        ] {
+            let secrets = Secrets {
+                operators: [token_hash(token)].into(),
+                ..Secrets::default()
+            };
+            let escaped = percents(token, |_| false);
+            let text = format!("a\nx {token}, y\n\"{token}\"\n{escaped}\n b");
+            assert_eq!(left_out(&secrets, &text), [1, 2, 3], "{token}");
+            let others = format!(
+                "x {}\nx {}\nx correct horse",
+                "2".repeat(40),
+                "550e8400-e29b-41d4-a716-446655440001"
+            );
+            assert_eq!(left_out(&secrets, &others), [0_usize; 0]);
+        }
+    }
+
+    /// The text that a terminal shows, and the one that it takes for a code.
+    #[test]
+    fn a_code_hides_no_secret() {
+        for text in [
+            "pass\x1b[0mword=x",
+            "pass\x1b(Bword=x",
+            "pass\x1b]0;title\x07word=x",
+            "\x1b[password=x",
+            "\x1b]password=x",
+            "\x1b]8;;https://us:pw@host\x1b\\link",
+            "pass\\u{1b}[0mword=x",
+            "pass\\x1b[0mword=x",
+            "pass\\u0000word=x",
+            "\x1b[pass\0word=x",
+        ] {
+            let text = format!("a\n{text}\n b");
+            assert_eq!(left_out(&Secrets::default(), &text), [1], "{text:?}");
+        }
+        // A tab is seen, so the two sides of it are two words.
+        let words = "a1b2c3d4e\tf5g6h7i8j";
+        assert_eq!(left_out(&Secrets::default(), words), [0_usize; 0]);
     }
 
     /// `gh` can have a token from before 2021, and the core does not know which one.
@@ -581,6 +749,8 @@ mod tests {
             assert_eq!(left_out(&secrets, text), [0], "{text}");
         }
         assert_eq!(left_out(&secrets, "p@s 1"), [0_usize; 0]);
+        // An empty line of a file is nowhere.
+        assert_eq!(left_out(&known("\n p@s/1 \n\n"), "x\np@s/1\ny"), [1]);
         // Of a name with nothing after it, nothing is known.
         assert_eq!(left_out(&secrets, "x\nno password"), [0_usize; 0]);
     }
@@ -597,6 +767,8 @@ mod tests {
         // Of a token that nobody knows by its value.
         let token = format!("a gh\no_{}\n{} b\nc", "ab".repeat(5), "cd".repeat(5));
         assert_eq!(left_out(&Secrets::default(), &token), [0, 1, 2]);
+        let after_words = "the start of it\na gho_abcdefgh b\nc\nd";
+        assert_eq!(left_out(&Secrets::default(), after_words), [1]);
         let own = "a gho_abcdefgh\nfactory-core: it goes on";
         assert_eq!(left_out(&Secrets::default(), own), [0]);
     }
@@ -645,7 +817,8 @@ mod tests {
     fn each_line_of_a_key_in_a_file_is_known() {
         let [begin, end] = ends_of_a_key();
         let key = format!("{begin}\nabcdefghijkl\nmnop\n{end}\n");
-        let secrets = known(&key);
+        let mut secrets = Secrets::default();
+        secrets.add_key(&key);
         let text = "x cdefghij y\nthe PRIVATE part\nan mnop b\nabcdefg";
         assert_eq!(left_out(&secrets, text), [0, 2]);
     }
@@ -666,6 +839,7 @@ mod tests {
             format!("x eyJ{word}.{word}"),
             "x postgres://factory:hunter@db/f".into(),
             "x https://token@example.com/a.git".into(),
+            "x y ://factory:hunter@db".into(),
             "x https://example.com/a?mail=b@c".into(),
             "x postgres://factory:hunt".into(),
             "x host=db user=f password=hunter".into(),

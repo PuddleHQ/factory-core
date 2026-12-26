@@ -264,7 +264,8 @@ the end of the journal on stdin.
   Postgres. When it can write no marker it says why and ends with code 1.
 - **The boot renames** a recorded marker to `<name>.recorded`, and one that is no marker to
   `<name>.unreadable`. A link or a folder in the place of a marker stays. Each is named on stderr,
-  and none stops the boot: the guard would else make a crash loop of its own.
+  and none stops the boot, whatever stands in the file: the guard would else make a crash loop of
+  its own.
 - **After a restore** (§9) a marker with the name `.recorded` is not recorded again, also when the
   dump is older than its event. One that no boot has recorded is recorded by the first boot.
 
@@ -275,6 +276,10 @@ that can hold a secret, and says how many. The boot does the same again with its
 - **By value**: the password in `database_url` and in the URLs of `[remotes]`, a user name or a
   setting of 16 characters or more in such a URL, because a token can stand there, the credential
   of GitHub in a file, and the TLS key. A piece of 8 characters is enough.
+- **By its hash**: the token of an operator. A person can have made it, for example with
+  `openssl rand -hex 20` or `uuidgen`, and then it has the form of a commit or of a UUID. The core
+  compares the hash of each word of letters, digits and `-` with those in `operator_tokens`. The
+  token of a host needs none of this: the core makes it, and it starts with `fch_`.
 - **By form**, for what the core does not know or has only as a hash:
   - tokens of GitHub, Claude, hosts and operators, JSON web tokens and private keys;
   - a URL with a login;
@@ -284,15 +289,16 @@ that can hold a secret, and says how many. The boot does the same again with its
   - 16 letters and digits or more with at least 4 changes between digits, small letters and
     capitals.
 - **In each spelling**: in quotes, in JSON, in the debug form of Rust, percent-encoded, as a list
-  of bytes, with colours, and split over lines.
-- **A commit and a UUID stay**, because a person needs them: 40 small hex digits, and a UUID. No
-  secret of the core has the form of a UUID. Only a token of GitHub from before 2021 has that of a
-  commit. In a file it is known by its value. When the token comes from `gh auth token`, the
-  command does not know it, and a commit goes too.
+  of bytes, with colours, titles and other codes of a terminal, and split over lines. The text is
+  also looked at with those codes left in it, because `ESC[password=x` is no code.
+- **A commit and a UUID stay**, because a person needs them: 40 small hex digits, and a UUID. Two
+  secrets can have such a form. The token of an operator is found by its hash. A token of GitHub
+  from before 2021 has the form of a commit. In a file it is known by its value. When the token
+  comes from `gh auth token`, the command does not know it, and a commit goes too.
 - **At the ends.** The tail has at most 16 KiB of whole lines, and at most 2,000 bytes of each. The
   first line goes when something was cut before it, because it can be the rest of a secret.
 - **The exit status and the version** are looked at in the same way. One with a secret is
-  `left-out`.
+  `left-out`. Without a config that can be read, so is a commit or a UUID.
 - **When in doubt, nothing.** When the config, or a secret that it names, cannot be read, the event
   has no journal at all and says why. A relative `tls_dir` without a key in it counts as one: the
   core can have been started in another folder.

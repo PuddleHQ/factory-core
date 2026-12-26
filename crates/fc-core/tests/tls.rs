@@ -61,6 +61,16 @@ fn a_certificate_without_its_key_is_made_again() {
     assert!(read(&files.key).starts_with(concat!("-----BEGIN PRIVATE", " KEY-----\n")));
 }
 
+#[test]
+fn a_name_that_no_certificate_can_have_is_not_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = ensure(dir.path(), &["hunter\u{e9}".into()]).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "a name in `tls_names` has a character that is not ASCII"
+    );
+}
+
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }

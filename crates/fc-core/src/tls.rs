@@ -32,6 +32,9 @@ pub enum TlsError {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// The error of `rcgen` would quote the name.
+    #[error("a name in `tls_names` has a character that is not ASCII")]
+    Names,
     #[error("generating the development certificate: {0}")]
     Generate(#[from] rcgen::Error),
 }
@@ -93,7 +96,7 @@ pub fn ensure(dir: &Path, names: &[String]) -> Result<TlsFiles, TlsError> {
     let issuer = Issuer::new(ca_params, ca_key);
 
     let key = KeyPair::generate()?;
-    let mut params = CertificateParams::new(names.to_vec())?;
+    let mut params = CertificateParams::new(names.to_vec()).map_err(|_| TlsError::Names)?;
     params
         .distinguished_name
         .push(DnType::CommonName, "factory-core");

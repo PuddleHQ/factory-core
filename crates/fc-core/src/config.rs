@@ -138,26 +138,28 @@ fn state_dir(file: &File) -> Result<Option<PathBuf>, ConfigError> {
 /// The secrets that the config has, and those in the files that it names. The error
 /// says which one cannot be known.
 fn secrets(file: &File) -> Result<Secrets, String> {
-    let mut known = Vec::new();
+    let (mut known, mut keys) = (Vec::new(), Vec::new());
     let of_database = fc_store::client_env(&file.database_url)
         .map_err(|_| "`database_url` does not parse".to_owned())?;
     let password = of_database.iter().find(|(name, _)| *name == "PGPASSWORD");
     known.extend(password.map(|(_, value)| value.to_string_lossy().into_owned()));
     known.extend(file.remotes.values().flat_map(|url| secrets_in(url)));
 
-    let key = match &file.credentials {
-        Some(CredentialsFile::Dev { token_file }) => token_file.clone(),
-        Some(CredentialsFile::App { key_file, .. }) => Some(key_file.clone()),
+    let credential = match &file.credentials {
+        Some(CredentialsFile::Dev { token_file }) => {
+            token_file.as_ref().map(|path| (path, &mut known))
+        }
+        Some(CredentialsFile::App { key_file, .. }) => Some((key_file, &mut keys)),
         None => None,
     };
-    if let Some(path) = key {
+    if let Some((path, of_its_kind)) = credential {
         let text = std::fs::read(path)
             .map_err(|_| "the file with the credential of GitHub cannot be read".to_owned())?;
-        known.push(String::from_utf8_lossy(&text).into_owned());
+        of_its_kind.push(String::from_utf8_lossy(&text).into_owned());
     }
     // The first start makes this one, so a core that never got so far has none.
     match std::fs::read(TlsFiles::in_dir(&file.tls_dir).key) {
-        Ok(text) => known.push(String::from_utf8_lossy(&text).into_owned()),
+        Ok(text) => keys.push(String::from_utf8_lossy(&text).into_owned()),
         // The core can have been started in another folder.
         Err(_) if !file.tls_dir.is_absolute() => {
             return Err("`tls_dir` is not an absolute path, and there is no private key".into());
@@ -166,6 +168,12 @@ fn secrets(file: &File) -> Result<Secrets, String> {
         Err(_) => return Err("the private key in `tls_dir` cannot be read".into()),
     }
     let mut secrets = Secrets::new(&known);
+    for key in keys {
+        secrets.add_key(&key);
+    }
+    // The hosts need none of this: the core makes their tokens, and all start with `fch_`.
+    let operators = file.operator_tokens.iter();
+    secrets.operators = operators.map(|token| token.hash.clone()).collect();
     // The token comes from `gh`, and an old one has the form of a commit.
     secrets.has_unknown_token = matches!(
         file.credentials,
@@ -365,8 +373,8 @@ impl Config {
             ));
         }
         if let Some(repo) = &file.factory_repo {
-            crate::operator::check_repo(repo)
-                .map_err(|why| ConfigError::Invalid(format!("factory_repo: {why}")))?;
+            crate::operator::repo_fault(repo)
+                .map_err(|why| ConfigError::Invalid(format!("factory_repo {why}")))?;
         }
         let tiers = file
             .tiers
@@ -526,8 +534,12 @@ mod tests {
         assert_eq!(load(&format!("{BASE}{FAKE}")).factory_repo, None);
         let repo = load(&with("acme/factory")).factory_repo;
         assert_eq!(repo, Some("acme/factory".into()));
-        let refused = try_load(&with("factory")).unwrap_err().to_string();
-        assert!(refused.contains("factory_repo: "), "{refused}");
+        let refused = |repo: &str| try_load(&with(repo)).unwrap_err().to_string();
+        assert_eq!(refused("factory"), "factory_repo is not owner/repo");
+        assert_eq!(
+            refused("acme/factory.git"),
+            "factory_repo is not a repository on GitHub: its name ends in '.git'"
+        );
     }
 
     #[test]
@@ -713,6 +725,11 @@ mod tests {
             format!("{BASE}operator_tokens = [\"a, expected HUNTER2\"]\n{FAKE}"),
             format!("{BASE}credentials = \"HUNTER2\"\n{FAKE}"),
             format!("{BASE}poll_fast_ms = \"HUNTER2\"\n{FAKE}"),
+            format!("{BASE}factory_repo = \"HUNTER2\"\n{FAKE}"),
+            format!("{BASE}factory_repo = \"x/HUNTER2.git\"\n{FAKE}"),
+            format!("{BASE}state_dir = \"HUNTER2\"\n{FAKE}"),
+            format!("{BASE}HUNTER2 = 1\nHUNTER2 = 2\n{FAKE}"),
+            format!("{BASE}[tiers.HUNTER2]\n{FAKE}"),
             format!("{BASE}database_url = \"postgres://u:HUNTER2@h/db\"\n{FAKE}"),
             format!("{BASE}{FAKE}database_url = \"postgres://u:HUNTER2@h/db\n"),
             format!("listen = \"postgres://u:HUNTER2@h/db\"\n{FAKE}"),

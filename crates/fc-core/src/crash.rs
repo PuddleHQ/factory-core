@@ -5,6 +5,7 @@
 //! Each marker has a name of its own, so two of them never meet: the name has the time,
 //! and a file that is there is never written over.
 
+mod codes;
 mod secrets;
 
 pub(crate) use secrets::Secrets;
@@ -129,8 +130,8 @@ fn write(
 
 /// A short text of a supervisor or a file, as one word.
 fn word(text: &str, secrets: &Result<Secrets, String>) -> String {
-    let by_form = Secrets::default();
-    let secrets = secrets.as_ref().unwrap_or(&by_form);
+    let nothing_known = Secrets::without_a_config();
+    let secrets = secrets.as_ref().unwrap_or(&nothing_known);
     if secrets.found_in(&[text.to_owned()]).contains(&true) {
         return "left-out".into();
     }
@@ -142,18 +143,6 @@ fn word(text: &str, secrets: &Result<Secrets, String>) -> String {
     } else {
         word
     }
-}
-
-/// A line without the codes that colour it, which can stand in the middle of a name,
-/// and without other characters that nobody sees.
-fn plain(line: &str) -> String {
-    let mut parts = line.split("\x1b[");
-    let first = parts.next().unwrap_or_default();
-    let is_last = |c: char| ('@'..='~').contains(&c);
-    let others = parts.map(|part| part.split_once(is_last).map_or("", |(_, text)| text));
-    let is_shown = |c: &char| *c == '\t' || !c.is_control();
-    let text = std::iter::once(first).chain(others);
-    text.flat_map(str::chars).filter(is_shown).collect()
 }
 
 const NOTE: &str = " x left out: a line that can hold a secret]";
@@ -222,10 +211,12 @@ impl Journal {
             }
         };
         let text = String::from_utf8_lossy(&self.text);
-        let lines: Vec<String> = text.lines().map(plain).collect();
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
         // The half lines at the two ends too: a secret can go on in the line beside one.
         let found = secrets.found_in(&lines);
-        let lines = found.into_iter().zip(lines);
+        let lines = found
+            .into_iter()
+            .zip(lines.iter().map(|line| codes::plain(line)));
         let mut lines: Vec<(bool, String)> = lines.skip(usize::from(self.is_cut)).collect();
         if !self.has_ended {
             lines.pop();
@@ -234,7 +225,9 @@ impl Journal {
         let mut shown: Vec<String> = Vec::new();
         for part in lines.chunk_by(|(a, _), (b, _)| a == b) {
             if let [(true, _), ..] = part {
-                let number: usize = part.iter().map(|(_, line)| stands_for(line)).sum();
+                // Anybody can write a note with any number.
+                let numbers = part.iter().map(|(_, line)| stands_for(line));
+                let number = numbers.fold(0, usize::saturating_add);
                 shown.push(format!("[{number}{NOTE}"));
             } else {
                 shown.extend(part.iter().map(|(_, line)| {
@@ -493,6 +486,20 @@ mod tests {
         let tail = "a\npwd=\n[7 x left out: a line that can hold a secret]\nb";
         let expected = "a\n[8 x left out: a line that can hold a secret]\nb";
         assert_eq!(read(io::Cursor::new(tail)), expected);
+    }
+
+    /// Without a config no word can be told from a token.
+    #[test]
+    fn no_id_is_a_status_when_the_config_cannot_be_read() {
+        let unread = Err("the config cannot be read".to_owned());
+        for id in [
+            "1111111111111111111111111111111111111111",
+            "11111111-1111-1111-1111-111111111111",
+        ] {
+            assert_eq!(word(id, &unread), "left-out");
+            assert_eq!(word(id, &Ok(Secrets::default())), id);
+        }
+        assert_eq!(word("pass\x1b[0mword=x", &unread), "left-out");
     }
 
     #[test]
