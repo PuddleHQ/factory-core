@@ -85,11 +85,18 @@ impl Export<'_> {
     }
 }
 
+/// The name of the database at `url`: without one, Postgres takes the user's.
+pub fn database_of(url: &str) -> Result<String, StoreError> {
+    let config = Store::config(url)?;
+    let name = config.get_dbname().or_else(|| config.get_user());
+    Ok(name.unwrap_or_default().to_owned())
+}
+
 /// The environment in which a program of Postgres connects to the database at
 /// `url`. The URL is no argument for it: every user of the machine can read the
 /// arguments of a process, and the URL has the password.
 pub fn client_env(url: &str) -> Result<Vec<(&'static str, OsString)>, StoreError> {
-    let config: tokio_postgres::Config = url.parse().map_err(|_| StoreError::Url)?;
+    let config = Store::config(url)?;
     let hosts: Vec<String> = config
         .get_hosts()
         .iter()

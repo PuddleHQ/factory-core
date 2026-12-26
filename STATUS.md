@@ -106,8 +106,7 @@ the part give the verdict.
 
 | part | worktree and branch | next step |
 |---|---|---|
-| R3 of unit 16: `factory-core restore` into a new database | `recovery`, `mwe/recovery-r3-2` | the fixes after its review, then land |
-| R3b of unit 16: a pass that Postgres leaves without an answer for 120 s ends the core | `recovery`, `mwe/recovery-r3b-2` | the same |
+| R3b of unit 16: a pass that Postgres leaves without an answer for 120 s ends the core | `recovery`, `mwe/recovery-r3b-2` | land |
 | U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk. STATE 58 | `replace-ruling`, `mwe/replace-u2-next` | review |
 | U3a of unit 11 | `replace-ruling`, `mwe/replace-u3a` | the build goes on |
 | R4 of unit 16: the record of a surgery | `recovery`, `mwe/recovery-r4` | the build goes on after R3 |
@@ -116,7 +115,7 @@ A worktree with `review` in its name belongs to a reviewer. `live-trial` holds t
 
 ### The order
 
-1. R3 with R3b, and U2.
+1. R3b, and U2.
 2. Then the rest of unit 11 and the rest of unit 16, side by side. Parts that raise `STATE_VERSION` land one after the other.
 3. The live run of unit 10, with the user's yes. Units 12 and 17 have what they need. Unit 13 needs 11 and 12. Units 18 and 19
    need nothing that is still open, so they can fill a free slot.
@@ -140,7 +139,7 @@ driver recommends to ask for that yes only after U5, U6 and U8. The change is on
 `RULES_VERSION`, and a new recording of the replay log. On the first pass after it, each open decision of the driver that qualifies applies its
 recommendation at once. So show the user the list of those first.
 
-**Unit 16, `recovery`** (`plan-recovery.md`). R1, R2, R2a and R2b have merged (#167, #169, #170). After R3:
+**Unit 16, `recovery`** (`plan-recovery.md`). R1, R2, R2a and R2b have merged (#167, #169, #170), and R3 is built. After it:
 
 | part | what it builds |
 |---|---|
@@ -354,7 +353,7 @@ verified on 2026-12-20. The rest:
 | item | state |
 |---|---|
 | 3 GitHub App | not created. The runs use the `dev` credential mode (J105) with the user's `gh` token. Whether the App's permissions suffice (J95) is not verified |
-| 4 Postgres backup | partly done. `factory-core dump` makes a dump and removes its own old ones ([flow 8 §9](docs/flows/flow-08-recovery.md#9-backup-and-restore-mwe)). No timer runs it yet, the user has not chosen the folder, and there is no restore command. The local runs have no dump (J64). Part of unit 16 |
+| 4 Postgres backup | partly done. `factory-core dump` makes a dump and removes its own old ones ([flow 8 §9](docs/flows/flow-08-recovery.md#9-backup-and-restore-mwe)). `factory-core restore` makes a new database of one, and no core boots on that yet. No timer runs the dump, and the user has not chosen the folder. The local runs have no dump (J64). Part of unit 16 |
 | 5 TLS route | only TLS on `127.0.0.1` with the development CA. No traefik route |
 | 7 usage probe | verified, but for one question: whether an idle refresh sees usage that was spent elsewhere. The probe's folder must be outside a git repository |
 | 9 token expiry | not tested. The `dev` token does not expire, and the 1 h limit is for the App |
@@ -382,7 +381,7 @@ needs have merged. The units that are done are in the table [above](#done).
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
-| 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema and the lock of one core for one database are built. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
+| 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema, the lock of one core for one database and `factory-core restore` are built. The boot on a restored database is not. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |

@@ -23,6 +23,18 @@ enum Command {
         #[arg(long, env = "FC_CONFIG")]
         config: PathBuf,
     },
+    /// Restore a dump into a new database, on the server of `database_url`. No
+    /// database that exists is changed. No core boots on the new one yet.
+    Restore {
+        #[arg(long, env = "FC_CONFIG")]
+        config: PathBuf,
+        /// The dump, with its `.json` beside it.
+        #[arg(long)]
+        dump: PathBuf,
+        /// The name of the new database.
+        #[arg(long)]
+        into: String,
+    },
     /// Print the hash of a token read from stdin, for `operator_tokens`.
     TokenHash,
 }
@@ -36,6 +48,13 @@ async fn main() -> std::process::ExitCode {
         },
         Command::Dump { config } => match fc_core::config::backup(&config) {
             Ok((url, backup)) => fc_core::backup::dump(&url, &backup, fc_core::writer::now()).await,
+            Err(e) => Err(e.into()),
+        },
+        Command::Restore { config, dump, into } => match fc_core::config::backup(&config) {
+            Ok((url, backup)) => {
+                let now = fc_core::writer::now();
+                fc_core::backup::restore(&url, &backup, &dump, &into, now).await
+            }
             Err(e) => Err(e.into()),
         },
         Command::TokenHash => {

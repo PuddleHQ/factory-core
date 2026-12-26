@@ -110,7 +110,7 @@ impl TestServer {
 
 /// A directory as the host of a connection URL: `/` and every other byte
 /// that is not an unreserved URL character is percent-encoded.
-fn url_host(dir: &Path) -> String {
+pub(crate) fn url_host(dir: &Path) -> String {
     let mut host = String::new();
     for &byte in dir.as_os_str().as_encoded_bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
