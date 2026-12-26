@@ -152,7 +152,7 @@ impl State {
 
     fn came_from(&self, row: &Task) -> Option<&Task> {
         let before = match &row.source {
-            TaskSource::Cli => return None,
+            TaskSource::Cli | TaskSource::Surgery { .. } => return None,
             TaskSource::FollowUp { parent } | TaskSource::NeedsDecision { parent } => *parent,
             TaskSource::Fix => row.fix_of.as_ref()?.task_id,
             TaskSource::Decision { decision_id, .. } | TaskSource::Steer { decision_id } => {
@@ -164,7 +164,7 @@ impl State {
 
     /// The row, and those whose work it took over once a decision was there. All of
     /// them have one text.
-    fn one_task(&self, task: &Task) -> BTreeSet<TaskId> {
+    pub(crate) fn one_task(&self, task: &Task) -> BTreeSet<TaskId> {
         let mut rows = BTreeSet::from([task.task_id]);
         let mut row = Some(task);
         while let Some(TaskSource::NeedsDecision { parent }) = row.map(|row| &row.source)
@@ -231,7 +231,10 @@ impl State {
                     rows.contains(&repairs.map_or(*parent, |fix| fix.task_id))
                 }
                 TaskSource::Decision { decision_id, .. } => chosen.contains(decision_id),
-                TaskSource::Cli | TaskSource::Fix | TaskSource::Steer { .. } => false,
+                TaskSource::Cli
+                | TaskSource::Fix
+                | TaskSource::Steer { .. }
+                | TaskSource::Surgery { .. } => false,
             };
             has_a_part && !rows.contains(&row.task_id)
         })

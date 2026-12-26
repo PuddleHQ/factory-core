@@ -91,6 +91,11 @@ numbered_id!(
     CriterionId, "a"
 );
 
+numbered_id!(
+    /// `S-<n>`, one above the highest number in the state (F8-J9).
+    SurgeryId, "S-"
+);
+
 /// `V-<n>.<k>`: the finding at place `k` of a judgment's `evidence`, counted
 /// from 1 (F2-J23). It is computed and never stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

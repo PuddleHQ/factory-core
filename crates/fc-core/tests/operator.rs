@@ -145,6 +145,28 @@ async fn core_with_step(
     pool: Option<&str>,
     step: Step,
 ) -> Core {
+    core_for(dev_mode, tiers, log, pool, step, None).await
+}
+
+fn tokens() -> Vec<OperatorToken> {
+    let of = |(actor, token)| OperatorToken {
+        actor,
+        hash: token_hash(token),
+    };
+    [(OperatorActor::User, USER), (OperatorActor::Driver, DRIVER)]
+        .map(of)
+        .into()
+}
+
+/// `factory_repo` is the repository that gets the bugs of the surgeries.
+async fn core_for(
+    dev_mode: bool,
+    tiers: &[Tier],
+    log: &[EventBody],
+    pool: Option<&str>,
+    step: Step,
+    factory_repo: Option<&str>,
+) -> Core {
     let db = fc_testkit::test_db().await;
     db.append(log).await;
     let mut store = db.store().await.with_step(step);
@@ -169,17 +191,12 @@ async fn core_with_step(
         },
     };
     let writer = Writer::start(store, state, booted).await.unwrap();
-    let tokens = vec![
-        OperatorToken {
-            actor: OperatorActor::User,
-            hash: token_hash(USER),
-        },
-        OperatorToken {
-            actor: OperatorActor::Driver,
-            hash: token_hash(DRIVER),
-        },
-    ];
-    let service = OperatorService::new(writer.clone(), tokens, dev_mode);
+    let service = OperatorService::new(
+        writer.clone(),
+        tokens(),
+        dev_mode,
+        factory_repo.map(RepoName::from),
+    );
     Core {
         db,
         writer,
@@ -2408,6 +2425,8 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
             failed_jobs: Vec::new(),
             stops: Vec::new(),
             questions: 0,
+            surgeries: vec![],
+            no_surgery: NO_FACTORY_REPO.into(),
         }
     );
 }
@@ -4161,4 +4180,325 @@ async fn the_driver_sets_and_clears_no_stop() {
     );
     assert_eq!(core.writer.state().last_seq, recorded);
     assert_eq!(core.status().await.stops.len(), 1);
+}
+
+/// A core whose surgeries file their bugs on `repo`.
+async fn core_that_files_on(repo: Option<&str>) -> Core {
+    core_for(true, &[Tier::Standard], &[], None, fc_domain::step, repo).await
+}
+
+fn surgery(key: &str) -> pb::SurgeryOpenRequest {
+    pb::SurgeryOpenRequest {
+        idempotency_key: key.into(),
+        reason: "nothing is launched".into(),
+        tried: "core effect retry".into(),
+        same_as: String::new(),
+    }
+}
+
+fn the_end(key: &str, surgery: &str, outcome: &str, detail: &str) -> pb::SurgeryCloseRequest {
+    pb::SurgeryCloseRequest {
+        idempotency_key: key.into(),
+        surgery_id: surgery.into(),
+        outcome: outcome.into(),
+        detail: detail.into(),
+    }
+}
+
+impl Core {
+    async fn open(
+        &self,
+        message: pb::SurgeryOpenRequest,
+    ) -> Result<pb::SurgeryOpenReply, tonic::Status> {
+        let reply = self.service.surgery_open(request(DRIVER, message)).await;
+        reply.map(tonic::Response::into_inner)
+    }
+
+    async fn close(
+        &self,
+        message: pb::SurgeryCloseRequest,
+    ) -> Result<pb::SurgeryCloseReply, tonic::Status> {
+        let reply = self.service.surgery_close(request(USER, message)).await;
+        reply.map(tonic::Response::into_inner)
+    }
+
+    async fn surgeries(&self) -> Vec<pb::SurgeryStatus> {
+        let asked = request(DRIVER, pb::SurgeryListRequest {});
+        let reply = self.service.surgery_list(asked).await.unwrap();
+        reply.into_inner().surgeries
+    }
+}
+
+fn whole_second(at: Timestamp) -> String {
+    let whole = Timestamp(at.0 / 1_000 * 1_000);
+    proto_time(whole).to_string()
+}
+
+const NO_FACTORY_REPO: &str = "core.toml does not say which repository is the one of \
+    factory-core, and a surgery files a bug there. Put this line above the first [section] of \
+    core.toml, and start the core again: factory_repo = '<owner>/<repo>'";
+const NOT_ENROLLED: &str = "acme/factory is the factory_repo of core.toml and is not enrolled, \
+    and a surgery files a bug there. Enrol it: core repo add acme/factory --integration-branch \
+    <branch>, or correct the name in core.toml and start the core again";
+
+/// GitHub takes a name in any case, and the core does not.
+#[tokio::test]
+async fn a_factory_repo_in_another_case_is_told_the_enrolled_name() {
+    let core = core_that_files_on(Some("Acme/Widgets")).await;
+    core.ready().await;
+
+    let refused = refusal(core.open(surgery("s")).await);
+
+    let why = "Acme/Widgets is the factory_repo of core.toml and is not enrolled, and a surgery \
+               files a bug there. acme/widgets is enrolled: write it so in core.toml, and start \
+               the core again";
+    assert_eq!(refused, (Code::FailedPrecondition, why.into()));
+}
+
+/// The bug can be from before another name in `core.toml`.
+#[tokio::test]
+async fn a_surgery_for_the_same_fault_is_on_the_repository_of_its_bug() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    core.open(surgery("s1")).await.unwrap();
+    let elsewhere = OperatorService::new(
+        core.writer.clone(),
+        tokens(),
+        true,
+        Some(RepoName("acme/other".into())),
+    );
+    let same = pb::SurgeryOpenRequest {
+        same_as: "T-1".into(),
+        ..surgery("s2")
+    };
+
+    elsewhere.surgery_open(request(DRIVER, same)).await.unwrap();
+
+    let state = core.writer.state();
+    let repos: Vec<_> = state
+        .surgeries
+        .values()
+        .map(|s| s.repo.0.as_str())
+        .collect();
+    assert_eq!(repos, ["acme/widgets", "acme/widgets"]);
+}
+
+/// The status says it before a person needs a surgery, in the words of the refusal.
+#[tokio::test]
+async fn a_surgery_needs_the_enrolled_repository_of_the_factory() {
+    let unset = core_that_files_on(None).await;
+    let core = core_that_files_on(Some("acme/factory")).await;
+
+    let refused = refusal(unset.open(surgery("s")).await);
+    assert_eq!(refused, (Code::FailedPrecondition, NO_FACTORY_REPO.into()));
+    assert_eq!(unset.status().await.no_surgery, NO_FACTORY_REPO);
+    let refused = refusal(core.open(surgery("s")).await);
+    assert_eq!(refused, (Code::FailedPrecondition, NOT_ENROLLED.into()));
+    assert_eq!(core.status().await.no_surgery, NOT_ENROLLED);
+
+    core.repo_add("repo", "acme/factory").await.unwrap();
+    assert_eq!(core.status().await.no_surgery, "");
+    assert_eq!(core.surgeries().await, []);
+    core.open(surgery("s")).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_surgery_is_opened_once_per_key_and_added_to_the_bug_that_it_names() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    core.task_add(task("t1", "another")).await.unwrap();
+
+    let first = core.open(surgery("s1")).await.unwrap();
+    let again = core.open(surgery("s1")).await.unwrap();
+    let same = pb::SurgeryOpenRequest {
+        same_as: "T-2".into(),
+        ..surgery("s2")
+    };
+    let second = core.open(same.clone()).await.unwrap();
+    let second_again = core.open(same).await.unwrap();
+
+    let reply = |seq, duplicate, id: &str| pb::SurgeryOpenReply {
+        event_seq: seq,
+        duplicate,
+        surgery_id: id.into(),
+        bug_task: "T-2".into(),
+    };
+    let [s1, s2] = [core.recorded("s1").await, core.recorded("s2").await];
+    assert_eq!(
+        [first, again],
+        [false, true].map(|d| reply(s1.seq, d, "S-1"))
+    );
+    assert_eq!(
+        [second, second_again],
+        [false, true].map(|d| reply(s2.seq, d, "S-2"))
+    );
+    assert_eq!(s1.actor, Actor::Driver);
+    let status = core.status().await;
+    assert_eq!(status.tasks.len(), 2);
+    let title = "The factory needed surgery S-1: nothing is launched";
+    assert_eq!(status.tasks[1].title, title);
+
+    // The same key for anything else is refused.
+    let mut others = [surgery("s1"), surgery("s1"), surgery("s1"), surgery("t1")];
+    others[0].reason = "another".into();
+    others[1].tried = "another".into();
+    others[2].same_as = "T-2".into();
+    for other in others {
+        let refused = refusal(core.open(other).await);
+        assert_eq!(refused.0, Code::FailedPrecondition);
+        assert!(
+            refused.1.contains("the key was first used by"),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_surgery_without_a_usable_text_is_refused_and_records_nothing() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    let before = core.status().await.last_event_seq;
+    let of = |change: fn(&mut pb::SurgeryOpenRequest)| {
+        let mut message = surgery("s");
+        change(&mut message);
+        message
+    };
+
+    for (message, why) in [
+        (of(|m| m.reason = " ".into()), "a surgery needs --reason"),
+        (
+            of(|m| m.tried = " \n".into()),
+            "a surgery needs --tried: the ordinary actions that did not help. Without one, try \
+             those first",
+        ),
+        (
+            of(|m| m.tried = "x".repeat(20_001)),
+            "--tried has 20001 bytes, at most 20000",
+        ),
+    ] {
+        let refused = refusal(core.open(message).await);
+        assert_eq!(refused, (Code::InvalidArgument, why.into()));
+    }
+    for message in [
+        of(|m| m.reason = "x".repeat(1_001)),
+        of(|m| m.same_as = "S-1".into()),
+    ] {
+        let refused = refusal(core.open(message).await);
+        assert_eq!(refused.0, Code::InvalidArgument);
+    }
+    let unknown = refusal(core.open(of(|m| m.same_as = "T-9".into())).await);
+    let why = "T-9 is not a task. Leave out --same-as, and the surgery gets a bug of its own";
+    assert_eq!(unknown, (Code::FailedPrecondition, why.into()));
+    assert_eq!(core.status().await.last_event_seq, before);
+
+    let longest = of(|m| m.tried = "x".repeat(20_000));
+    core.open(longest).await.unwrap();
+    // The status has its start, and the list has all of it.
+    let shown = &core.status().await.surgeries[0].tried;
+    assert!(shown.starts_with("xxx") && shown.ends_with(" of 20000 bytes cut]"));
+    assert!((250..=300).contains(&shown.len()), "{}", shown.len());
+    assert_eq!(core.surgeries().await[0].tried.len(), 20_000);
+}
+
+#[tokio::test]
+async fn a_surgery_is_closed_once_with_its_outcome() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    for key in ["s1", "s2", "s3", "s4"] {
+        core.open(surgery(key)).await.unwrap();
+    }
+
+    let first = core.close(the_end("c1", "S-1", "resolved", "")).await;
+    let again = core.close(the_end("c1", "S-1", "resolved", "")).await;
+    let failed = the_end("c2", "S-2", "failed", "no way in");
+    core.close(failed).await.unwrap();
+    let escalated = the_end("c3", "S-3", "escalated", "x");
+    core.close(escalated).await.unwrap();
+
+    let recorded = core.recorded("c1").await;
+    let reply = |duplicate| pb::SurgeryCloseReply {
+        event_seq: recorded.seq,
+        duplicate,
+    };
+    assert_eq!(
+        [first.unwrap(), again.unwrap()],
+        [reply(false), reply(true)]
+    );
+    assert_eq!(recorded.actor, Actor::User);
+    let shown = core.surgeries().await;
+    let ends: Vec<_> = shown
+        .iter()
+        .map(|s| [&s.surgery_id, &s.bug_task, &s.outcome, &s.detail].map(String::as_str))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            ["S-4", "T-4", "", ""],
+            ["S-3", "T-3", "escalated", "x"],
+            ["S-2", "T-2", "failed", "no way in"],
+            ["S-1", "T-1", "resolved", ""],
+        ]
+    );
+    assert_eq!(core.status().await.surgeries, shown[..1]);
+    assert_eq!(shown[0].closed_at, "");
+    let state = core.writer.state();
+    let last = &state.surgeries[&fc_domain::SurgeryId(1)];
+    let closed_at = last.closed.as_ref().unwrap().at;
+    assert_eq!(
+        shown[3],
+        pb::SurgeryStatus {
+            surgery_id: "S-1".into(),
+            bug_task: "T-1".into(),
+            opened_at: whole_second(last.opened_at),
+            reason: "nothing is launched".into(),
+            tried: "core effect retry".into(),
+            outcome: "resolved".into(),
+            closed_at: whole_second(closed_at),
+            detail: String::new(),
+        }
+    );
+
+    for (message, code, why) in [
+        (
+            the_end("c", "S-1", "failed", ""),
+            Code::FailedPrecondition,
+            "S-1 is closed already",
+        ),
+        (
+            the_end("c", "S-9", "failed", ""),
+            Code::FailedPrecondition,
+            "S-9 is not a surgery",
+        ),
+        (
+            the_end("c", "S-4", "done", ""),
+            Code::InvalidArgument,
+            "the outcome \"done\" is not resolved, failed or escalated",
+        ),
+    ] {
+        assert_eq!(refusal(core.close(message).await), (code, why.into()));
+    }
+    let long = the_end("c", "S-4", "failed", &"x".repeat(1_001));
+    let refused = refusal(core.close(long).await);
+    let why = "--detail has 1001 characters, at most 1000";
+    assert_eq!(refused, (Code::InvalidArgument, why.into()));
+    let longest = "é".repeat(1_000);
+    let blank = the_end("c5", "S-4", "failed", " \n");
+    core.close(blank).await.unwrap();
+    assert_eq!(core.surgeries().await[0].detail, "");
+    core.open(surgery("s5")).await.unwrap();
+    let end = the_end("c6", "S-5", "failed", &longest);
+    core.close(end).await.unwrap();
+    assert_eq!(core.surgeries().await[0].detail, longest);
+}
+
+#[tokio::test]
+async fn a_surgery_command_needs_a_token() {
+    let core = core().await;
+    let open = core.service.surgery_open(request("x", surgery("s"))).await;
+    let end = the_end("c", "S-1", "failed", "");
+    let close = core.service.surgery_close(request("x", end)).await;
+    let list = request("x", pb::SurgeryListRequest {});
+    let list = core.service.surgery_list(list).await;
+    let codes = [refusal(open).0, refusal(close).0, refusal(list).0];
+    assert_eq!(codes, [Code::Unauthenticated; 3]);
 }

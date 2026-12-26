@@ -22,10 +22,11 @@ use crate::payload::{
     RepoSettingsApplied, ReservationCharged, ReservationReleased, ResourceSampled, ResultApplied,
     ResultReceived, ResultRefused, ReviewStatus, RulesObserved, RuntimeApiError, RuntimeLimitError,
     RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn, StopCleared, StopSet,
-    TaskCreated, TaskDepChanged, TaskDropRequested, TaskPrLinked, TaskPrUnlinked,
-    TaskPriorityChanged, TaskStateChanged, TaskUnstickCancelled, TaskUnstuck, TickClock,
-    TokenMintOrdered, TokenMinted, TokenRequested, TokenRevokeOrdered, TokenRevoked, UsageLimitHit,
-    UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    SurgeryClosed, SurgeryOpened, TaskCreated, TaskDepChanged, TaskDropRequested,
+    TaskEvidenceAdded, TaskPrLinked, TaskPrUnlinked, TaskPriorityChanged, TaskStateChanged,
+    TaskUnstickCancelled, TaskUnstuck, TickClock, TokenMintOrdered, TokenMinted, TokenRequested,
+    TokenRevokeOrdered, TokenRevoked, UsageLimitHit, UsageProbeDown, UsageProbeRestarted,
+    UsageSampled,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -498,6 +499,10 @@ catalogue! {
     Input    "effect.failed"           v 1 => EffectFailed(EffectFailed),
     Decision "effect.given_up"         v 1 => EffectGivenUp(EffectGivenUp),
     Input    "effect.retried"          v 1 => EffectRetried(EffectRetried),
+
+    Input    "surgery.opened"          v 1 => SurgeryOpened(SurgeryOpened),
+    Input    "surgery.closed"          v 1 => SurgeryClosed(SurgeryClosed),
+    Decision "task.evidence_added"     v 1 => TaskEvidenceAdded(TaskEvidenceAdded),
 
     Decision "alert.raised"            v 1 => AlertRaised(Alert),
     Decision "alert.cleared"           v 1 => AlertCleared(Alert),

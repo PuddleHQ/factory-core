@@ -18,12 +18,12 @@ use fc_domain::decision::{DecisionSource, DecisionSubject, Person, WordList, Wor
 use fc_domain::knobs;
 use fc_domain::model::{
     AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, Check, CleanupOf, Conclusion,
-    CoreConfig, Disposition, DispositionAction, Exit, FailedCheck, FinishedAttempt, FixOf,
-    FixReason, Footprint, GithubText, HostLoad, HostProperties, JobKind, KeptPath, KillReason,
-    LastRemoval, MergeState, Mergeable, PrState, Priority, ProbeDownReason, Protocol, RejectReason,
-    Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RulingRef, RunningAttempt,
-    RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, TaskKind, TaskSource, Taskless,
-    TasklessWork, Tier, Totals, UsageWindow, Work,
+    CoreConfig, Disposition, DispositionAction, EvidenceFrom, Exit, FailedCheck, FinishedAttempt,
+    FixOf, FixReason, Footprint, GithubText, HostLoad, HostProperties, JobKind, KeptPath,
+    KillReason, LastRemoval, MergeState, Mergeable, PrState, Priority, ProbeDownReason, Protocol,
+    RejectReason, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RulingRef,
+    RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, SurgeryOutcome,
+    TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptRejected, AttemptResultResumed,
@@ -33,12 +33,13 @@ use fc_domain::payload::{
     HostRegistered, Investigated, InvestigationVerdict, JobCreated, Judged, JudgmentRecorded,
     PrObserved, RepoEnrolled, ResourceSampled, ResultReceived, ResultRefused, RuntimeApiError,
     RuntimeLimitError, RuntimeSessionInit, RuntimeToolResult, RuntimeToolUse, RuntimeTurn,
-    TaskCreated, TaskPrLinked, TokenRequested, UsageProbeDown, UsageProbeRestarted, UsageSampled,
+    SurgeryClosed, SurgeryOpened, TaskCreated, TaskEvidenceAdded, TaskPrLinked, TokenRequested,
+    UsageProbeDown, UsageProbeRestarted, UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
     Actor, AttemptRef, Bp, DecisionId, Event, EventBody, HostId, JobId, JudgmentId, PoolId,
-    RepoName, RuntimeName, Size, Span, State, TaskId, Timestamp,
+    RepoName, RuntimeName, Size, Span, State, SurgeryId, TaskId, Timestamp,
 };
 use fc_proto::hostlink::v1 as pb;
 use pb::daemon_msg::Body;
@@ -2874,12 +2875,31 @@ fn the_brief_in_the_file_of_a_fixer_has_each_field_once() {
 }
 
 /// No daemon takes an `Assign` with more. The longest text of a task is that of
-/// a follow-up, whose line ends have two bytes each in a result. A U+0085 has two
-/// bytes and starts a marked line, which makes three of them.
+/// a follow-up, whose line ends have two bytes each in a result.
 #[test]
 fn the_largest_files_of_a_fixer_are_ones_that_a_daemon_takes() {
-    let (name, text) = ("🦀".repeat(500), "🦀".repeat(2_000));
     let task = "\n".repeat(fc_proto::link::RESULT_PAYLOAD_MAX / 2);
+
+    // `fc_proto::checkout` names this number.
+    assert_eq!(bytes_for_a_fixer(&task, 0), 4_194_208);
+}
+
+/// Only the bug of a surgery has a fifth part. The core writes its text, which has
+/// less than 64,000 bytes (`fc-domain`, `tests/surgeries.rs`), and each row that takes it over
+/// adds a line on the branch of the one before. So this leaves room for more than a
+/// thousand such rows.
+#[test]
+fn the_largest_files_of_a_fixer_of_the_bug_of_a_surgery_are_ones_that_a_daemon_takes() {
+    let task = "\n".repeat(400_000);
+
+    assert_eq!(bytes_for_a_fixer(&task, 200), 3_950_660);
+}
+
+/// The size of the files of a fixer when everything but the text of the `task` is as
+/// long as it can be. A U+0085 has two bytes and starts a marked line, which makes
+/// three of them.
+fn bytes_for_a_fixer(task: &str, surgeries: u64) -> usize {
+    let (name, text) = ("🦀".repeat(500), "🦀".repeat(2_000));
     let brief = "\u{85}".repeat(1_048_576);
     let block = FixReason::Block {
         judgment_id: JudgmentId(u64::MAX),
@@ -2910,20 +2930,19 @@ fn the_largest_files_of_a_fixer_are_ones_that_a_daemon_takes() {
         let row = state.tasks.get_mut(&TaskId(2)).unwrap();
         row.fix_of.as_mut().unwrap().plan = Some(JudgmentId(u64::MAX - 1));
         let mut judgment = state.judgments.remove(&JudgmentId(3)).unwrap();
-        let Judged::Review { evidence: all, .. } = &mut judgment.judged else {
-            panic!("a review");
-        };
-        // The file says `not blocking` of a finding that does not block.
-        *all = vec![evidence([&name, &text, &text, &text], Some(u32::MAX), false); 50];
-        all[0].blocking = true;
+        if let Judged::Review { evidence: all, .. } = &mut judgment.judged {
+            // The file says `not blocking` of a finding that does not block.
+            *all = vec![evidence([&name, &text, &text, &text], Some(u32::MAX), false); 50];
+            all[0].blocking = true;
+        }
         judgment.judgment_id = JudgmentId(u64::MAX);
         state.judgments.insert(judgment.judgment_id, judgment);
         for row in state.tasks.values_mut() {
-            row.text.clone_from(&task);
+            task.clone_into(&mut row.text);
             row.unstuck_for = Some("x".repeat(256_000));
             row.brief.next_step.clone_from(&brief);
         }
-        // Each of the four parts after the text of the task is cut.
+        // Each part after the text of the task is cut.
         for n in 1..=5 {
             with_a_default(state, n, "which?", &"\n".repeat(60_000));
         }
@@ -2932,7 +2951,7 @@ fn the_largest_files_of_a_fixer_are_ones_that_a_daemon_takes() {
         }
         for n in 20..40 {
             let part = TaskSource::FollowUp { parent: TaskId(1) };
-            add_row(state, n, "a part", &task, part, vec![]);
+            add_row(state, n, "a part", task, part, vec![]);
         }
         for n in 41..=45 {
             let id = format!("D-{n}").as_str().into();
@@ -2946,14 +2965,21 @@ fn the_largest_files_of_a_fixer_are_ones_that_a_daemon_takes() {
             };
             apply(state, EventBody::DecisionDefaulted(defaulted));
         }
+        for n in 1..=surgeries {
+            let long = SurgeryOpened {
+                bug_task: TaskId(1),
+                tried: "\n".repeat(20_000),
+                ..of_surgery(n, Some(TaskId(1)))
+            };
+            apply(state, EventBody::SurgeryOpened(long));
+        }
     });
 
     assert_eq!(fc_proto::link::unreadable(&sent), None);
     let files = sent.worktree.unwrap().files;
     assert_eq!(fc_proto::checkout::check_files(&files), Ok(()));
     let bytes = files.iter().map(|file| file.name.len() + file.text.len());
-    // `fc_proto::checkout` names this number.
-    assert_eq!(bytes.sum::<usize>(), 4_194_208);
+    bytes.sum()
 }
 
 /// T-1 followed an option that a person chose, asked D-2 and D-4, left T-5 to do a
@@ -3172,8 +3198,9 @@ fn a_review_asks_for_no_part_that_the_repair_must_not_build() {
     };
 
     let of_the_review = "\nBelow the text of the task, the file says which options were chosen for it \
-        and for other tasks, which questions have no answer, and what is left to other tasks. An \
-        option that was chosen for it goes before the text of the task. What such an option asks for \
+        and for other tasks, which questions have no answer, what is left to other tasks, and which \
+        surgeries on the running factory its fault needed. No surgery is the work of the pull \
+        request. An option that was chosen for it goes before the text of the task. What such an option asks for \
         is decided and does not block: a risk of it is a finding with `blocking` false. What the head \
         leaves out is no finding when the file says that another task has it, or that a question \
         about it has no answer. What the head does has to be right by itself: a fault in it is a \
@@ -3183,8 +3210,8 @@ fn a_review_asks_for_no_part_that_the_repair_must_not_build() {
         Some(format!("{TASK}{of_the_review}").as_str())
     );
     let of_the_repair = "\n- Below the text of the task, `../a1-files/task.txt` says which options were \
-        chosen for it and for other tasks, which questions have no answer, and what is left to other \
-        tasks. Follow an option that was chosen for it, also where the text of the task says \
+        chosen for it and for other tasks, which questions have no answer, what is left to other \
+        tasks, and which surgeries on the running factory its fault needed. Follow an option that was chosen for it, also where the text of the task says \
         something else. What the head does has to be right by itself: when this page names a fault in \
         it, or a test that it lacks, repair that here, also when the file leaves it to another task. \
         Build no other part that another task has, or that a question without an answer is about.";
@@ -3299,4 +3326,151 @@ fn the_fake_runtime_is_assigned_the_text_of_a_fix_row_as_its_script() {
 
     assert_eq!(sent.rendered_prompt, "@text of the row");
     assert_eq!(sent.worktree.unwrap().files.len(), 2);
+}
+
+fn of_surgery(n: u64, same_as: Option<TaskId>) -> SurgeryOpened {
+    SurgeryOpened {
+        surgery_id: SurgeryId(n),
+        reason: format!("reason {n}\n# not a heading"),
+        tried: format!("tried {n}"),
+        same_as,
+        bug_task: TaskId(2),
+        repo: RepoName("acme/widgets".into()),
+    }
+}
+
+fn surgery_opened(n: u64, same_as: Option<TaskId>) -> EventBody {
+    EventBody::SurgeryOpened(of_surgery(n, same_as))
+}
+
+fn surgery_closed(n: u64, detail: &str) -> EventBody {
+    EventBody::SurgeryClosed(SurgeryClosed {
+        surgery_id: SurgeryId(n),
+        outcome: SurgeryOutcome::Failed,
+        detail: detail.into(),
+    })
+}
+
+/// The bug of the first surgery is T-2. The two others are for the same fault.
+fn three_surgeries(state: &mut State) {
+    apply(state, surgery_opened(1, None));
+    let source = TaskSource::Surgery {
+        surgery_id: SurgeryId(1),
+    };
+    add_row(state, 2, "the bug", "Fix it.", source, vec![]);
+    for n in [2, 3] {
+        apply(state, surgery_opened(n, Some(TaskId(2))));
+        apply(
+            state,
+            EventBody::TaskEvidenceAdded(TaskEvidenceAdded {
+                task_id: TaskId(2),
+                from: EvidenceFrom::Surgery {
+                    surgery_id: SurgeryId(n),
+                },
+                evidence: vec![],
+            }),
+        );
+    }
+    apply(state, surgery_closed(1, ""));
+    apply(state, surgery_closed(2, "it is\nback"));
+}
+
+const HANDS_OFF: &str = "do not touch the running factory: not its processes, its database, its \
+    files, or its `core` commands";
+
+const SURGERIES: &str = "## Surgery on the factory\n\nA person or the driver works on the running \
+    factory itself to get over this fault. That is not the work of this task. Change this \
+    repository, and do not touch the running factory: not its processes, its database, its \
+    files, or its `core` commands. The lines that start with `| ` quote who did it.\n\n\
+    - S-3 was opened later for the same fault, and is still open. Its reason:\n| reason 3\n\
+    | # not a heading\n  What was tried before it:\n| tried 3\n\
+    - S-2 was opened later for the same fault, and ended as `failed`. Its reason:\n| reason 2\n\
+    | # not a heading\n  How it ended:\n| it is\n| back\n  What was tried before it:\n| tried 2\n\
+    - S-1 ended as `failed`. The task above has its reason.\n";
+
+#[test]
+fn the_worker_on_the_bug_of_a_surgery_reads_each_surgery_and_leaves_the_factory_alone() {
+    let mut state = state();
+    three_surgeries(&mut state);
+
+    let bug = render_prompt(&state, &state.tasks[&TaskId(2)], &Brief::default());
+    let other = render_prompt(&state, &state.tasks[&TaskId(1)], &Brief::default());
+
+    assert!(bug.contains(&format!("\n\n{SURGERIES}\n## ")), "{bug}");
+    assert!(!other.contains("Surgery"), "{other}");
+}
+
+/// S-1 and S-2 are about the task of the pull request.
+fn with_two_surgeries(state: &mut State) {
+    for (n, same_as) in [(1, None), (2, Some(TaskId(1)))] {
+        let of_the_task = SurgeryOpened {
+            bug_task: TaskId(1),
+            ..of_surgery(n, same_as)
+        };
+        apply(state, EventBody::SurgeryOpened(of_the_task));
+    }
+}
+
+/// The reviewer and the fixer of the bug of a surgery read of each surgery too. Only
+/// the fixer has a shell, and could do something to the factory.
+#[test]
+fn the_reviewer_and_the_fixer_of_the_bug_of_a_surgery_read_each_surgery() {
+    let fixer = |change: fn(&mut State)| fixer_assign(FixReason::Conflict, &[], 1, change);
+    let review = review_assign_of(None, with_two_surgeries);
+    let repair = fixer(with_two_surgeries);
+
+    let section = format!(
+        "\n## Surgery on the factory\n\nA person or the driver works on the running factory itself \
+         to get over this fault. That is not the work of this task. Change this repository, and \
+         {HANDS_OFF}. The lines that start with `| ` quote who did it.\n\n\
+         - S-2 was opened later for the same fault, and is still open. Its reason:\n| reason 2\n\
+         | # not a heading\n  What was tried before it:\n| tried 2\n\
+         - S-1 is still open. The task above has its reason.\n"
+    );
+    let judged = review.worktree.unwrap();
+    assert!(judged.task_text.ends_with(&section), "{}", judged.task_text);
+    let files = repair.worktree.unwrap().files;
+    let task = files.iter().find(|file| file.name == "task.txt").unwrap();
+    assert!(task.text.ends_with(&section), "{}", task.text);
+
+    let ban = format!("No surgery is your work, so {HANDS_OFF}. Follow an option");
+    assert!(
+        repair.rendered_prompt.contains(&ban),
+        "{}",
+        repair.rendered_prompt
+    );
+    let other = fixer(with_more_than_its_text).rendered_prompt;
+    assert!(!other.contains(HANDS_OFF), "{other}");
+}
+
+/// Each surgery keeps the start of what it says, however many there are.
+#[test]
+fn a_long_surgery_takes_no_other_one_out() {
+    let text = |n: u64, tried: usize| {
+        let mut state = state();
+        with_two_surgeries(&mut state);
+        for n in 3..=n {
+            let long = SurgeryOpened {
+                bug_task: TaskId(1),
+                tried: "x".repeat(tried),
+                ..of_surgery(n, Some(TaskId(1)))
+            };
+            apply(&mut state, EventBody::SurgeryOpened(long));
+        }
+        render_prompt(&state, &state.tasks[&TaskId(1)], &Brief::default())
+    };
+
+    let whole = text(3, 20_000);
+    let cut = text(4, 20_000);
+
+    assert!(whole.contains(&format!("| {}\n", "x".repeat(20_000))));
+    assert!(!whole.contains(" bytes cut]"));
+    assert_eq!(cut.matches(" bytes cut]\n").count(), 2);
+    for n in 1..=4 {
+        assert!(cut.contains(&format!("\n- S-{n} ")), "S-{n}");
+    }
+    let share = 30 * 1024 / 4 - 1;
+    let from = cut.find("- S-4 ").unwrap();
+    let to = cut.find("\n- S-3 ").unwrap();
+    assert!((share - 40..=share).contains(&(to - from)), "{}", to - from);
 }

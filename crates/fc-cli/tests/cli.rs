@@ -304,6 +304,40 @@ impl Operator for Scripted {
         }))
     }
 
+    async fn surgery_open(
+        &self,
+        request: Request<pb::SurgeryOpenRequest>,
+    ) -> Result<Response<pb::SurgeryOpenReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::SurgeryOpenReply {
+            event_seq: 14,
+            duplicate: self.duplicate,
+            surgery_id: "S-2".into(),
+            bug_task: "T-8".into(),
+        }))
+    }
+
+    async fn surgery_close(
+        &self,
+        request: Request<pb::SurgeryCloseRequest>,
+    ) -> Result<Response<pb::SurgeryCloseReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::SurgeryCloseReply {
+            event_seq: 15,
+            duplicate: self.duplicate,
+        }))
+    }
+
+    async fn surgery_list(
+        &self,
+        request: Request<pb::SurgeryListRequest>,
+    ) -> Result<Response<pb::SurgeryListReply>, Status> {
+        self.take(request)?;
+        Ok(Response::new(pb::SurgeryListReply {
+            surgeries: self.status.surgeries.clone(),
+        }))
+    }
+
     async fn status(
         &self,
         request: Request<pb::StatusRequest>,
@@ -1099,6 +1133,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
             retried(&["judgment", "flag", "V-3", "--reason", "r"]).await,
             retried(&["decision", "steer", "D-3", "why not X?"]).await,
             retried(&["decision", "defer", "D-3", "--until", "T-7"]).await,
+            retried(&["surgery", "open", "--reason", "r", "--tried", "t"]).await,
+            retried(&["surgery", "close", "S-2", "--outcome", "failed"]).await,
         ],
         [
             "enrolled acme/widgets as event 7 (already recorded under this key)\n",
@@ -1127,6 +1163,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
              It is held until T-9 has ended\n",
             "deferred D-3 until T-7 as event 24 (already recorded under this key). It is held until \
              T-7 has ended\n",
+            "opened S-2 as event 14 (already recorded under this key). Its bug is T-8\n",
+            "closed S-2 as failed, event 15 (already recorded under this key)\n",
         ]
     );
 }
@@ -1407,18 +1445,31 @@ async fn status_escapes_the_control_characters_of_every_text() {
             since: x("since"),
         }],
         questions: 0,
+        surgeries: vec![pb::SurgeryStatus {
+            surgery_id: x("id"),
+            bug_task: x("bug"),
+            opened_at: x("opened"),
+            reason: x("reason"),
+            tried: x("tried"),
+            outcome: x("outcome"),
+            closed_at: x("closed"),
+            detail: x("detail"),
+        }],
+        no_surgery: x("why"),
     };
     let core = serve_with(false, false, reply, "localhost").await;
 
     // `~` stands for `FORGED` as it is shown.
     let expected = "last event 1\n\
          stop scope~ since since~ until until~ reason: \"reason~\"\n\
+         surgery id~ outcome~ at closed~ detail: \"detail~\" bug: bug~ reason: \"reason~\" tried: \"tried~\"\n\
          task id~ [prio~] state~ blocked: reason~ held: \"wait~\" reason: \"drop~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~, held by stop~, close~ | unlinked~ \"title~\"\n\
          job id~ [prio~] kind~ subject~ held: \"wait~\" | id~/1 dead~ on host~ (0 counted deaths)\n\
          job id~ [prio~] kind~ subject~ failed\n\
          host id~ state~ (0 live attempts)\n\
          pool id~ state~ 5h 1% 7d 2%\n\
-         alert kind~ subject~ detail~\n"
+         alert kind~ subject~ detail~\n\
+         no surgery that needs a new bug can be opened: why~\n"
         .replace('~', FORGED_SHOWN);
     assert_eq!(core.cli(&["status"]).await.unwrap(), expected);
 }
@@ -2140,4 +2191,95 @@ async fn a_unix_socket_endpoint_is_refused_for_tls() {
         fc_cli::run(cli).await.map_err(|e| e.to_string()),
         Err("cannot apply TLS config for unix domain socket".into())
     );
+}
+
+#[tokio::test]
+async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
+    let core = serve().await;
+    let open = [
+        "--idem-key",
+        "k1",
+        "surgery",
+        "open",
+        "--reason",
+        "no launch",
+        "--tried",
+        "effect retry",
+    ];
+    let same = [&open[..], &["--same-as", "T-8"]].concat();
+
+    let new = core.cli(&open).await.unwrap();
+    let again = core.cli(&same).await.unwrap();
+    let close = ["--idem-key", "k1", "surgery", "close", "S-2", "--outcome"];
+    let plain = core.cli(&[&close[..], &["resolved"]].concat()).await;
+    let detail = [&close[..], &["escalated", "--detail", "it is back"]].concat();
+    let detailed = core.cli(&detail).await;
+
+    assert_eq!(new, "opened S-2 as event 14. Its bug is T-8\n");
+    assert_eq!(
+        again,
+        "opened S-2 as event 14. It is added to T-8, and the next run of T-8 reads it, cut when it \
+         is long. A run that goes on now does not. If T-8 ends before another run of its own, \
+         the surgery gets a new bug\n"
+    );
+    assert_eq!(plain.unwrap(), "closed S-2 as resolved, event 15\n");
+    assert_eq!(detailed.unwrap(), "closed S-2 as escalated, event 15\n");
+    let opened = |same_as: &str| pb::SurgeryOpenRequest {
+        idempotency_key: "k1".into(),
+        reason: "no launch".into(),
+        tried: "effect retry".into(),
+        same_as: same_as.into(),
+    };
+    let closed = |outcome: &str, detail: &str| pb::SurgeryCloseRequest {
+        idempotency_key: "k1".into(),
+        surgery_id: "S-2".into(),
+        outcome: outcome.into(),
+        detail: detail.into(),
+    };
+    assert_eq!(
+        core.requests(),
+        [
+            format!("{:?}", opened("")),
+            format!("{:?}", opened("T-8")),
+            format!("{:?}", closed("resolved", "")),
+            format!("{:?}", closed("escalated", "it is back")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_surgeries_are_in_their_list_and_in_the_status() {
+    let open = pb::SurgeryStatus {
+        surgery_id: "S-2".into(),
+        bug_task: "T-8".into(),
+        opened_at: "2026-12-26T06:00:00Z".into(),
+        reason: "no launch".into(),
+        tried: "a\nb".into(),
+        ..pb::SurgeryStatus::default()
+    };
+    let closed = pb::SurgeryStatus {
+        surgery_id: "S-1".into(),
+        outcome: "failed".into(),
+        closed_at: "2026-12-26T07:00:00Z".into(),
+        detail: "no \"way\"".into(),
+        ..open.clone()
+    };
+    let reply = pb::StatusReply {
+        surgeries: vec![open, closed],
+        no_surgery: "add a line".into(),
+        ..pb::StatusReply::default()
+    };
+    let core = serve_with(false, false, reply, "localhost").await;
+    let none = serve().await;
+
+    let lines = "surgery S-2 open since 2026-12-26T06:00:00Z bug: T-8 reason: \"no launch\" tried: \
+                 \"a\\nb\"\nsurgery S-1 failed at 2026-12-26T07:00:00Z detail: \"no \\\"way\\\"\" bug: T-8 \
+                 reason: \"no launch\" tried: \"a\\nb\"\n";
+    assert_eq!(core.cli(&["surgery", "list"]).await.unwrap(), lines);
+    assert_eq!(
+        core.cli(&["status"]).await.unwrap(),
+        format!("last event 0\n{lines}no surgery that needs a new bug can be opened: add a line\n")
+    );
+    let empty = none.cli(&["surgery", "list"]).await.unwrap();
+    assert_eq!(empty, "no surgery so far\n");
 }

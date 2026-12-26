@@ -40,12 +40,16 @@ service Operator {
   // Both tokens, on a decision that is open: it stays with the person whose it is.
   rpc DecisionSteer(DecisionSteerRequest) returns (DecisionSteerReply);
   rpc DecisionDefer(DecisionDeferRequest) returns (DecisionDeferReply);
+  // Both tokens (flow 8 §7.1). Both refuse a key first used for something else.
+  rpc SurgeryOpen(SurgeryOpenRequest) returns (SurgeryOpenReply);
+  rpc SurgeryClose(SurgeryCloseRequest) returns (SurgeryCloseReply);
   // Both tokens. It changes nothing but what JudgmentShow says of the judgment.
   rpc JudgmentFlag(JudgmentFlagRequest) returns (JudgmentFlagReply);
   // The reads. They record nothing and carry no key.
   rpc Status(StatusRequest) returns (StatusReply);
   rpc Queue(QueueRequest) returns (QueueReply);
   rpc JudgmentShow(JudgmentShowRequest) returns (JudgmentShowReply);
+  rpc SurgeryList(SurgeryListRequest) returns (SurgeryListReply);
   // Both tokens. The page is for the person of the token: it names only commands
   // that this person can give, and says when to ask the user.
   rpc DecisionList(DecisionListRequest) returns (DecisionPage);
@@ -136,6 +140,33 @@ message EffectRetryRequest {
   string reason = 2;
 }
 message EffectRetryReply { uint64 event_seq = 1; bool duplicate = 2; }
+
+message SurgeryOpenRequest {
+  string idempotency_key = 1;
+  string reason = 2;                   // at most 1000 characters
+  string tried = 3;                    // the ordinary actions that did not help
+  string same_as = 4;                  // the bug of an earlier surgery; empty = a new bug
+}
+message SurgeryOpenReply {
+  uint64 event_seq = 1; bool duplicate = 2;
+  string surgery_id = 3; string bug_task = 4;
+}
+message SurgeryCloseRequest {
+  string idempotency_key = 1;
+  string surgery_id = 2;
+  string outcome = 3;                  // resolved, failed or escalated
+  string detail = 4;                   // at most 1000 characters; can be empty
+}
+message SurgeryCloseReply { uint64 event_seq = 1; bool duplicate = 2; }
+message SurgeryListRequest {}
+// The open ones first, then the closed ones; in both, the newest first.
+message SurgeryListReply { repeated SurgeryStatus surgeries = 1; }
+message SurgeryStatus {
+  string surgery_id = 1; string bug_task = 2; string opened_at = 3;
+  string reason = 4; string tried = 5;
+  string outcome = 6;                  // empty while it is open, as the next two
+  string closed_at = 7; string detail = 8;
+}
 
 // A scope is text, so a new one needs no new field.
 message StopSetRequest {
@@ -260,6 +291,8 @@ message StatusReply {
   repeated JobStatus failed_jobs = 7;
   repeated StopStatus stops = 8;       // those that are on
   uint32 questions = 9;                // the decisions that a person can answer now
+  repeated SurgeryStatus surgeries = 10; // those that are open
+  string no_surgery = 11;              // why none can be opened that needs a new bug, and what changes that
 }
 message StopStatus {
   string scope = 1; string until = 2; string reason = 3;

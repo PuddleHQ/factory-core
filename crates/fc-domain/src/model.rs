@@ -8,7 +8,7 @@
 use crate::decision::DraftSubject;
 use crate::ids::{
     AttemptRef, Bp, DecisionId, HostId, JobId, JudgmentId, OptionId, ParseIdError, PoolId, PrRef,
-    RepoName, RuntimeName, Size, Span, Tags, TaskId, Timestamp,
+    RepoName, RuntimeName, Size, Span, SurgeryId, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use crate::line::is_control;
@@ -323,6 +323,24 @@ pub enum TaskSource {
     },
     /// The research that a steer of a decision asked for (flow 2 §2).
     Steer { decision_id: DecisionId },
+    /// The factory bug that a surgery files (flow 8 §7.1).
+    Surgery { surgery_id: SurgeryId },
+}
+
+/// Where the evidence for a task came from (flow 11, `task.evidence_added`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum EvidenceFrom {
+    Surgery { surgery_id: SurgeryId },
+}
+
+/// How a surgery ended (flow 8 §7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SurgeryOutcome {
+    Resolved,
+    Failed,
+    Escalated,
 }
 
 /// The pull request of another row that a row repairs (flow 1 §1, J79).

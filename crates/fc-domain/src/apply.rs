@@ -12,7 +12,7 @@ use crate::landing;
 use crate::model::{
     Applied, AttemptReason, BranchAttestation, Cause, CleanupOf, DisarmReason, Edge, Effect,
     HostProperties, HostState, JobOutcome, JobState, KillReason, LandingState, LastRemoval,
-    RejectReason, TaskClass, TaskState, Until, Work, WorkerOutcome,
+    RejectReason, TaskClass, TaskSource, TaskState, Until, Work, WorkerOutcome,
 };
 use crate::pace::PaceWindow;
 use crate::payload::{
@@ -1003,6 +1003,10 @@ impl State {
             }
             EventBody::EffectRetried(_) => self.retry_effects(),
 
+            EventBody::SurgeryOpened(e) => self.surgery_opened(e),
+            EventBody::SurgeryClosed(e) => self.surgery_closed(e),
+            EventBody::TaskEvidenceAdded(e) => self.evidence_added(e),
+
             EventBody::AlertRaised(alert) => self.alerts.push(alert.clone()),
             EventBody::AlertCleared(alert) => self.alerts.retain(|a| a != alert),
         }
@@ -1297,6 +1301,9 @@ impl State {
 
     fn task_created(&mut self, seq: u64, e: &TaskCreated) {
         self.next_task_no = self.next_task_no.max(e.task_id.0 + 1);
+        if let TaskSource::Surgery { surgery_id } = e.source {
+            self.surgery_filed(surgery_id, e.task_id);
+        }
         let mut deps = BTreeMap::new();
         for edge in &e.deps {
             add_edge(&mut deps, *edge);
@@ -1314,6 +1321,7 @@ impl State {
             deps,
             needs: e.needs.clone(),
             source: e.source.clone(),
+            evidence: Vec::new(),
             fix_of: e.fix_of.clone(),
             rulings: e.rulings.clone(),
             ran_with: Vec::new(),

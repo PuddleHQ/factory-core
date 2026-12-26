@@ -587,6 +587,8 @@ impl State {
             }
             EventBody::StopCleared(e) => self.can_clear_stop(&e.scope),
             EventBody::EffectRetried(_) => self.can_retry_effects(),
+            EventBody::SurgeryOpened(e) => self.can_open_surgery(e),
+            EventBody::SurgeryClosed(e) => self.can_close_surgery(e.surgery_id),
             EventBody::DecisionAnswered(e) => self.can_answer(e),
             EventBody::DecisionMarkedFundamental(e) => self.can_mark_fundamental(e),
             EventBody::DecisionMarkedIrreversible(e) => self.can_mark_irreversible(e),
@@ -686,6 +688,7 @@ impl State {
             | EventBody::CleanupDone(_)
             | EventBody::EffectFailed(_)
             | EventBody::EffectGivenUp(_)
+            | EventBody::TaskEvidenceAdded(_)
             | EventBody::AlertRaised(_)
             | EventBody::AlertCleared(_) => Ok(()),
         }

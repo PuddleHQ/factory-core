@@ -1027,9 +1027,10 @@ a plain directory, and the runtime starts in it. The directory holds:
   verdict, and each finding with its id (**judgment**, F5-J44);
 - `task.txt`, for a `review`: `Worktree.task_text`. It holds the title and
   the text of the row that owns the PR, between words of the core that say what
-  they are (**judgment**, F5-J45). When there is more to know, four parts follow the text: the options that
-  hold for the task, those of other tasks of the same work, its questions with no answer, and the parts that other tasks have
-  (**judgment**, F2-J142). Each has at most 30 KiB. When options are longer than that together, each of
+  they are (**judgment**, F5-J45). When there is more to know, five parts follow the text: the options that
+  hold for the task, those of other tasks of the same work, its questions with no answer, the parts that other tasks have
+  (**judgment**, F2-J142), and the surgeries for its fault ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)).
+  Each has at most 23 KiB. When options or surgeries are longer than that together, each of
   them is cut, and none is left out. Without the file the reviewer cannot say that a
   change does the wrong thing well. The text is not always the operator's: a
   follow-up's comes from a worker's result, and a planned row's from the
@@ -1184,7 +1185,7 @@ branch from the owner's on the same host (F5-J110, above).
 | `queue-removal.txt` | GitHub's word for the removal | the reason is `queue-removal` and GitHub gave one |
 | `queue-checks.txt` | the name and the run id of each check that did not pass on the commit of the queue | the reason is `queue-removal` and GitHub named one |
 | `checks.txt` | the name and the run id of each required check that fails on the head when the run starts | a check failed, whatever the reason |
-| `task.txt` | the title and the text of the row in `fix_of`, and the same four parts as for a `review` | always |
+| `task.txt` | the title and the text of the row in `fix_of`, and the same five parts as for a `review` | always |
 | `task-brief.txt` | the brief of that row | always |
 | `own-brief.txt` | the brief of the fix row, with its `last_failure` | an attempt before this one left one |
 

@@ -4,7 +4,7 @@ use super::files::{Files, brief_file, whose};
 use super::prompt::{QUOTE, quote};
 use super::review::judgment_file;
 use super::schema::{follow_ups_schema, object, pushed_branch_schema};
-use super::task::{beyond_its_text, task_file};
+use super::task::{HANDS_OFF, beyond_its_text, surgeries, task_file};
 use super::wire_name;
 use fc_domain::brief::Brief;
 use fc_domain::model::{FailedCheck, FixOf, FixReason, TaskKind};
@@ -61,10 +61,15 @@ pub struct Round<'a> {
 /// The sentence on the parts of `task.txt` below the text of the task, or nothing when
 /// it has none.
 pub(super) fn below_the_text(round: Round<'_>, dir: &str) -> Option<String> {
-    beyond_its_text(round.state, round.owner?)?;
+    let owner = round.owner?;
+    beyond_its_text(round.state, owner)?;
+    let hands_off = surgeries(round.state, owner).map_or_else(String::new, |_| {
+        format!(" No surgery is your work, so {HANDS_OFF}.")
+    });
     Some(format!(
         "Below the text of the task, `{dir}/{TASK}` says which options were chosen for it and for \
-         other tasks, which questions have no answer, and what is left to other tasks."
+         other tasks, which questions have no answer, what is left to other tasks, and which \
+         surgeries on the running factory its fault needed.{hands_off}"
     ))
 }
 

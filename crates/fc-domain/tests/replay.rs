@@ -2513,6 +2513,34 @@ fn ordered() -> Sim {
     sim
 }
 
+/// Two surgeries for one fault, the end of the first, and that of their bug before a
+/// run read of the second.
+fn surgeries() -> Sim {
+    let mut sim = Sim::ready();
+    for (n, same_as) in [(1, None), (2, Some(TaskId(1)))] {
+        sim.input(EventBody::SurgeryOpened(SurgeryOpened {
+            surgery_id: SurgeryId(n),
+            reason: "nothing is launched".into(),
+            tried: "core effect retry".into(),
+            same_as,
+            bug_task: TaskId(1),
+            repo: REPO.into(),
+        }));
+    }
+    sim.input(EventBody::SurgeryClosed(SurgeryClosed {
+        surgery_id: SurgeryId(1),
+        outcome: SurgeryOutcome::Resolved,
+        detail: "the host is new".into(),
+    }));
+    sim.input(death(sim.current(1), Cause::Network));
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "known".into(),
+    }));
+    assert_eq!(sim.state.surgeries[&SurgeryId(2)].bug_task, TaskId(2));
+    sim
+}
+
 /// T-1 waits for a run behind its red pull request 7, and somebody drops it.
 fn dropped_with_its_pr() -> Sim {
     let mut sim = landing_on(&["ci"]);
@@ -2889,6 +2917,7 @@ fn every_run() -> Vec<Sim> {
         ways_out(),
         refusals(),
         posted_verdicts(),
+        surgeries(),
     ]);
     runs.extend(deadlines());
     runs.extend(missed_starts());

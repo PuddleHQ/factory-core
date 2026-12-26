@@ -123,7 +123,7 @@ impl Core {
             actor,
             hash: token_hash(token),
         });
-        let service = OperatorService::new(writer.clone(), tokens.into(), true);
+        let service = OperatorService::new(writer.clone(), tokens.into(), true, None);
         Self {
             db,
             writer,

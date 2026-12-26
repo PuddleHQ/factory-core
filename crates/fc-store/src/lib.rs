@@ -334,12 +334,16 @@ pub type Step = fn(&mut State, &EventBody) -> Result<Vec<EventBody>, Unsettled>;
 /// of it.
 type Check = for<'a> fn(&State, &'a NewEvent) -> Result<Cow<'a, NewEvent>, Refused>;
 
-/// Asks `State::admit`. A task gets the next id here, because the tick can have
-/// created one with the id that the caller chose.
+/// Asks `State::admit`. A task and a surgery get the next ids here, because the
+/// tick can have created a task with the id that the caller chose.
 fn admitted<'a>(state: &State, command: &'a NewEvent) -> Result<Cow<'a, NewEvent>, Refused> {
     let mut command = command.clone();
     if let EventBody::TaskCreated(task) = &mut command.body {
         task.task_id = state.next_task_id();
+    }
+    if let EventBody::SurgeryOpened(surgery) = &mut command.body {
+        surgery.surgery_id = state.next_surgery_id();
+        surgery.bug_task = surgery.same_as.unwrap_or_else(|| state.next_task_id());
     }
     state.admit(&command.body)?;
     Ok(Cow::Owned(command))

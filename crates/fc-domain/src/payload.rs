@@ -12,18 +12,18 @@ use crate::decision::{
 use crate::goal::{Criterion, ExitCheck, GoalSource, MilestoneState, Proceed, SpecItem};
 use crate::ids::{
     AttemptRef, DecisionId, FindingId, GoalId, HostId, JobId, JudgmentId, MilestoneId, OptionId,
-    PoolId, PrRef, RepoName, RuntimeName, Size, Tags, TaskId, Timestamp,
+    PoolId, PrRef, RepoName, RuntimeName, Size, SurgeryId, Tags, TaskId, Timestamp,
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
     CleanupOf, CloseReason, Conclusion, CoreConfig, DepCause, DirectiveKind, DisarmReason,
-    Disposition, Edge, Effect, Exit, FinishedAttempt, FixOf, Footprint, HostLoad, HostProperties,
-    JobOutcome, KeptPath, KillReason, LastRemoval, LimitSource, Limits, MergeState, Mergeable,
-    PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry, RejectReason,
-    ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RevokeOutcome, RulingRef,
-    RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState, StopScope, TaskClass,
-    TaskKind, TaskSource, TaskState, Tier, Totals, TransitionCause, UnlinkReason, UsageWindow,
-    Work,
+    Disposition, Edge, Effect, EvidenceFrom, Exit, FinishedAttempt, FixOf, Footprint, HostLoad,
+    HostProperties, JobOutcome, KeptPath, KillReason, LastRemoval, LimitSource, Limits, MergeState,
+    Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry,
+    RejectReason, ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict,
+    RevokeOutcome, RulingRef, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState,
+    StopScope, SurgeryOutcome, TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals,
+    TransitionCause, UnlinkReason, UsageWindow, Work,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -185,6 +185,42 @@ pub struct StopSet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopCleared {
     pub scope: StopScope,
+}
+
+// ---------- surgeries (flow 8 §7) ----------
+
+/// `core surgery open`. The core gives both ids, as it gives a task its own.
+/// Direct repairs will add optional fields: a log without them stays readable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurgeryOpened {
+    pub surgery_id: SurgeryId,
+    pub reason: String,
+    /// The ordinary actions that did not help.
+    pub tried: String,
+    /// The bug of an earlier surgery for the same fault, when a person named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<TaskId>,
+    /// `same_as`, or else the task that the core creates for this surgery.
+    pub bug_task: TaskId,
+    /// The repository of factory-core, where a new bug goes.
+    pub repo: RepoName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurgeryClosed {
+    pub surgery_id: SurgeryId,
+    pub outcome: SurgeryOutcome,
+    /// Empty when the person said no more.
+    pub detail: String,
+}
+
+/// Something else showed the fault of an open task, so it gets no task of its
+/// own (flow 11 §4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskEvidenceAdded {
+    pub task_id: TaskId,
+    pub from: EvidenceFrom,
+    pub evidence: Vec<String>,
 }
 
 // ---------- the launch queue ----------

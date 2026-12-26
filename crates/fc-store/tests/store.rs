@@ -639,6 +639,43 @@ async fn a_command_is_checked_on_the_state_after_its_tick() {
     assert_eq!(again, Appended::Duplicate(first.events()[1..].to_vec()));
 }
 
+/// The caller chose its ids before the tick of the command, so the store gives them.
+/// The surgery and its bug are committed together.
+#[tokio::test]
+async fn a_surgery_gets_its_ids_after_the_tick_and_its_bug_in_the_same_commit() {
+    let db = test_db().await;
+    let (mut store, mut state) = started(&db).await;
+    let mut open = async |key: &str, same_as| {
+        let opened = EventBody::SurgeryOpened(SurgeryOpened {
+            surgery_id: SurgeryId(9),
+            reason: "r".into(),
+            tried: "t".into(),
+            same_as,
+            bug_task: TaskId(9),
+            repo: "acme/widgets".into(),
+        });
+        let command = NewEvent::new(Actor::Driver, opened).with_key(key);
+        let appended = store.command(&mut state, T0, command).await.unwrap();
+        let ids = |event: &Event| {
+            if let EventBody::SurgeryOpened(e) = &event.body {
+                Some(format!("{} {}", e.surgery_id, e.bug_task))
+            } else if let EventBody::TaskCreated(e) = &event.body {
+                Some(format!("created {}", e.task_id))
+            } else if let EventBody::TaskEvidenceAdded(e) = &event.body {
+                Some(format!("added to {}", e.task_id))
+            } else {
+                None
+            }
+        };
+        appended.events().iter().filter_map(ids).collect::<Vec<_>>()
+    };
+
+    assert_eq!(open("k1", None).await, ["S-1 T-1", "created T-1"]);
+    assert_eq!(open("k2", None).await, ["S-2 T-2", "created T-2"]);
+    let same = open("k3", Some(TaskId(1))).await;
+    assert_eq!(same, ["S-3 T-1", "added to T-1"]);
+}
+
 const UNSETTLED: &str = "the pass did not settle in 10000 decisions: alert.raised keeps firing";
 
 fn refused(input: &str, reason: &str) -> InputRefused {

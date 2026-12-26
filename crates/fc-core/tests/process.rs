@@ -8,6 +8,7 @@
 )]
 
 use fc_domain::EventBody;
+use fc_domain::payload::RepoEnrolled;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -368,10 +369,11 @@ async fn a_boot_whose_migration_waits_for_a_lock_says_so() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let said = BufReader::new(child.stderr.take().unwrap());
+    let mut said = BufReader::new(child.stderr.take().unwrap()).lines();
     let listening = BufReader::new(child.stdout.take().unwrap());
-    let first_line = tokio::task::spawn_blocking(|| said.lines().next().unwrap().unwrap());
-    let waits = first_line.await.unwrap();
+    let first_line = tokio::task::spawn_blocking(move || (said.next().unwrap().unwrap(), said));
+    // The core writes more lines, so the pipe stays open.
+    let (waits, _said) = first_line.await.unwrap();
     let unlock = "select pg_advisory_unlock($1)";
     other.execute(unlock, &[&MIGRATION_LOCK]).await.unwrap();
     let first_line = tokio::task::spawn_blocking(|| listening.lines().next().unwrap().unwrap());
@@ -430,4 +432,67 @@ async fn a_boot_behind_the_open_pass_of_another_core_says_that_it_waits() {
         "factory-core: the boot waits until another core's open pass ends\n"
     );
     assert!(listening.contains(" listening on "), "{listening}");
+}
+
+/// A person reads it before a fault, and not in the middle of one.
+#[tokio::test]
+async fn the_boot_says_that_a_new_bug_has_no_place_and_what_changes_that() {
+    let db = fc_testkit::test_db().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &db.url);
+    let said = |config: &Path| {
+        let mut child = factory_core()
+            .args(["run", "--config"])
+            .arg(config)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let stderr = child.stderr.take().unwrap();
+        tokio::task::spawn_blocking(move || {
+            let mut listening = String::new();
+            stdout.read_line(&mut listening).unwrap();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(listening.contains(" listening on "), "{listening}");
+            let lines = BufReader::new(stderr).lines().map(Result::unwrap);
+            lines
+                .filter(|line| line.contains("surgery"))
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let unset = said(&config).await.unwrap();
+    let rest = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("factory_repo = \"acme/factory\"\n{rest}")).unwrap();
+    let not_enrolled = said(&config).await.unwrap();
+    db.append(&[EventBody::RepoEnrolled(RepoEnrolled {
+        repo: "acme/factory".into(),
+        integration_branch: "main".into(),
+        installation_id: None,
+        spec_paths: vec![],
+        own: true,
+    })])
+    .await;
+    let enrolled = said(&config).await.unwrap();
+
+    assert_eq!(
+        unset,
+        [
+            "factory-core: no surgery that needs a new bug can be opened: core.toml does not say which repository is \
+          the one of factory-core, and a surgery files a bug there. Put this line above the first \
+          [section] of core.toml, and start the core again: factory_repo = '<owner>/<repo>'"
+        ]
+    );
+    assert_eq!(
+        not_enrolled,
+        [
+            "factory-core: no surgery that needs a new bug can be opened: acme/factory is the factory_repo of \
+          core.toml and is not enrolled, and a surgery files a bug there. Enrol it: core repo add \
+          acme/factory --integration-branch <branch>, or correct the name in core.toml and \
+             start the core again"
+        ]
+    );
+    assert_eq!(enrolled, [""; 0]);
 }

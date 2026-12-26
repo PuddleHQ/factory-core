@@ -7,24 +7,25 @@ use crate::decision::{Decision, Flag};
 use crate::goal::{Goal, Milestone};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
-    RuntimeName, Size, Span, Tags, TaskId, Timestamp,
+    RuntimeName, Size, Span, SurgeryId, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use crate::landing::REVIEW;
 use crate::model::{
     Alert, AttemptReason, BlockedReason, BranchAttestation, Cause, Check, Checkout, CleanupOf,
-    Conclusion, CoreConfig, Effect, Exit, FinishedAttempt, FixOf, Footprint, HostLoad,
-    HostProperties, HostState, JobKind, JobState, KeptPath, KillReason, LandingState, LastRemoval,
-    LimitSource, Limits, MergeState, PoolState, PrecheckRule, Priority, ProbeDownReason, Protocol,
-    QueueEntry, RejectReason, ReleaseCause, Resources, ReviewSubject, RevokeOutcome, RulingRef,
-    RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope, TaskClass, TaskKind,
-    TaskSource, TaskState, Taskless, Tier, Totals, Until, UsageWindow,
+    Conclusion, CoreConfig, Effect, EvidenceFrom, Exit, FinishedAttempt, FixOf, Footprint,
+    HostLoad, HostProperties, HostState, JobKind, JobState, KeptPath, KillReason, LandingState,
+    LastRemoval, LimitSource, Limits, MergeState, PoolState, PrecheckRule, Priority,
+    ProbeDownReason, Protocol, QueueEntry, RejectReason, ReleaseCause, Resources, ReviewSubject,
+    RevokeOutcome, RulingRef, RunningAttempt, RuntimeInfo, SampleSource, StatusState, StopScope,
+    TaskClass, TaskKind, TaskSource, TaskState, Taskless, Tier, Totals, Until, UsageWindow,
 };
 use crate::pace::PacedStart;
 use crate::payload::{
     InputRefused, JudgmentRecorded, LanderDisarm, PrClose, PrHeadAttested, PrObserved, ReviewStatus,
 };
 use crate::rules::reviews;
+use crate::surgery::Surgery;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 58;
+pub const STATE_VERSION: u32 = 59;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -66,6 +67,8 @@ pub struct State {
     pub decisions: BTreeMap<DecisionId, Decision>,
     pub landings: Vec<LandingRecord>,
     pub stops: Vec<Stop>,
+    /// Every surgery of the factory, for ever (flow 8 §7.1).
+    pub surgeries: BTreeMap<SurgeryId, Surgery>,
     pub alerts: Vec<Alert>,
     /// Attempts a host reported that it may not run (refusal 2), each until
     /// the daemon answers its `Kill` (F5-J47).
@@ -418,6 +421,8 @@ pub struct Task {
     pub deps: BTreeMap<TaskId, Until>,
     pub needs: Vec<DecisionId>,
     pub source: TaskSource,
+    /// What showed the fault of the row again after it was created.
+    pub evidence: Vec<EvidenceFrom>,
     /// On a fix row only: what it repairs.
     pub fix_of: Option<FixOf>,
     /// The rulings that the row exists for (F2-J16).

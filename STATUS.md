@@ -142,7 +142,8 @@ recommendation at once. So show the user the list of those first.
 
 | part | what it builds |
 |---|---|
-| R4, R5 | the record of a surgery, and the commands that need one. R5 ends today's `core task unstick` without a surgery, on purpose |
+| R4 | the record of a surgery: `core surgery open`, `close` and `list`. **It needs `factory_repo = "<owner>/<repo>"` at the top of `core.toml`**, and that repo enrolled. The boot and `core status` say so until then. An older binary refuses a config with that line |
+| R5 | the commands that need an open surgery. It ends today's `core task unstick` without a surgery, on purpose |
 | R6, R7 | the marker of a crash loop, and the direct repair |
 | R8 | the first boot of a restored store. **A restored store cannot boot before R8**, and R8 holds every launch and all that was still to be sent to GitHub, except a `disarm` |
 | R9 | the alerts `core-was-down` and `backup-stale`. The only part that raises `RULES_VERSION` |
@@ -320,7 +321,8 @@ says "keep", the driver recommends the default. Ask 1 to 7 first.
 **Decided:** a hard STOP holds every launch, repairs too (2026-12-25, under [Decided](#decided)).
 
 **Two choices of `plan-recovery.md` come later,** with the parts that need them: a copy of `core.toml` beside the dump, without the
-database URL and without any key (recommended: yes), and a surgery while factory-core is not an enrolled repo (recommended: refuse it).
+database URL and without any key (recommended: yes), and a surgery while factory-core is not an enrolled repo (recommended: refuse it.
+Built so in R4, in one place, `surgeries::bug_repo`).
 
 **Five readings change something that the user confirmed, and wait for a yes** (2026-12-22,
 `docs/07-open-questions.md`, "The second review of pull request 23"):
@@ -380,7 +382,7 @@ needs have merged. The units that are done are in the table [above](#done).
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
-| 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema, the lock of one core for one database and `factory-core restore` are built. The boot on a restored database is not. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
+| 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema, the lock of one core for one database, `factory-core restore` and the record of a surgery are built. The boot on a restored database is not. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |

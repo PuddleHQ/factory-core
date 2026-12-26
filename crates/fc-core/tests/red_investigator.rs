@@ -479,8 +479,8 @@ fn a_plan_keeps_to_what_the_task_leaves_to_others() {
     let sent = core.sent(LOOKS, 1);
 
     let page = "- Below the text of the task, `../a1-files/task.txt` says which options were chosen \
-        for it and for other tasks, which questions have no answer, and what is left to other tasks. \
-        An option that was chosen for the task goes before its text. Plan nothing against such an \
+        for it and for other tasks, which questions have no answer, what is left to other tasks, \
+        and which surgeries on the running factory its fault needed. An option that was chosen for the task goes before its text. Plan nothing against such an \
         option, and no step that builds a part which another task has or which waits for an answer. \
         What the head does has to be right by itself: a fault in it, or a test that it lacks, belongs \
         into the plan, also when the file leaves it to another task. When a finding asks only for \
