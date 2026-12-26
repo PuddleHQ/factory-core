@@ -28,9 +28,13 @@ jobs:
           cache-key: checks
       - run: scripts/check.sh advisories
 
+  # Red when a test fails or the coverage is too low. A baseline that can rise is
+  # good news, so the report job tells it and the job stays green.
   coverage-baseline:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      rise: ${{ steps.rise.outputs.rise }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,15 +48,11 @@ jobs:
           # Without a login the runner shares its limit with others and gets a 403.
           GITHUB_TOKEN: ${{ github.token }}
         run: scripts/check.sh test coverage
-      - name: Report a baseline that can rise
+      - name: Look for a baseline that can rise
+        id: rise
         run: |
-          cp scripts/coverage-baseline.json target/cov/baseline-before.json
-          python3 -I scripts/coverage-totals.py target/cov/summary.json scripts/coverage-baseline.json --write
-          if ! git diff --quiet -- scripts/coverage-baseline.json; then
-            git diff -- scripts/coverage-baseline.json
-            echo "::error::the coverage baseline can rise; commit the diff above in a pull request"
-            exit 1
-          fi
+          rise=$(python3 -I scripts/coverage-totals.py target/cov/summary.json scripts/coverage-baseline.json --rise)
+          echo "rise=$rise" | tee -a "$GITHUB_OUTPUT"
 
   # One night tests one part of the mutants (scripts/nightly-mutants.py). The
   # names of the jobs, the summary and the issue say which.
@@ -132,6 +132,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RESULTS: ${{ toJSON(needs) }}
           PART: ${{ needs.mutants-plan.outputs.part }}
+          RISE: ${{ needs.coverage-baseline.outputs.rise }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           again="A fix counts once this part is green: gh workflow run nightly.yml -f part=$PART. It has the same mutants as long as their file, function and change keep their names. For any other, use part=all."
@@ -141,11 +142,13 @@ jobs:
           *) tested="The mutants job had part $PART of the mutants. The other parts were not tested in this run." ;;
           esac
           echo "$tested" >>"$GITHUB_STEP_SUMMARY"
+          [ -z "$RISE" ] || printf '\n%s\n' "$RISE" >>"$GITHUB_STEP_SUMMARY"
           red=$(echo "$RESULTS" | python3 -c 'import json,sys; print(" ".join(k for k, v in json.load(sys.stdin).items() if v["result"] != "success"))')
           for job in $red; do
             title="Nightly red: $job"
             fixed="A fix counts once the next nightly run of the job is green."
             [ "$job" != mutants ] || fixed="$tested $again"
+            [ -z "$RISE" ] || fixed="$fixed Not a fault of this job: $RISE"
             number=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
               --jq "map(select(.title == \"$title\"))[0].number // empty")
             if [ -n "$number" ]; then

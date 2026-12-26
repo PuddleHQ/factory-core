@@ -255,6 +255,11 @@ gives none. A change with too many that hang has to be split.
 tree, in `TMPDIR`. When that is memory (a `tmpfs`), the gate uses
 `~/.cache/factory-core-tmp` instead. The copies once filled 15 GB of memory (#33).
 
+A local run makes 2 copies (`MUTANTS_JOBS`) and builds them without debug
+information (`CARGO_PROFILE_DEV_DEBUG=0`), as the CI jobs do. That took 16 GB in
+all, where 4 copies with it took 129 GB (2026-12-26). The gate starts only when
+the disk has 10 GB free for each copy, or 40 GB for each with debug information.
+
 **A test process has a memory limit.** A mutant can make a loop that adds to a
 string without end. On 2026-12-25 such loops took all the memory of CI runners
 (#150, #151). Each shard ended with "The runner has received a shutdown signal"
@@ -502,7 +507,7 @@ that found it is.
 |---|---|
 | `advisories` | `cargo deny check advisories` over every dependency. A new advisory against a dependency already on `master` lands here, not in every open pull request (a7). |
 | `mutants` | One part of all mutants, sharded; the nights take the parts in turn ([below](#the-nightly-mutants)). It catches a test that grew weaker after the lines it guarded were last changed. |
-| `coverage-baseline` | Runs the tests and coverage on `master`. If the totals can raise the baseline by 0.1 points or more, the job is red and its issue holds the new baseline to commit. |
+| `coverage-baseline` | Runs the tests and coverage on `master`. It is red when a test fails, or when the coverage is below its floors or its baseline. The baseline can rise when the new one, in steps of 0.1 points, leaves at least 0.1 points below the measured totals. That is no fault, so the job stays green. The summary of the run holds the new baseline for a person to commit, and so does each issue that the same run writes for a red job. |
 
 ### The nightly mutants
 

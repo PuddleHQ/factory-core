@@ -3,14 +3,16 @@
 
 Usage:
   python3 -I scripts/coverage-totals.py <summary.json> <baseline.json> --floor-lines N
-      --floor-regions N --wobble W [--base <commit>] [--write]
+      --floor-regions N --wobble W [--base <commit>]
+  python3 -I scripts/coverage-totals.py <summary.json> <baseline.json> --rise
   python3 -I scripts/coverage-totals.py --self-test
 
 summary.json is `cargo llvm-cov report --json --summary-only`. The gate fails when lines or regions
 measure below a floor, or more than `wobble` points below the baseline, or when the baseline file
 at HEAD is lower than at the base commit (nobody reviews a lowered baseline, so it is refused).
-`--write` raises the baseline to the measured totals (rounded down to 0.1); the nightly job runs it
-and opens a pull request.
+`--rise` prints one line when the baseline can rise, and nothing when it cannot. The new baseline
+leaves ROOM points below the measured totals, so that it does not refuse the next changes. The
+nightly job reports the line, and a person commits the new baseline.
 """
 import json
 import math
@@ -18,6 +20,7 @@ import subprocess
 import sys
 
 KEYS = ("lines", "regions")
+ROOM = 0.1
 
 
 def totals(summary_path):
@@ -44,20 +47,26 @@ def verdicts(measured, baseline, old, floors, wobble):
     return errors
 
 
+def rise(measured, baseline):
+    # Rounded first: 98.4 - 0.1 is a little more than 98.3, and other differences are a little less.
+    new = {k: max(baseline[k], math.floor(round((measured[k] - ROOM) * 10, 6)) / 10) for k in KEYS}
+    if new == baseline:
+        return ""
+    return (f"The coverage baseline can rise from {json.dumps(baseline)} to {json.dumps(new)}: "
+            f"lines measure {measured['lines']:.2f}% and regions {measured['regions']:.2f}%. "
+            "Commit it in scripts/coverage-baseline.json.")
+
+
 def main(argv):
     summary, baseline_path = argv[0], argv[1]
-    opts = dict(zip(argv[2::2], argv[3::2]))
-    write = "--write" in argv
     measured = totals(summary)
-    if write:
-        new = {k: math.floor(measured[k] * 10) / 10 for k in KEYS}
-        old = json.load(open(baseline_path))
-        raised = {k: max(new[k], old[k]) for k in KEYS}
-        json.dump(raised, open(baseline_path, "w"), indent=2)
-        open(baseline_path, "a").write("\n")
-        print(f"coverage baseline: {old} -> {raised}")
-        return 0
     baseline = json.load(open(baseline_path))
+    if argv[2:] == ["--rise"]:
+        line = rise(measured, baseline)
+        if line:
+            print(line)
+        return 0
+    opts = dict(zip(argv[2::2], argv[3::2]))
     floors = {"lines": float(opts["--floor-lines"]), "regions": float(opts["--floor-regions"])}
     old = base_baseline(opts.get("--base", ""), baseline_path)
     errors = verdicts(measured, baseline, old, floors, float(opts["--wobble"]))
@@ -83,6 +92,19 @@ def self_test():
         got = len(verdicts(measured, baseline, old, floors, 0.05))
         if got != want:
             failures.append(f"{measured} vs {baseline} (old {old}): {got} errors, wanted {want}")
+    # The totals of the night of 2026-12-26 are the first: a rise would have left 0.03 points.
+    now = {"lines": 99.5, "regions": 98.2}
+    for measured, want in [
+        ({"lines": 99.55, "regions": 98.33}, None),
+        ({"lines": 99.55, "regions": 98.39}, None),
+        ({"lines": 99.55, "regions": 98.4}, {"lines": 99.5, "regions": 98.3}),
+        ({"lines": 99.7, "regions": 98.33}, {"lines": 99.6, "regions": 98.2}),
+        ({"lines": 99.0, "regions": 98.65}, {"lines": 99.5, "regions": 98.5}),
+        ({"lines": 99.0, "regions": 97.0}, None),
+    ]:
+        line = rise(measured, now)
+        if (f" to {json.dumps(want)}:" not in line) if want else line:
+            failures.append(f"a rise from {now} at {measured}: {line!r}, wanted {want}")
     for f in failures:
         print(f"coverage-totals self-test: {f}", file=sys.stderr)
     if failures:
