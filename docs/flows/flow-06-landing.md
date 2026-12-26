@@ -2977,9 +2977,11 @@ it.
   row links already is taken over whatever its base, and P2 then refuses it. Rejected: a second PR into
   the integration branch, because the row would have two and launch once more. With another open PR of the
   branch into another base, the core creates one of its own.
-- **F6-J150** (2026-12-24): a kill point in the life of a job names the kind of the job, `worker:` or
-  `review:`. The points of a PR name none. The daemon has five points of its own, for a review only,
-  because each of them is about a judged head or has a test for a worker already. Like those of the
+- **F6-J150** (2026-12-24): a kill point in the life of a job names the kind of the job, as `worker:` or
+  `review:`. The points of a PR name none. The daemon has nine points of its own. Five are for a review
+  only, because each of them is about a judged head or has a test for a worker already. Four are for a
+  worker or a drafter that the daemon places (2026-12-26): its worktree is there and its record does not
+  say so yet, or no process is there yet. Like those of the
   core they are compiled in and do nothing until `FC_KILL_AT` names one. Rejected: a point that counts its hits, as
   `turn-after-commit:2`, because the number changes with the script of the worker.
 - **F6-J151** (2026-12-24): the daemon places no attempt while an earlier attempt of the same job still
