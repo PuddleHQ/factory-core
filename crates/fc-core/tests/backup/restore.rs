@@ -839,7 +839,8 @@ async fn a_session_that_somebody_ends_leaves_it_unknown_whether_the_database_is_
     assert_eq!(end, can_be_made(why));
 }
 
-/// Another restore of the same second has the temporary name.
+/// Another restore of the same second has the temporary name. When the answer to
+/// `create database` got lost, the message would give that one to drop.
 #[tokio::test]
 async fn a_database_that_this_run_did_not_make_is_not_given_to_drop() {
     let site = Site::new().await;
@@ -849,7 +850,7 @@ async fn a_database_that_this_run_did_not_make_is_not_given_to_drop() {
     let end = restore_at_0(&site, &site.rig.db.url).await;
 
     let error = format!(
-        "the new database is not made: postgres: db error: ERROR: database \"{AT_0}\" already exists"
+        "the database {AT_0} exists, so another restore into new began in this second. Run it again"
     );
     assert_eq!(end, error);
     assert_eq!(site.databases().await, [site.rig.db.name.as_str(), AT_0]);
@@ -891,17 +892,47 @@ async fn a_rename_that_nobody_can_ask_about_leaves_the_end_unknown() {
     let for_good = async |cut: &Cut, _: &_| cut.for_good();
     let (end, there) = cut_while_postgres_is_at(&mut site, "alter database", for_good).await;
 
-    assert_eq!(
-        end,
-        format!(
-            "postgres: connection closed. It is not known how the restore ended: postgres: \
-             {GONE}. If the database new is there with the table restore_pending, the \
-             restore is done. If {AT_0} is there, nothing is restored, and this drops it: drop \
-             database \"{AT_0}\";"
-        )
-    );
+    assert_eq!(end, not_known(GONE, &site));
     assert_eq!(there, [site.rig.db.name.as_str(), "new"]);
     site.assert_restored("new", &log).await;
+}
+
+fn not_known(why: &str, site: &Site) -> String {
+    let dump = site.dump.file_name().unwrap().display();
+    format!(
+        "postgres: connection closed. It is not known how the restore ended: postgres: {why}. \
+         Postgres can still be at the rename. Once it is not: if the newest row of the table \
+         restore_pending in the database new names {dump}, the restore is done. If not, nothing is \
+         restored. If {AT_0} is there then, this drops it: drop database \"{AT_0}\";"
+    )
+}
+
+/// The rename waits at a lock when the connection breaks, and somebody cancels the
+/// drop that waits behind it. The rename comes through after that.
+#[tokio::test]
+async fn a_drop_that_is_cancelled_behind_the_rename_leaves_the_end_unknown() {
+    let mut site = Site::new().await;
+    let log = site.rig.log().await;
+
+    let cancel = async |cut: &Cut, watcher: &Client| {
+        cut.now();
+        let sql = "select pg_cancel_backend(pid) from pg_stat_activity
+                   where query like 'drop database%' and wait_event_type = 'Lock'";
+        let cancelled = async || !watcher.query(sql, &[]).await.unwrap().is_empty();
+        until("drop to cancel", cancelled).await;
+        // Else the lock can be free before the drop takes notice.
+        until("end of the drop", async || !cancelled().await).await;
+    };
+    let (end, there) = cut_while_postgres_is_at(&mut site, "alter database", cancel).await;
+
+    let why = "db error: ERROR: canceling statement due to user request";
+    assert_eq!(end, not_known(why, &site));
+    assert_eq!(there, [site.rig.db.name.as_str(), "new"]);
+    site.assert_restored("new", &log).await;
+    let newest = "select dump_ref from restore_pending order by restored_at desc limit 1";
+    let row = connect(&site.url_of("new")).await;
+    let row = row.query_one(newest, &[]).await.unwrap();
+    assert_eq!(row.get::<_, &str>(0), site.dump.file_name().unwrap());
 }
 
 /// Before the rename the end is known, also when Postgres is gone for good.
