@@ -359,7 +359,7 @@ needs have merged. The units that are done are in the table [above](#done).
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
-| 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap and `factory-core dump` are built. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
+| 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema and the lock of one core for one database are built. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
 | 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |

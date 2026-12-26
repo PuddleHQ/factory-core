@@ -141,6 +141,77 @@ async fn a_postgres_outage_costs_one_restart_and_the_result_of_the_run_is_applie
     fc_testkit::assert_replays(&mut h.db.store().await).await;
 }
 
+/// F8-J19. A second core on the database of a core that runs, as an orphan and
+/// its restart are. The first one dies without a word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_core_waits_and_says_so_until_the_first_one_is_gone() {
+    let db = fc_testkit::test_db().await;
+    let (name, url) = (db.name.clone(), db.url.clone());
+    let mut first = Harness::on(db);
+    let mut second = Harness::on(fc_testkit::TestDb { name, url });
+    first.start(None).await;
+
+    let logged = second.spawn(None);
+    wait_for("second try", &second, async |h| {
+        h.log().lines().count() >= 2
+    })
+    .await;
+    let waiting = second.log();
+    let during = first.events().await;
+    first
+        .cli(&["repo", "add", REPO, "--integration-branch", "master"])
+        .await
+        .unwrap();
+    first.stop().await;
+    second.wait_up(logged, None).await;
+
+    for (line, secs) in waiting.lines().zip([1, 2]) {
+        let start = format!(
+            "factory-core: the boot waits for Postgres, and tries again in {secs} s: \
+             another core holds this database, with process "
+        );
+        assert!(line.starts_with(&start), "{line}");
+    }
+    assert_eq!((boots(&during), boots(&second.events().await)), (1, 2));
+    second.stop().await;
+    fc_testkit::assert_replays(&mut second.db.store().await).await;
+}
+
+/// F8-J19. The core ends at once, and not at its next pass, which would find
+/// only that the connection is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_whose_connection_ends_does_not_go_on_without_the_lock() {
+    let mut h = Harness::on(fc_testkit::test_db().await);
+    h.start(None).await;
+    let (client, connection) = tokio_postgres::connect(&h.db.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let ended = client
+        .execute(
+            "select pg_terminate_backend(pid) from pg_locks
+             where locktype = 'advisory' and granted
+               and database = (select oid from pg_database where datname = current_database())",
+            &[],
+        )
+        .await
+        .unwrap();
+    h.wait_exit().await;
+
+    assert_eq!(ended, 1);
+    let log = h.log();
+    assert_eq!(
+        log.lines().last(),
+        Some(
+            "factory-core: the event store failed, stopping: postgres: db error: \
+             FATAL: terminating connection due to administrator command"
+        ),
+        "{log}"
+    );
+    h.start(None).await;
+    assert_eq!(boots(&h.events().await), 2);
+}
+
 #[test]
 fn the_waits_for_postgres_double_from_1_s_to_30_s_and_stay_there() {
     let waits = [0, 1, 2, 3, 4, 5, 6, 40, u32::MAX].map(|failed| retry_after(failed).as_secs());

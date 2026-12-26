@@ -206,6 +206,10 @@ async fn run(
         } else {
             tokio::select! {
                 biased;
+                // The next pass would find out too, up to TICK_S later. Without
+                // the lock another core can boot meanwhile, and both would call
+                // GitHub (F8-J19).
+                Some(error) = store.connection_ended() => fatal(&error),
                 request = inbox.recv() => match request {
                     Some(request) => Some(request),
                     None => return,

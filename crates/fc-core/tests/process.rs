@@ -148,6 +148,46 @@ async fn a_database_that_refuses_the_core_for_good_fails_the_start() {
     }
 }
 
+/// The previous binary, started again after a newer one has migrated.
+#[tokio::test]
+async fn a_schema_of_a_newer_version_fails_the_start_and_nothing_is_recorded() {
+    let db = fc_testkit::test_db().await;
+    let (client, connection) = tokio_postgres::connect(&db.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute("insert into schema_migrations (version) values (2)")
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &db.url);
+
+    let run = tokio::process::Command::from({
+        let mut command = factory_core();
+        command.args(["run", "--config"]).arg(&config);
+        command
+    })
+    .kill_on_drop(true)
+    .output();
+    // A core that goes on would serve for ever.
+    let out = tokio::time::timeout(Duration::from_secs(60), run)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (
+            Some(1),
+            "factory-core: the database has schema 2, and this version knows schema 1 at most: \
+             run the version that made it, or a newer one\n"
+                .into()
+        )
+    );
+    assert_eq!(db.store().await.load_events().await.unwrap(), []);
+}
+
 /// The error of `toml` shows the whole line.
 #[test]
 fn a_config_that_does_not_parse_fails_the_start_without_showing_the_line() {

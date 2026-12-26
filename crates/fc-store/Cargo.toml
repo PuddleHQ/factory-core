@@ -15,6 +15,7 @@ tokio-stream.workspace = true
 
 [dev-dependencies]
 fc-testkit.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
 
 [lints]
 workspace = true

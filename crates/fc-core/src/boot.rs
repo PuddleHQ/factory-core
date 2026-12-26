@@ -30,7 +30,8 @@ pub async fn migrate(store: &mut Store) -> Result<(), StoreError> {
 
 /// Connects to Postgres, and waits for it without a limit (F8-J2): a core that
 /// exited here would reach the start limit of its supervisor within minutes,
-/// and stay down after an outage.
+/// and stay down after an outage. It waits the same way for another core that
+/// holds the database (F8-J19).
 ///
 /// # Errors
 ///
@@ -38,7 +39,8 @@ pub async fn migrate(store: &mut Store) -> Result<(), StoreError> {
 pub async fn connect(url: &str) -> Result<Store, StoreError> {
     let mut failed = 0;
     loop {
-        let why = match tokio::time::timeout(ANSWER_WITHIN, Store::connect(url)).await {
+        let tried = tokio::time::timeout(ANSWER_WITHIN, Store::connect_as_core(url)).await;
+        let why = match tried {
             Ok(Ok(store)) => return Ok(store),
             Ok(Err(error)) if error.refuses_the_connection() => return Err(error),
             Ok(Err(error)) => error.to_string(),
