@@ -264,6 +264,8 @@ pub struct Decision {
     pub fundamental: Option<Mark>,
     pub irreversible: Option<Mark>,
     pub ruling: Option<Ruling>,
+    /// Each ruling that one with another option replaced, the oldest first (§7).
+    pub replaced: Vec<Ruling>,
     /// Each time that it waited for a task, the oldest first.
     pub holds: Vec<Hold>,
     pub dates: Dates,
@@ -334,7 +336,7 @@ pub enum HoldCause {
     TriggerMoved,
 }
 
-/// How a hold ended (§10). The unit that replaces a ruling adds `ruling-replaced`.
+/// How a hold ended (§10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReleaseOutcome {
@@ -342,6 +344,8 @@ pub enum ReleaseOutcome {
     Done,
     /// The task ended, and nobody does its work.
     Dropped,
+    /// The task belongs to a replaced ruling, and no one task has its work.
+    RulingReplaced,
     /// The task has come to wait for this decision.
     Cycle,
 }
@@ -700,22 +704,31 @@ impl Decision {
     /// Makes an option of a posted draft the ruling. One that is the ruling
     /// already keeps its number and what carries it (F2-J31).
     pub(crate) fn rule(&mut self, draft_no: u32, option_id: &OptionId, source: RulingSource) {
-        match &mut self.ruling {
-            Some(same) if same.option_id == *option_id => {
-                same.source = source;
-                same.suspended = false;
-            }
-            other => {
-                *other = Some(Ruling {
-                    ruling_no: other.as_ref().map_or(1, |old| old.ruling_no + 1),
-                    option_id: option_id.clone(),
-                    draft_no,
-                    source,
-                    carried_by: None,
-                    suspended: false,
-                });
-            }
+        if let Some(same) = &mut self.ruling
+            && same.option_id == *option_id
+        {
+            same.source = source;
+            same.suspended = false;
+            return;
         }
+        self.replaced.extend(self.ruling.take());
+        self.ruling = Some(Ruling {
+            ruling_no: self.replaced.last().map_or(1, |old| old.ruling_no + 1),
+            option_id: option_id.clone(),
+            draft_no,
+            source,
+            carried_by: None,
+            suspended: false,
+        });
+    }
+
+    /// Ruling `ruling_no`, once the one that replaced it is carried out. Until then the
+    /// pass has not made the rows that its work goes to.
+    pub(crate) fn replaced(&self, ruling_no: u32) -> Option<&Ruling> {
+        let next = self.ruling.as_ref();
+        let is_settled = next.is_none_or(|next| next.carried_by.is_some());
+        let mut replaced = self.replaced.iter().filter(|_| is_settled);
+        replaced.find(|old| old.ruling_no == ruling_no)
     }
 
     /// Orders the next draft, which follows an order of `by`. Returns its number.
@@ -735,7 +748,9 @@ impl Decision {
         let by = self.holds.last().and_then(|hold| hold.why.by());
         let draft_no = match outcome {
             ReleaseOutcome::Done => Some(self.order_a_draft(by, now)),
-            ReleaseOutcome::Dropped | ReleaseOutcome::Cycle => None,
+            ReleaseOutcome::Dropped | ReleaseOutcome::RulingReplaced | ReleaseOutcome::Cycle => {
+                None
+            }
         };
         if let Some(hold) = self.holds.last_mut() {
             hold.released = Some(Released {

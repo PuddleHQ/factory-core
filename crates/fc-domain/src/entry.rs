@@ -689,8 +689,14 @@ impl<'s> Check<'s> {
             let edge = self.state.edge_state(*task_id, Until::Done);
             edge == EdgeState::Lost
         };
-        let is_lost = ends_at.iter().any(is_lost);
-        is_lost.then_some("has ended without its work, and no other task does it")
+        let lost = ends_at.into_iter().find(is_lost)?;
+        Some(if self.state.replaced_in_words(lost).is_none() {
+            "has ended without its work, and no other task does it"
+        } else if lost == task_id {
+            "worked for an option that another one replaced, and no task does its work now"
+        } else {
+            "left its work to a task of an option that another one replaced, and no task does it now"
+        })
     }
 
     /// Whether the rows take the place of a `research` task. The tasks that wait for

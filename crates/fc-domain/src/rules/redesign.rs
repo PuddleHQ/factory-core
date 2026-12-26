@@ -3,15 +3,15 @@
 //! option that is chosen take the place of the task.
 
 use super::raise::new_ids;
-use super::{Batch, cancelled_jobs, investigator, landing, repair_holds, rounds};
+use super::{Batch, cancelled_jobs, investigator, landing, old_rulings, repair_holds, rounds};
 use crate::decision::{
     ClosedAs, Decision, DecisionSource, DecisionSubject, Whose, WordList, Words, listed,
 };
 use crate::event::EventBody;
 use crate::ids::{DecisionId, PrRef, TaskId};
 use crate::model::{
-    Alert, AlertKind, BlockedReason, CloseReason, DropReason, LandingState, Subject, TaskState,
-    TransitionCause,
+    Alert, AlertKind, BlockedReason, CloseReason, DepCause, DropReason, LandingState, Subject,
+    TaskState, TransitionCause,
 };
 use crate::payload::{DecisionClosed, DecisionRaised, JudgmentRecorded};
 use crate::state::{LandingRecord, State, Task};
@@ -117,9 +117,16 @@ impl Redesign<'_> {
 
 /// Raises the decision about the first task that needs a redesign, and blocks the task.
 /// The row that repairs its pull request ends: whatever is chosen, that pull request
-/// does not land.
+/// does not land. A task of a replaced ruling is dropped instead, because the option that
+/// applies now has its work (flow 2 §7.1).
 pub(crate) fn raise(state: &State) -> Batch {
     let due = rounds::redesign(state).or_else(|| of_dead_runs(state));
+    let dropped = due
+        .as_ref()
+        .and_then(|due| old_rulings::dropped(state, due.owner));
+    if let Some(dropped) = dropped {
+        return dropped;
+    }
     let batch = due.zip(new_ids(state).next());
     batch.map_or_else(Batch::new, |(redesign, id)| raised(state, &redesign, id))
 }
@@ -173,7 +180,7 @@ fn of_dead_runs(state: &State) -> Option<Redesign<'_>> {
 /// Each pull request of the row, also one that it lost by a close. Whether the core saw
 /// that somebody closed it and opened it again depends on when it looked, so nothing else
 /// may depend on that.
-fn prs<'s>(state: &'s State, row: &'s Task) -> impl Iterator<Item = &'s LandingRecord> {
+pub(super) fn prs<'s>(state: &'s State, row: &'s Task) -> impl Iterator<Item = &'s LandingRecord> {
     let records = state.landings.iter();
     records.filter(|record| record.task_id == row.task_id)
 }
@@ -188,12 +195,15 @@ fn subject<'s>(state: &'s State, decision: &Decision) -> Option<&'s Task> {
 }
 
 /// Closes a redesign whose task has ended: a person dropped it or merged its pull
-/// request. That of the user stays open, and one with no rating yet can still become
-/// the user's (flow 2 §8.1). One that another row needs stays, because that row would
-/// start without an answer.
+/// request, or another option replaced the one that it was for. That of the user stays
+/// open, and one with no rating yet can still become the user's (flow 2 §8.1). One that
+/// another row needs stays, because that row would start without an answer.
 pub(crate) fn close(state: &State) -> Batch {
     let closed = state.decisions.values().find_map(|decision| {
         let closed_as = match subject(state, decision)?.state {
+            TaskState::Dropped {
+                reason: DropReason::RulingReplaced { .. },
+            } => ClosedAs::RulingReplaced,
             TaskState::Dropped { .. } => ClosedAs::OriginalDropped,
             TaskState::Done { .. } => ClosedAs::OriginalDone,
             TaskState::Queued { .. }
@@ -252,6 +262,22 @@ pub(crate) fn needed_by_nobody(id: &DecisionId) -> String {
         "So no task needs an answer to {id}. Only the user can withdraw it: `core decision \
          withdraw {id} --reason <why>`"
     )
+}
+
+/// Why a person can want a pull request of the row that the core closes.
+pub(super) fn why_wanted(state: &State, row: &Task, record: &LandingRecord) -> Option<String> {
+    if record.head_sha.is_empty() {
+        // Before GitHub shows a pull request that was linked, nobody knows its head.
+        None
+    } else if !is_of_a_run(state, row, record) {
+        Some(format!(
+            "no run of {} or of its repairs reported {}, so it can be the work of a person",
+            row.task_id, record.head_sha
+        ))
+    } else {
+        let again = "somebody opened this pull request again after a close";
+        is_reopened(row, record).then(|| again.to_owned())
+    }
 }
 
 /// Whether the row lost the pull request by a close. One that is open was then opened
@@ -314,19 +340,8 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
     let about = state.decisions.values();
     let about = about.filter_map(|decision| Some((decision, subject(state, decision)?)));
     about.flat_map(move |(decision, row)| {
-        // Before GitHub shows a pull request that was linked, nobody knows its head.
-        let shown = prs(state, row).filter(|record| !record.head_sha.is_empty());
-        shown.filter_map(move |record| {
-            let why = if !is_of_a_run(state, row, record) {
-                format!(
-                    "no run of {} or of its repairs reported {}, so it can be the work of a person",
-                    row.task_id, record.head_sha
-                )
-            } else if is_reopened(row, record) {
-                "somebody opened this pull request again after a close".to_owned()
-            } else {
-                return None;
-            };
+        prs(state, row).filter_map(move |record| {
+            let why = why_wanted(state, row, record)?;
             let what = what_becomes_of(state, decision, row, record)?;
             Some(Alert {
                 kind: AlertKind::PrPushed,
@@ -358,7 +373,10 @@ fn what_becomes_of(
     }
     let is_closed = record.state == LandingState::Closed && record.closed_at.is_some();
     let done = if is_closed { "closed" } else { "closes" };
-    let (rows, _) = state.successors(row)?;
+    let (rows, cause) = state.successors(row)?;
+    if cause == DepCause::RulingReplaced {
+        return None;
+    }
     let at_work = |id: &&TaskId| {
         let row = state.tasks.get(*id);
         row.is_some_and(|row| !row.state.is_terminal())

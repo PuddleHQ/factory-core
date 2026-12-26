@@ -1644,7 +1644,8 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   that PR once, with the reason of the first poll that failed. A later poll
   that fails for another reason records nothing, so the alert does not end and
   start again. The landing record keeps its last observation, and the alert
-  `pr-unreadable` names the PR until an observation of it is recorded again. An
+  `pr-unreadable` names the PR until an observation of it is recorded again. For
+  the row of a replaced ruling it says that `core task drop` ends the row (F2-J164). An
   error with no path, or with a path that names no tracked PR, fails the whole
   poll.
   - **No read is no fact.** A PR that an answer does not hold was not read. The
@@ -1848,7 +1849,7 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   |---|---|
   | all but the last | a restart of the core, which is how a new token or a new config comes in; `core effect retry --reason <text>` |
   | the arm | a new head, or a head that turns green again: that is a new arm |
-  | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98). Once its job started, the request that was given up holds the row no more (**judgment**, F6-J189) |
+  | the pull request | `core task unstick`, whose worker job brings a new result: `unstick` takes a `running` task when this alert stands for its PR (extends J98). Once its job started, the request that was given up holds the row no more (**judgment**, F6-J189). The row of a replaced ruling gets no new run: `core task drop` ends it, and the alert says so (F2-J164) |
   | the `review` status of a head | a new head, when that has its own verdict. `core task unstick` brings one: it takes a `running` task when this alert stands for the head of its PR (**judgment**, F6-J44) |
   | the `review` status of a queue commit | a new queue commit. The queue takes an entry out whose required check does not come in time, and the PR is then `queue-failed` (§5), which `unstick` takes |
   | the close of a pull request | the end of that pull request on GitHub. When somebody closes it there, or it merges, the core only has to read it (F6-J142) |
@@ -2252,7 +2253,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm`, `disarm` or `post-status`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
 | `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
 | `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-merged-elsewhere` (F6-J186), `pr-pushed` (F6-J196), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-merged-elsewhere` (F6-J186), `pr-pushed` (F6-J196), `pr-closed` (F2-J166), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that

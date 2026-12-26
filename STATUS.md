@@ -380,7 +380,7 @@ needs have merged. The units that are done are in the table [above](#done).
 | # | unit | builds | needs |
 |---|---|---|---|
 | 10 | `decisions` | flow 2 §1 to §6, §8 and §9: raise, draft, gate, judge, carry, the driver's commands and the two views; in flow 4 the filter on decisions in force and the `judge` gate. Only the proof, D13, is left | in work |
-| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2 | in work |
+| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. What becomes of the tasks, edges and holds of an old option is built, and nothing can replace a ruling yet | in work |
 | 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22. An exit check that asks a question on every run needs a cap | 7, 10 |
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |

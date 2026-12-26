@@ -128,7 +128,11 @@ impl Walk {
                 } => to.0,
                 TaskState::Done { finished_by: None }
                 | TaskState::Dropped {
-                    reason: DropReason::User | DropReason::PrClosed | DropReason::Redesign,
+                    reason:
+                        DropReason::User
+                        | DropReason::PrClosed
+                        | DropReason::Redesign
+                        | DropReason::RulingReplaced { .. },
                 }
                 | TaskState::Queued { .. }
                 | TaskState::Running

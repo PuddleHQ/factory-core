@@ -627,13 +627,20 @@ fn apply_worker(
                     format!("duplicate of {of_task}, which is not another task"),
                 );
             }
-            if state.is_followed_by(*of_task, task.task_id) {
+            // Nobody would do the work of the row once that of the old option is undone.
+            let followed_by = state.followed_by(*of_task);
+            let is_old = |task_id: &TaskId| state.replaced_in_words(*task_id).is_some();
+            let why = if followed_by.iter().any(is_old) {
+                let gone = state.gone_with_an_option(*of_task);
+                Some(format!("{gone}, so its work does not stay"))
+            } else {
+                let is_its_own = followed_by.contains(&task.task_id);
+                is_its_own.then(|| format!("ended because {} does its work", task.task_id))
+            };
+            if let Some(why) = why {
                 return refuse(
                     ResultRefusal::UnknownTask,
-                    format!(
-                        "duplicate of {of_task}, which ended because {} does its work",
-                        task.task_id
-                    ),
+                    format!("duplicate of {of_task}, which {why}"),
                 );
             }
             Some(transition(

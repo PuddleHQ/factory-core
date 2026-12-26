@@ -15,18 +15,18 @@ use std::slice;
 pub(crate) enum EdgeState {
     Met,
     Waiting,
-    /// Other tasks do the work now: after a redesign each row of its option, and
-    /// else one.
+    /// Other tasks do the work now: each row of the option after a redesign or for a
+    /// row of a replaced ruling, and else one.
     Moves {
         to: Vec<TaskId>,
         cause: DepCause,
     },
-    /// The task ended and nobody does its work. Only a person can end this
-    /// wait.
+    /// Nobody does the work of the task: it ended, or belongs to a replaced ruling and
+    /// has no successor. Only a person can end this wait.
     Lost,
 }
 
-/// The task that does the work of an ended one. After a redesign it is the first of
+/// The task that an ended one names for its work. After a redesign it is the first of
 /// several, and [`State::successors`] has them all.
 fn successor(task: &Task) -> Option<(&TaskId, DepCause)> {
     match &task.state {
@@ -35,7 +35,11 @@ fn successor(task: &Task) -> Option<(&TaskId, DepCause)> {
             reason: DropReason::DuplicateOf { task_id },
         } => Some((task_id, DepCause::Duplicate)),
         TaskState::Dropped {
-            reason: DropReason::User | DropReason::PrClosed | DropReason::Redesign,
+            reason:
+                DropReason::User
+                | DropReason::PrClosed
+                | DropReason::Redesign
+                | DropReason::RulingReplaced { .. },
         }
         | TaskState::Queued { .. }
         | TaskState::Running
@@ -58,13 +62,17 @@ impl State {
         let Some(task) = self.tasks.get(&dep) else {
             return EdgeState::Lost;
         };
+        // An `ended` edge waits for the end of the row, and not for its work.
+        let moves = |cause| until == Until::Done || cause != DepCause::RulingReplaced;
         if let Some((to, cause)) = self.successors(task)
+            && moves(cause)
             && !self.goes_round(dep)
         {
-            let to = to.to_vec();
             return EdgeState::Moves { to, cause };
         }
         match (&task.state, until) {
+            // The undo of the ruling takes the work back, also of one that is `done`.
+            (_, Until::Done) if self.is_of_a_replaced_ruling(task) => EdgeState::Lost,
             (TaskState::Done { finished_by: None }, Until::Done) => EdgeState::Met,
             // With a `finished_by`, its successors go round.
             (TaskState::Done { .. } | TaskState::Dropped { .. }, Until::Done) => EdgeState::Lost,
@@ -85,10 +93,15 @@ impl State {
         }
     }
 
-    /// Every task that does the work of an ended one: all rows of the option that the
-    /// redesign of that task carried out (flow 4 §2), or else one.
-    pub(crate) fn successors<'s>(&'s self, task: &'s Task) -> Option<(&'s [TaskId], DepCause)> {
-        let (first, cause) = successor(task)?;
+    /// Every task that does the work of another one: the one that it names, or all rows of
+    /// the option that its redesign carried out (flow 4 §2). For a row of a replaced
+    /// ruling that names none, whatever its state, all rows of the option that applies now
+    /// (flow 2 §7.2).
+    pub(crate) fn successors(&self, task: &Task) -> Option<(Vec<TaskId>, DepCause)> {
+        let Some((first, cause)) = successor(task) else {
+            let rows = self.rows_of_the_new_options(task);
+            return (!rows.is_empty()).then_some((rows, DepCause::RulingReplaced));
+        };
         let of_the_option = || {
             let TaskSource::Decision { decision_id, .. } = &self.tasks.get(first)?.source else {
                 return None;
@@ -101,12 +114,26 @@ impl State {
             }
         };
         let to = of_the_option().unwrap_or_else(|| slice::from_ref(first));
-        Some((to, cause))
+        Some((to.to_vec(), cause))
     }
 
-    fn successors_of(&self, task_id: TaskId) -> &[TaskId] {
+    /// The rows that carry out each decision of which another option replaced the one
+    /// that `row` follows, in the order of their ids.
+    fn rows_of_the_new_options(&self, row: &Task) -> Vec<TaskId> {
+        let mut rows = BTreeSet::new();
+        for (decision, _) in self.replaced_rulings(row) {
+            let ruling = decision.ruling.as_ref();
+            let carried_by = ruling.and_then(|ruling| ruling.carried_by.as_ref());
+            if let Some(CarriedBy::Tasks { tasks }) = carried_by {
+                rows.extend(tasks);
+            }
+        }
+        rows.into_iter().collect()
+    }
+
+    fn successors_of(&self, task_id: TaskId) -> Vec<TaskId> {
         let to = self.tasks.get(&task_id).and_then(|it| self.successors(it));
-        to.map_or(&[], |(to, _)| to)
+        to.map_or_else(Vec::new, |(to, _)| to)
     }
 
     /// `task_id`, and every task that its work went to, over any number of steps, in
@@ -117,7 +144,7 @@ impl State {
         let mut seen = BTreeSet::from([task_id]);
         let mut at = 0;
         while let Some(next) = found.get(at) {
-            let next = self.successors_of(*next).iter().copied();
+            let next = self.successors_of(*next).into_iter();
             found.extend(next.filter(|to| seen.insert(*to)));
             at += 1;
         }
@@ -137,8 +164,8 @@ impl State {
             return *is_open;
         }
         walked.insert(task_id, true);
-        let mut next = self.successors_of(task_id).iter();
-        let is_met = next.any(|to| self.meets_a_circle(*to, walked));
+        let mut next = self.successors_of(task_id).into_iter();
+        let is_met = next.any(|to| self.meets_a_circle(to, walked));
         walked.insert(task_id, false);
         is_met
     }
@@ -146,16 +173,25 @@ impl State {
     /// The task that a hold on `task_id` ends at: `task_id` itself, or the last of
     /// its successors, by the first one after a redesign (flow 2 §2). When they go round,
     /// it is one of the circle, and [`State::edge_state`] says `Lost` for each of those.
-    pub(crate) fn last_successor(&self, task_id: TaskId) -> TaskId {
+    ///
+    /// `None` when they lead to a row of a replaced ruling that has no successor or more
+    /// than one: no single task has the work then.
+    pub(crate) fn last_successor(&self, task_id: TaskId) -> Option<TaskId> {
         let mut seen = BTreeSet::new();
         let mut last = task_id;
-        while seen.insert(last) {
-            let Some((to, _)) = self.tasks.get(&last).and_then(successor) else {
-                break;
+        while seen.insert(last)
+            && let Some(task) = self.tasks.get(&last)
+        {
+            last = match successor(task) {
+                Some((to, _)) => *to,
+                None if !self.is_of_a_replaced_ruling(task) => break,
+                None => match self.rows_of_the_new_options(task)[..] {
+                    [only] => only,
+                    _ => return None,
+                },
             };
-            last = *to;
         }
-        last
+        Some(last)
     }
 
     /// What each `research` row found out that `row` waited for, in the order of
@@ -164,11 +200,6 @@ impl State {
     pub fn findings_for<'a>(&'a self, row: &'a Task) -> impl Iterator<Item = (&'a Task, &'a str)> {
         let waited_for = row.deps.keys().filter_map(|dep| self.tasks.get(dep));
         waited_for.filter_map(|dep| Some((dep, dep.brief.findings.as_deref()?)))
-    }
-
-    /// Whether `to` is `from`, or one of its successors.
-    pub(crate) fn is_followed_by(&self, from: TaskId, to: TaskId) -> bool {
-        self.followed_by(from).contains(&to)
     }
 
     /// The tasks of the row's edges that are not met.

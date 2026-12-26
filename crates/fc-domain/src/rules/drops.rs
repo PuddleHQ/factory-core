@@ -15,7 +15,8 @@ impl State {
     /// one waits or runs: the tick of the drop can create that one. It has no
     /// live attempt, no pull request that the core still opens, and none that it
     /// lost at a close and that somebody opened again (F4-J45): the core closes
-    /// neither. A refusal says what to do first.
+    /// neither. For a row of a replaced ruling it closes both, so that row is taken once
+    /// there is no pull request that a person can close. A refusal says what to do first.
     pub(crate) fn can_drop(&self, task_id: TaskId) -> Result<(), Refused> {
         let Some(task) = self.tasks.get(&task_id) else {
             return Err(Refused(format!("{task_id} is not a task")));
@@ -31,23 +32,35 @@ impl State {
         let why = match (&task.state, open().next()) {
             (TaskState::Done { .. }, _) => format!("{task_id} is done already"),
             (TaskState::Dropped { .. }, _) => format!("{task_id} is dropped already"),
+            // Nobody needs its work, so no retry has to come first (F2-J164).
+            _ if self.is_of_a_replaced_ruling(task) && self.has_no_pr_to_close(task) => {
+                return Ok(());
+            }
             _ if self.is_to_open(task) && self.gave_up_opening(task_id) => format!(
                 "the core gave up opening the pull request of {task_id}: `core effect retry \
                  --reason <text>` tries it again. {task_id} cannot be dropped before `core \
                  status` shows that pull request"
             ),
-            _ if self.is_to_open(task) => format!(
-                "the core still opens the pull request of {task_id}, which cannot be dropped \
-                 before `core status` shows that pull request"
-            ),
+            _ if self.is_to_open(task) => match self.starts_no_new_run(task) {
+                Some(way_out) => format!("{task_id} cannot be dropped yet. {way_out}"),
+                None => format!(
+                    "the core still opens the pull request of {task_id}, which cannot be dropped \
+                     before `core status` shows that pull request"
+                ),
+            },
             (TaskState::Running, Some(first))
                 if !open().any(|pr| reviews::has_failed_before(self, pr)) =>
             {
+                let after_a_close = self.starts_no_new_run(task).unwrap_or_else(|| {
+                    format!(
+                        "A close on GitHub does not help, because {task_id} then launches again as \
+                         soon as a host has room"
+                    )
+                });
                 format!(
                     "{task_id} is running, with the open pull request {}: a running task is \
                      dropped only when a review of the current head of its pull request failed \
-                     and none has given a verdict on that head. A close on GitHub does not help, \
-                     because {task_id} then launches again as soon as a host has room",
+                     and none has given a verdict on that head. {after_a_close}",
                     first.pr
                 )
             }
@@ -95,6 +108,15 @@ impl State {
         task.pr_intent.as_ref().is_some_and(|intent| {
             task.current_job == Some(intent.at.job_id) || !self.gave_up_opening(task.task_id)
         })
+    }
+
+    /// Whether no close on GitHub can end the row: the core gave up opening its pull
+    /// request, or no poll can read any that is open, as when it was deleted.
+    pub(crate) fn has_no_pr_to_close(&self, row: &Task) -> bool {
+        let linked = row.prs.iter().filter_map(|pr| self.landing(pr));
+        let mut open = linked.filter(|record| record.is_open()).peekable();
+        self.gave_up_opening(row.task_id)
+            || open.peek().is_some() && open.all(|record| record.unreadable.is_some())
     }
 
     pub(crate) fn gave_up_opening(&self, task_id: TaskId) -> bool {

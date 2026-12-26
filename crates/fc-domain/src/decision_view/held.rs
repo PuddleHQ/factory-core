@@ -8,6 +8,7 @@ use crate::edges::EdgeState;
 use crate::ids::{TaskId, Timestamp};
 use crate::model::{TaskSource, TaskState, Until};
 use crate::rules::drafts;
+use crate::state::State;
 
 impl Page<'_> {
     /// Why the decision is held, and on what.
@@ -111,6 +112,11 @@ impl Page<'_> {
                 "{id} waited for {task_id} first, and {task_id} came to wait for {id} itself. So \
                  {id} is open again, with no new draft."
             ),
+            (ReleaseOutcome::RulingReplaced, _) => format!(
+                "{id} waited for {task_id} first. {task_id} {}, and no single task has its work \
+                 now. So {id} is open again, with no new draft.",
+                self.state.gone_with_an_option(task_id)
+            ),
             (ReleaseOutcome::Done | ReleaseOutcome::Dropped, _) => {
                 let nobody = if is_steer {
                     " Nobody looked into the proposal."
@@ -175,7 +181,7 @@ pub(super) fn drafts_after_holds(decision: &Decision) -> impl Iterator<Item = u3
 }
 
 /// What happened with each hold, and when.
-pub(super) fn holds_in_words(decision: &Decision) -> Vec<(Timestamp, String)> {
+pub(super) fn holds_in_words(state: &State, decision: &Decision) -> Vec<(Timestamp, String)> {
     let mut happened = Vec::new();
     for hold in &decision.holds {
         happened.extend(hold.on.first().map(|(first, _)| {
@@ -208,6 +214,10 @@ pub(super) fn holds_in_words(decision: &Decision) -> Vec<(Timestamp, String)> {
             (ReleaseOutcome::Cycle, _) => {
                 format!("{task_id} came to wait for this decision itself, so the wait ended")
             }
+            (ReleaseOutcome::RulingReplaced, _) => format!(
+                "{task_id} {}, and no single task has its work, so the wait ended",
+                state.gone_with_an_option(task_id)
+            ),
             (ReleaseOutcome::Done, Some(draft_no)) => {
                 format!("{task_id} was done, and draft {draft_no} was ordered")
             }

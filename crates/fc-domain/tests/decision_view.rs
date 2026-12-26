@@ -1137,6 +1137,12 @@ fn a_page_says_how_the_task_of_the_question_ended() {
             dropped(DropReason::Redesign),
             "dropped, because the task that it repaired has to have a new plan",
         ),
+        (
+            dropped(DropReason::RulingReplaced {
+                decision_id: "D-7".into(),
+            }),
+            "dropped, because another option of D-7 replaced the one it was for",
+        ),
     ] {
         let page = ended(state);
         assert_has(

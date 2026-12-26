@@ -339,8 +339,8 @@ then opens the decision.
 
 - A hold begins with `core decision steer`, `core decision defer` or the `held_until` of a question
   ([§3](#3-raising-a-question)).
-- It ends with the outcome `done`, `dropped` or `cycle`, or moves after `finished_by` and after a duplicate. A chain
-  of such rows costs one step, because the hold goes to the last one (**judgment**, F2-J145).
+- It ends with the outcome `done`, `dropped`, `ruling-replaced` or `cycle`, or moves after `finished_by`, after a duplicate and to the
+  one row of a new option. A chain of such rows costs one step, because the hold goes to the last one (**judgment**, F2-J145).
 - **Two holds never close a circle.** D-1 waits for T-2, which needs D-2. D-2 waits for T-4, which hands its work to T-3,
   and T-3 needs D-1. The hold of D-2 ends with `cycle`, because it would move to a row that waits for D-2. The hold
   of D-1 goes on.
@@ -349,9 +349,8 @@ then opens the decision.
   ended the page prints the outcome, whether the new draft is written, and what the task found. It prints that also when the task
   was done only after the answer.
 
-Not built: a hold of a decision with a ruling (F2-J151), the outcome `ruling-replaced`, both with [§7](#7-replacing-a-ruling), and the
-wait through a milestone. When a redesign makes several rows, `finished_by` names the first of them, and the hold
-follows that one.
+Not built: a hold of a decision with a ruling (F2-J151), which comes with [§7](#7-replacing-a-ruling), and the wait through a
+milestone. When a redesign makes several rows, `finished_by` names the first of them, and the hold follows that one.
 
 ## 3. Raising a question
 
@@ -872,6 +871,22 @@ Otherwise `ruling_no` goes up, and the core applies this section in one transact
 case: **afterwards the board holds the work it would hold if the new option had been
 the first ruling, and the undo of the old option comes first.**
 
+**What is built** (2026-12-26). Nothing can replace a ruling yet: `core decision answer` takes only the option of the default
+(F2-J50), and the gate follows no draft that leads to another one (F2-J78). What a replacement does to the rows of the old
+option is there for the change that lifts both:
+
+- The decision keeps each replaced ruling, so a `ruling_no` never comes twice (F2-J160).
+- The rows of the old option never start again ([§7.1](#71-what-happens-to-each-row), `rules/old_rulings.rs`, F2-J161), also not by
+  `core task unstick` (F2-J164). No task ends as a duplicate of one (F2-J165). The alert `follow-ups-dropped` tells of a follow-up that
+  ended so (F2-J162), and `pr-closed` of a PR that a person can want (F2-J166).
+- An edge to such a row moves to the rows of the option that applies now, which is step 3 of [§7.2](#72-who-waits-for-whom)
+  (F4-J102). A hold moves to the one row, or ends with `ruling-replaced` (F2-J163).
+
+Not built: the revert rows, the copies with the steps 1 and 2 of the successor, the `ended` edges, the end of a decision about an old row that
+has a default or that no redesign raised, the replacement of a steered default, the list of the dropped follow-ups on the page of the
+decision, and the decay guard. The copies and the revert rows
+have to be there before anything can replace a ruling, or the work of a *ran* row is lost.
+
 ### 7.1 What happens to each row
 
 The first relation that fits a row applies. "The ruling" is the one being replaced.
@@ -929,13 +944,22 @@ its original stood:
 starts again.** This holds on every later pass: when it dies, checkpoints, loses its PR
 or becomes `blocked`, the core drops it instead, and raises no redesign decision for it:
 its copy or the new option has the work. A follow-up that it still creates is dropped in
-the same pass.
+the same pass. `core task unstick` refuses it while it waits on its PR, and an `unstick` that still waits for a launch
+is cancelled. The way out is a close of the PR on GitHub, after which the core drops the row (**judgment**, F2-J164).
+When there is no PR to close, `core task drop` ends the row: the core gave up opening it, somebody merged it into another branch, or
+GitHub no longer shows any that was open.
+The drop closes each open PR of the row, also one that somebody closed before and opened again, and one that turns up later. When
+no run reported the head of such a PR, or somebody opened it again, the alert `pr-closed` names it (**judgment**, F2-J166).
+
+**No task ends as a duplicate of such a row**, or of a task that left its work to one (**judgment**, F2-J165). The
+work of the old row is undone, so nobody would do that of the duplicate. The core refuses the result, and the next run
+reads why.
 
 **Dropped follow-ups are shown to the driver.** A follow-up may report something that
 has nothing to do with the option, such as a bug. The core cannot tell, because it reads
-no text. So the alert `follow-ups-dropped` names the decision and each row from
-`follow_ups[]` that was dropped this way, and the decision page lists them. The driver
-adds the ones that still matter with `core task add`.
+no text. So the alert `follow-ups-dropped` names the decision and the row from
+`follow_ups[]` that was dropped this way with its title, one alert for each row (F2-J162), and the decision page
+lists them with their texts. The driver adds the ones that still matter with `core task add`.
 
 **A decision about a row of the replaced ruling loses its subject** (**judgment**,
 F2-J20). Its question came up in work for the old option, and by the aim above it would
@@ -1341,12 +1365,12 @@ events, appended in the same transaction.
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `original-done` (F2-J154), `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). Cleared and raised in one step when a hold changes what it says (F2-J148). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `question-cap`: the work of a task has asked all its questions. It names the first task and the ids, and is cleared when no row of that work is left to run (F2-J132). `follow-ups-dropped` and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). Cleared and raised in one step when a hold changes what it says (F2-J148). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `question-cap`: the work of a task has asked all its questions. It names the first task and the ids, and is cleared when no row of that work is left to run (F2-J132). `follow-ups-dropped`, `pr-closed` (F2-J166) and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
 `decision.carried` and `decision.closed` have no `revert_tasks[]`, `dropped_tasks[]`,
 `copies[]` and `ended[]` until [§7](#7-replacing-a-ruling) is built: only the replacement
-of a ruling fills them. A ruling that ends leaves the state, and the next one of the same
-decision would have the number 1 again. So §7 also needs a counter of the rulings in the state.
+of a ruling fills them. The state keeps each ruling that another one replaced (F2-J160). A ruling that ends with no other in its place
+still leaves the state.
 
 **Built so far**: the sources `result` and `redesign`, a task as the subject, the reasons
 `superseded`, `original-dropped`, `original-done` and `ruling-replaced` of a close, and `tasks` and `work-only`
@@ -1437,7 +1461,7 @@ its first event (J85). A second answer to an `answered` decision is refused.
 13. **A rule that reads the question, the note or the detail doc** has no code path
     (confirmed, Q2).
 14. **Launching a row of a replaced ruling** has no code path. The core drops it
-    (F2-J16, F2-J17).
+    (F2-J16, F2-J17), and `core task unstick` refuses it (F2-J164).
 15. **Launching a row on a default of a `fundamental` or irreversible decision** has no
     code path. The default is suspended (F2-J15, F2-J18).
 16. **Replacing a ruling without a copy of each *ran* row** that
@@ -2062,6 +2086,44 @@ Five of 2026-12-25, for the redesign of a task. All are reversible defaults.
   get. What a limit keeps short stands first, so a cut takes the oldest repairs. Rejected: `rounds.txt`
   and the files of the deaths as they are, because a task can have several pull requests, and a checkout takes 16
   files of 4 MiB in all.
+
+Six of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-ruling)). All are reversible defaults.
+
+- **F2-J160**: a decision keeps each ruling that another one replaced, with its draft and its option, and the next number follows from the
+  last of them. A row is one of an old ruling only once the ruling after it is carried out, in the same pass. Before that the rows
+  that the work goes to are not there, and an edge would be lost for the length of a step. Rejected: only a counter, because the undo
+  plan and the pages need the old option, and only the log would have it.
+- **F2-J161**: one rule drops every unstarted row of an old ruling, on each pass, and not the event of the replacement. So a run that
+  dies later meets the same rule as a row that waited. The rule stands before those that launch a row, move an edge or ask a question. A
+  row that names a duplicate after the replacement is dropped as `ruling-replaced` for that reason, and its edges go to the new option.
+  A running row whose pull request no repair can save is dropped where the redesign would be raised. A redesign of the driver's that was open
+  before closes with `ruling-replaced`, not with `original-dropped`, by the rule of F2-J154. Rejected: to end the pull requests of
+  a running row at once, because §7.1 lets it finish, and what it merges is undone like the rest.
+- **F2-J162**: `follow-ups-dropped` is one alert for each row, on that row, and it names the option, the decision and the task that asked for it.
+  It has the title of the row, because no command prints the text of a dropped row until the page of the decision does.
+  A follow-up that only ran with the option gets none: other work asked for it, and its copy has the work (§7.1).
+  Rejected: one alert on the decision that names them all, because rows end on later passes too, and each would then clear the alert
+  and raise a longer one. The core also ends the alerts on a decision by itself, and this one has to stay.
+- **F2-J163** (adds to F2-J145): a hold ends with `ruling-replaced` also when its trigger handed its work to a row of an old ruling that
+  has no successor or several. It says that no single task has the work, whichever row of the chain lost it. The same test
+  refuses `core decision defer`. Rejected: `dropped`, because the work goes on under the new option.
+- **F2-J164** (adds to F2-J161, narrows F6-J71): `core task unstick` refuses a running row of an old ruling, and one that waited when the
+  option was replaced is cancelled. A new run would go on with the old option, or be told the new one while its branch has the old work.
+  Each alert that names the command for a pull request says for such a row that a close on GitHub ends it. For a pull request that was merged into another
+  branch it names `core task drop`. So does the alert for one that the core gave up opening: `core task drop` takes the row of an old ruling then,
+  without a `core effect retry` before it, because GitHub can refuse that pull request for good and nobody needs it (narrows F6-J145). While the core still
+  opens it, the refusal says to wait. The same holds when no poll can read any open pull request of the row (`pr-unreadable`), because nobody can close one
+  that was deleted. The drop still asks for the close, for one that is only out of sight of the token. No alert names the drop while a run works on
+  the branch, because the command is refused until that ends. A fixer row of that pull request still takes the command, because the repairs go on (§7.1).
+  Rejected: that `unstick` drops the row, because a person who gives it wants a run. Also rejected: that the core closes the pull request at once,
+  because the work can still land and is then undone like the rest.
+- **F2-J165** (extends F4-J70): a result that names a duplicate is refused when the named task, or one that its work went to, belongs to an
+  old ruling. Rejected: to take it and move what waits for the duplicate to the new option, because nobody knows whether that option holds
+  the work of a task that a person asked for. Not built: a duplicate that was accepted before the replacement, whose work goes with the old row.
+- **F2-J166** (adds to F2-J164): the end of a row of an old ruling closes also a pull request that a person can want: no run reported its head, or
+  somebody opened it again after a close. The core raises the alert `pr-closed` on that pull request, with the task, the option and the branch, which
+  stays. It is one report, which nothing clears. Whoever wants the pull request opens it again, and the core leaves it open. Rejected: `pr-pushed` (F6-J196), because it stands only while
+  a question or the tasks of an answer are there. Also rejected: to leave the pull request open, because the core would neither review nor land it.
 
 ## 14. Open questions
 

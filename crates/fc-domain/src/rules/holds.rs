@@ -57,14 +57,15 @@ fn go_on(state: &State, decision: &Decision) -> Option<Batch> {
             outcome,
         })
     };
+    let Some(last) = state.last_successor(until) else {
+        return Some(vec![released(ReleaseOutcome::RulingReplaced)]);
+    };
     let next = match state.edge_state(until, Until::Done) {
         EdgeState::Met => released(ReleaseOutcome::Done),
         EdgeState::Lost => released(ReleaseOutcome::Dropped),
+        EdgeState::Moves { .. } if waits_for_it(last) => released(ReleaseOutcome::Cycle),
         // The last one of a chain, so that a long chain costs one step.
-        EdgeState::Moves { .. } => match state.last_successor(until) {
-            last if waits_for_it(last) => released(ReleaseOutcome::Cycle),
-            last => held(decision, last, HoldCause::TriggerMoved),
-        },
+        EdgeState::Moves { .. } => held(decision, last, HoldCause::TriggerMoved),
         EdgeState::Waiting if waits_for_it(until) => released(ReleaseOutcome::Cycle),
         EdgeState::Waiting => return None,
     };

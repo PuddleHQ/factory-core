@@ -587,9 +587,13 @@ fn a_changed_edge_is_stored_as_flow_4_names_it() {
             "payload": {"task_id": "T-2", "dep": "T-1", "to": ["T-3"], "cause": "finished-by"}
         })
     );
-    let causes = [DepCause::Duplicate, DepCause::Cycle];
+    let causes = [
+        DepCause::Duplicate,
+        DepCause::RulingReplaced,
+        DepCause::Cycle,
+    ];
     let causes = causes.map(|cause| json(moved(2, 1, &[], cause))["payload"]["cause"].clone());
-    assert_eq!(causes, ["duplicate", "cycle"]);
+    assert_eq!(causes, ["duplicate", "ruling-replaced", "cycle"]);
     assert_eq!(
         moved(2, 1, &[], DepCause::Cycle).kind(),
         Kind::Decision,
@@ -620,7 +624,11 @@ impl Model {
             } => Some(to.0),
             TaskState::Done { finished_by: None }
             | TaskState::Dropped {
-                reason: DropReason::User | DropReason::PrClosed | DropReason::Redesign,
+                reason:
+                    DropReason::User
+                    | DropReason::PrClosed
+                    | DropReason::Redesign
+                    | DropReason::RulingReplaced { .. },
             }
             | TaskState::Queued { .. }
             | TaskState::Running

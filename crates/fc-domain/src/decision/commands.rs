@@ -238,11 +238,14 @@ impl State {
         if !self.tasks.contains_key(&until) {
             return Some(format!("{until} is not a task, so {id} cannot wait for it"));
         }
+        let Some(last) = self.last_successor(until) else {
+            return Some(format!(
+                "{until} {}, and no single task has its work now, so {id} cannot wait for it",
+                self.gone_with_an_option(until)
+            ));
+        };
         let (last, it) = match self.edge_state(until, Until::Done) {
-            EdgeState::Moves { .. } => {
-                let last = self.last_successor(until);
-                (last, format!("{until} handed its work to {last}, which"))
-            }
+            EdgeState::Moves { .. } => (last, format!("{until} handed its work to {last}, which")),
             EdgeState::Met | EdgeState::Lost | EdgeState::Waiting => (until, until.to_string()),
         };
         match self.edge_state(last, Until::Done) {
@@ -258,9 +261,8 @@ impl State {
                      neither would ever go on. Name another task"
                 ))
             }
-            EdgeState::Moves { .. } | EdgeState::Waiting => (last != until).then(|| {
-                format!("{until} has ended, and {last} goes on with its work. Name that one")
-            }),
+            EdgeState::Moves { .. } | EdgeState::Waiting => (last != until)
+                .then(|| format!("{last} goes on with the work of {until}. Name that one")),
         }
     }
 
@@ -342,7 +344,7 @@ impl State {
             DecisionState::Held { until } => until == task_id,
             DecisionState::Raised => {
                 let named = it.asked.held_until;
-                named.is_some_and(|named| self.last_successor(named) == task_id)
+                named.is_some_and(|named| self.last_successor(named) == Some(task_id))
             }
             DecisionState::Open | DecisionState::Defaulted | DecisionState::Answered { .. } => {
                 false

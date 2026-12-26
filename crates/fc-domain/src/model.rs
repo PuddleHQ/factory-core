@@ -100,6 +100,8 @@ pub enum DepCause {
     FinishedBy,
     /// The task was dropped as a duplicate of another one.
     Duplicate,
+    /// The task belongs to an option that another one replaced.
+    RulingReplaced,
     /// The task that the edge would move to already waits for the row.
     Cycle,
     /// `core task remove-dep`: the row does not need the work.
@@ -128,6 +130,10 @@ pub enum DropReason {
     PrClosed,
     /// The task whose pull request a fix row repairs waits for a redesign.
     Redesign,
+    /// Another option replaced the one that the row was made for or ran with (flow 2 §7).
+    RulingReplaced {
+        decision_id: DecisionId,
+    },
 }
 
 /// How the row ended whose open PR the core closes (F6-J14).
@@ -177,6 +183,8 @@ pub enum TransitionCause {
     /// No repair can save the work as it was planned, so a decision asks how it
     /// goes on (flow 5 §5.3).
     Redesign,
+    /// Another option replaced the one that the task was for (flow 2 §7).
+    RulingReplaced,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1737,6 +1745,12 @@ pub enum AlertKind {
     DecisionDefaultTooLarge,
     /// The work of a task asked all the questions that it can (F2-J132).
     QuestionCap,
+    /// A follow-up was dropped with the option that its task was for. It can report
+    /// something that has nothing to do with that option (flow 2 §7.1).
+    FollowUpsDropped,
+    /// The core closed a pull request with a task of an option that another one replaced,
+    /// and a person can want it (flow 2 §7.1).
+    PrClosed,
     /// An effect on GitHub keeps failing (F6-J36).
     EffectFailing,
     /// Auto-merge cannot be turned off, so GitHub may merge a head nobody
@@ -1801,7 +1815,9 @@ impl AlertKind {
             | Self::InputRefused
             | Self::SubjectJobFailed
             | Self::DecisionDraftFailed
-            | Self::DecisionDefaultTooLarge => false,
+            | Self::DecisionDefaultTooLarge
+            | Self::FollowUpsDropped
+            | Self::PrClosed => false,
         }
     }
 }

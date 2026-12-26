@@ -9,7 +9,7 @@ use crate::decision::{
     RulingSource, UndoPlan, Whose, listed, quoted, word,
 };
 use crate::ids::{JudgmentId, OptionId, Timestamp};
-use crate::model::{BlockedReason, DropReason, TaskState};
+use crate::model::{BlockedReason, DepCause, DropReason, TaskState};
 use crate::needs::Awaited;
 use crate::payload::{Agreement, Judged};
 use crate::rules::{gate, redesign};
@@ -696,7 +696,7 @@ impl Page<'_> {
         for (what, mark, at) in marks(decision) {
             happened.push((at, format!("{} marked it as {what}", mark.by.in_words())));
         }
-        happened.extend(holds_in_words(decision));
+        happened.extend(holds_in_words(self.state, decision));
         if let Some(at) = dates.defaulted {
             happened.push((at, "the recommended option applied by default".to_owned()));
         }
@@ -767,9 +767,11 @@ fn named(id: &OptionId) -> String {
 }
 
 pub(super) fn state_in_words(state: &State, task: &Task) -> String {
+    let for_an_old_option = state.replaced_in_words(task.task_id);
+    let for_an_old_option = for_an_old_option.map_or_else(String::new, |it| format!(" for {it}"));
     match &task.state {
         TaskState::Queued { .. } => "queued".to_owned(),
-        TaskState::Running => "running".to_owned(),
+        TaskState::Running => format!("running{for_an_old_option}"),
         TaskState::Paused { .. } => "paused".to_owned(),
         TaskState::Blocked {
             reason: BlockedReason::Redesign,
@@ -781,7 +783,7 @@ pub(super) fn state_in_words(state: &State, task: &Task) -> String {
                 | BlockedReason::Duplicate { .. },
         } => "blocked".to_owned(),
         TaskState::Done { .. } => match state.successors(task) {
-            None => "done".to_owned(),
+            None | Some((_, DepCause::RulingReplaced)) => format!("done{for_an_old_option}"),
             Some((by, _)) => {
                 let go = if by.len() == 1 { "goes" } else { "go" };
                 format!("ended, and {} {go} on with its work", listed(by.iter()))
@@ -799,6 +801,11 @@ pub(super) fn state_in_words(state: &State, task: &Task) -> String {
         TaskState::Dropped {
             reason: DropReason::Redesign,
         } => "dropped, because the task that it repaired has to have a new plan".to_owned(),
+        TaskState::Dropped {
+            reason: DropReason::RulingReplaced { decision_id },
+        } => {
+            format!("dropped, because another option of {decision_id} replaced the one it was for")
+        }
     }
 }
 
