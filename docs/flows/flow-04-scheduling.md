@@ -106,9 +106,16 @@ The first line that fits applies, and again if it fits the new task too:
 - **The way out of `dep-dropped`** is the driver's:
   `core task remove-dep <task> <dep>` when the work is not needed, or dropping the
   waiting row. The core does not guess, because only the one who dropped the task
-  knows whether it is still needed. Both commands are built.
+  knows whether it is still needed. Both commands are built. GitHub can merge the pull request of a dropped task before the
+  core closes it. The alert then names the merge in place of "no task does its work".
   A row behind a follow-up that has `needs` has the same way out until the commands that answer a
   decision are built. That row gets no alert while other work runs (F4-J43).
+- **The rows that ended as a duplicate of a dropped task** (**judgment**, F4-J107). They have ended, so no edge and no status
+  shows that nobody does their work. The drop raises `duplicates-dropped` on the task, with the id and the title of each. A
+  row that ends as a duplicate of a task that was dropped before raises it on itself, with the rows that had ended as a
+  duplicate of that row. A pull request of a dropped task that merged has the work, so there is no alert then, and one that
+  stands ends. That of a replaced option does not count, because its work does not stay. The work of a repair is that of the
+  row whose pull request it repairs: when the repair is dropped, nothing is lost until that row is dropped too.
 - **Successors that go round** (**judgment**, F4-J40). A result that names a duplicate is refused when
   the successors of that task lead back to the row (**judgment**, F4-J70). A log from before that rule
   can hold two tasks that were each dropped as a duplicate of the other, or a follow-up that was
@@ -877,10 +884,10 @@ The counts are numbers.
 - **A restart of the core repeats nothing**, because the reason is in the state. Where the
   restart changes the binding of a row (F4-J36), it can change the reason too.
 
-**Six alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**, F4-J16,
+**Seven alerts** (F4-Q3 A and F4-Q4 A, confirmed; the conditions **judgment**, F4-J16,
 F4-J17 and F4-J32; `dep-dropped` **judgment**, F4-J19; `dep-later-milestone` **judgment**,
-F4-J22; `pr-files-unknown` **judgment**, F4-J52). Each clears when its condition ends
-(J109).
+F4-J22; `pr-files-unknown` **judgment**, F4-J52; `duplicates-dropped` **judgment**, F4-J107). Each but the last
+clears when its condition ends (J109), and the last one when a pull request with the work merges.
 
 | alert | condition | meaning |
 |---|---|---|
@@ -889,6 +896,7 @@ F4-J22; `pr-files-unknown` **judgment**, F4-J52). Each clears when its condition
 | `reservation-wait` | a candidate or a held `unstick` is bound by `reservation`, and first was RESERVATION_WAIT_ALERT_H (3 h) ago in the same wait at the host gate (F4-J38) | smaller rows keep taking its room |
 | `dep-dropped` | an unstarted row waits on a `done` edge to a dropped task or to a row of a replaced ruling with no successor, or to a task whose successors go round (§2) | the driver removes the edge or drops the row |
 | `dep-later-milestone` | an unstarted row keeps a milestone and depends on an unstarted row of a later one (§2) | neither can launch: the ways out are in §2 |
+| `duplicates-dropped` | a task is dropped to which the work of rows went that ended as duplicates, or a row ends as a duplicate of a task that was dropped (§2) | the driver adds the task again with `core task add` when it still matters, and the alert has the whole command. One occurrence, so the alert stays until a pull request of a task that had the work merges |
 | `pr-files-unknown` | nobody has known the files of an open PR for 15 min, and a candidate of the repo names a file (F4-J52) | the overlap gate holds the repo. The driver drops the row, which closes the PR, or waits until it merges. A `running` row takes no drop, and there only a close on GitHub helps |
 
 The 3 h is the wall-clock cap of a worker (J89). Every run that was live when the
@@ -1042,7 +1050,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `task.dep_changed` | decision, or input for `remove-dep` | core / driver | `task_id`, `dep`, `to[]` (empty when the edge is removed), `cause`: `finished-by`, `duplicate`, `ruling-replaced`, `cycle`, `match-held` ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)) or `removed` |
 | `task.drop_requested` | input | user, driver ([open question 2](#open-questions)) | `task_id`, `reason`. The core answers with `task.state_changed` to `dropped`, and `job.finished` with `cancelled` for each active job of the row |
 | `stop.set` / `stop.cleared` | input | user | `scope`, `until`, `reason` / `scope`. v1 has `scope` as `"hard"` or `"landing"`. v2 gains the scopes `host-tag`, `area` and `task-class`, each with its value, as `{"host-tag": "gpu"}`, and leaves the two old ones as they are. v3 gains `"repairs"` (F4-J84) |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone`, `pr-files-unknown` |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds `fill-violation`, `idle`, `reservation-wait`, `dep-dropped`, `dep-later-milestone`, `duplicates-dropped`, `pr-files-unknown` |
 
 `task.created` v2 has edges `{task_id, until}` in `deps[]` (§2). A stored v1 dep reads as a
 `done` edge. The code has the causes `finished-by`, `duplicate`, `cycle` and `removed` of
@@ -1495,6 +1503,15 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   work. A fix row and a job of a row sort at the position of the milestone of the row or at that of the active one, whichever is first. A P0 row
   of a milestone that has not started lifts nothing that it waits for. A wait for a milestone has an end ahead while each open row of
   the current one has, so it raises no `idle` beside them.
+- **F4-J107** (2026-12-26, from the review of F11-J40): one alert at the drop of a task names the rows that ended as its
+  duplicate, over any number of steps. The task can be dropped by `core task drop`, with its goal, for a replaced ruling that
+  has no new rows, or as a repair with its pull request when the row that it repaired for was dropped before. A row that nobody
+  wants itself is not named, as one of the same withdrawn goal. The alert is a report: a new task with
+  the same work does not end it, because the core cannot tell that it is the same. Only the merge of a pull request that had
+  the work does. Rejected: to refuse the result that names a dropped task, as for a
+  replaced ruling (F2-J165). A person can have dropped that work because nobody wants it, and the next run would do it. Also
+  rejected: to start the rows again, for the same reason, and to raise the alert at the drop of a repair whose row goes on,
+  because that row does the work.
 
 All are reversible defaults.
 

@@ -2,7 +2,7 @@
 //! treat as a repair (flow 4 §4), and its end (flow 1 §4, flow 6 §7). Its runs
 //! end like those of any row.
 
-use super::{Batch, cancelled_jobs, repair_holds, reviews, stopped};
+use super::{Batch, cancelled_jobs, duplicates, repair_holds, reviews, stopped};
 use crate::binding::Waiter;
 use crate::event::EventBody;
 use crate::ids::PrRef;
@@ -84,14 +84,16 @@ fn end(state: &State, row: &Task, fix: &FixOf) -> Option<Batch> {
     if let Some((job, attempt)) = live.filter(|(_, attempt)| attempt.state.is_live()) {
         return stopped(state, job, attempt, KillReason::Cancelled);
     }
+    let is_dropped = matches!(to, TaskState::Dropped { .. });
+    let told = is_dropped.then(|| duplicates::told_of_the_drop(state, row));
     let ended = EventBody::TaskStateChanged(TaskStateChanged {
         task_id: row.task_id,
         from: row.state.clone(),
         to,
         cause,
     });
-    let jobs = cancelled_jobs(state, row);
-    Some(std::iter::once(ended).chain(jobs).collect())
+    let ended = std::iter::once(ended).chain(cancelled_jobs(state, row));
+    Some(ended.chain(told.flatten()).collect())
 }
 
 /// Whether the core stopped the last run of the row. Only the end of its pull

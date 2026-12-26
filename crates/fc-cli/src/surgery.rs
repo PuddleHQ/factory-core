@@ -109,6 +109,14 @@ pub(crate) async fn run(
     })
 }
 
+/// When the job of a run that ends does not start again.
+fn or_dropped(task: &str, it: &str) -> String {
+    format!(
+        "If nobody wants {task} any more, as when its goal was withdrawn or its option replaced, \
+         the core drops {it} instead"
+    )
+}
+
 /// `core attempt kill`.
 pub(crate) async fn kill(
     client: &mut Client,
@@ -131,9 +139,10 @@ pub(crate) async fn kill(
     };
     Ok(vec![format!(
         "asked for the end of {attempt} as event {}{}: {how}. Its job starts again by itself, and \
-         the death does not count",
+         the death does not count. {}",
         reply.event_seq,
-        duplicate_note(reply.duplicate)
+        duplicate_note(reply.duplicate),
+        or_dropped("its task", "the task")
     )])
 }
 
@@ -161,9 +170,10 @@ pub(crate) async fn revoke(
         "no run was on it".to_owned()
     } else {
         let go_on = if reply.none_left {
-            ""
+            String::new()
         } else {
-            ". Their jobs start again on another host"
+            let or_dropped = or_dropped("the task of one", "that task");
+            format!(". Their jobs start again on another host. {or_dropped}")
         };
         format!("ended with it: {}{go_on}", reply.ended.join(", "))
     };

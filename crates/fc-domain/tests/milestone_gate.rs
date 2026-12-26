@@ -522,8 +522,12 @@ fn a_repair_with_a_lower_priority_never_goes_behind_the_current_milestone() {
     assert_eq!(queue(&sim), [2, 3, 4]);
 
     move_goal(&mut sim, 1, 2);
-
     assert_eq!(queue(&sim), [2, 3, 4]);
+
+    // Its own milestone ends, and it keeps the place before the current one.
+    move_goal(&mut sim, 1, 1);
+    sim.input(milestone_done(1));
+    assert_eq!(queue(&sim), [2, 4, 3]);
 }
 
 /// A job that belongs to no row goes with the maintenance work.

@@ -3428,6 +3428,8 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
     let commands = [
         "core effect retry --reason <text>",
         "core judgment show V-2",
+        "core task add --repo <repo> --title <title> --maintenance --priority <priority> \
+         --footprint-area <area> --text-file <file>",
         "core task drop T-1 --reason <text>",
         "core task drop T-2 --reason <text>",
         "core task drop T-4 --reason <text>",

@@ -4,10 +4,10 @@
 use super::{Batch, redesign};
 use crate::edges::EdgeState;
 use crate::event::EventBody;
-use crate::ids::{GoalId, TaskId};
+use crate::ids::TaskId;
 use crate::model::{Alert, AlertKind, DepCause, DropReason, LandingState, Subject, TaskState};
 use crate::payload::TaskDepChanged;
-use crate::state::{LandingRecord, State, Task};
+use crate::state::{LandingRecord, State};
 use std::collections::BTreeSet;
 
 /// Every edge of a row that has not started, with its state.
@@ -75,30 +75,22 @@ fn why_lost(state: &State, row: TaskId, dep: TaskId) -> String {
     if let Some(option) = state.replaced_in_words(dep) {
         return format!("{dep} was for {option}, {nobody}");
     }
-    let Some((task, goal_id)) = state.tasks.get(&dep).and_then(dropped_with_its_goal) else {
-        return format!("{dep} ended, {nobody}");
+    let task = state.tasks.get(&dep);
+    let gone = match task.map(|task| &task.state) {
+        Some(TaskState::Dropped {
+            reason: DropReason::GoalWithdrawn { goal_id },
+        }) => format!("{dep} was dropped with its goal {goal_id}, which was withdrawn"),
+        _ => format!("{dep} ended"),
     };
-    let gone = format!("{dep} was dropped with its goal {goal_id}, which was withdrawn");
     // GitHub can merge a pull request before it hears of the close.
-    let mut prs = redesign::prs(state, task);
-    let merged = prs.find(|record| record.state == LandingState::Merged);
-    match merged {
+    let mut prs = task.into_iter().flat_map(|task| redesign::prs(state, task));
+    match prs.find(|record| record.state == LandingState::Merged) {
         Some(LandingRecord { pr, .. }) => format!(
             "{gone}, but {pr} merged with work of it. If {row} needs no more than that, `core task \
              remove-dep {row} {dep}` lets it go on"
         ),
         None => format!("{gone}, {nobody}"),
     }
-}
-
-fn dropped_with_its_goal(task: &Task) -> Option<(&Task, GoalId)> {
-    let TaskState::Dropped {
-        reason: DropReason::GoalWithdrawn { goal_id },
-    } = task.state
-    else {
-        return None;
-    };
-    Some((task, goal_id))
 }
 
 /// One alert for each lost edge. The core does not remove the edge: only a

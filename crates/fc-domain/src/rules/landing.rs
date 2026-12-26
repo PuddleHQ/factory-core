@@ -1,6 +1,6 @@
 //! PR linking, the lander, computed `done` and cleanup (flow 6; flow 1 §2).
 
-use super::{Batch, old_rulings, redesign};
+use super::{Batch, duplicates, old_rulings, redesign};
 use crate::event::EventBody;
 use crate::ids::{HostId, PrRef, TaskId};
 use crate::landing::{
@@ -94,7 +94,8 @@ pub(crate) fn duplicates(state: &State) -> Batch {
                     TransitionCause::Duplicate,
                 );
                 let closes = closes(state, task, CloseReason::Dropped);
-                Some(std::iter::once(ended).chain(closes).collect())
+                let told = duplicates::told_of_the_end(state, task, of);
+                Some(std::iter::once(ended).chain(closes).chain(told).collect())
             }
             TaskState::Queued { .. }
             | TaskState::Running

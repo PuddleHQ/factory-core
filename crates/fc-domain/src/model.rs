@@ -1778,6 +1778,8 @@ pub enum AlertKind {
     /// A follow-up was dropped with the option that its task was for. It can report
     /// something that has nothing to do with that option (flow 2 §7.1).
     FollowUpsDropped,
+    /// A task was dropped, and others had ended as a duplicate of it (F4-J107).
+    DuplicatesDropped,
     /// The core closed a pull request with a task of an option that another one replaced,
     /// and a person can want it (flow 2 §7.1).
     PrClosed,
@@ -1848,6 +1850,7 @@ impl AlertKind {
             | Self::DecisionDraftFailed
             | Self::DecisionDefaultTooLarge
             | Self::FollowUpsDropped
+            | Self::DuplicatesDropped
             | Self::PrClosed => false,
         }
     }
