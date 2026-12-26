@@ -8,8 +8,10 @@
 
 use super::codes;
 use crate::config::token_hash;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::iter::repeat_n;
+use std::time::Instant;
 
 /// A line that has so many bytes in a row of a known secret holds a part of it. A
 /// shorter secret counts whole.
@@ -65,10 +67,9 @@ const BYTES: usize = 4;
 /// The secrets that are known by their value.
 #[derive(Default)]
 pub struct Secrets {
-    /// Every `PIECE` bytes in a row.
-    pieces: HashSet<Vec<u8>>,
+    pieces: Pieces,
     /// The same of its letters and digits alone, which no quoting changes.
-    bare_pieces: HashSet<Vec<u8>>,
+    bare_pieces: Pieces,
     short: Vec<Vec<u8>>,
     /// Whether there is a token of GitHub that is not among the values.
     pub has_unknown_token: bool,
@@ -123,16 +124,21 @@ impl Secrets {
 
     fn add(&mut self, secret: Vec<u8>) {
         let bare: Vec<u8> = secret.iter().copied().filter(|b| is_bare(*b)).collect();
-        self.bare_pieces.extend(pieces(&bare));
+        self.bare_pieces.add(&bare);
         if secret.get(..PIECE).is_some() {
-            self.pieces.extend(pieces(&secret));
+            self.pieces.add(&secret);
         } else {
             self.short.push(secret);
         }
     }
 
-    /// For each of `lines`, whether it can hold a secret or a part of one.
-    pub fn found_in(&self, lines: &[String]) -> Vec<bool> {
+    /// For each of `lines`, whether it can hold a secret or a part of one. `None` when
+    /// that is not known at the time `until`: a text can be made to take long.
+    pub fn found_in(&self, lines: &[String], until: Instant) -> Option<Vec<bool>> {
+        let clock = Clock(until);
+        if clock.is_over() {
+            return None;
+        }
         let mut found = Marks::none(lines.len());
         // A code can stand in a name, and `ESC[password=x` is no code.
         let plain: Vec<String> = lines.iter().map(|line| codes::plain(line)).collect();
@@ -141,34 +147,46 @@ impl Secrets {
             .iter()
             .map(|line| line.chars().filter(is_shown).collect());
         let with_codes: Vec<String> = with_codes.collect();
-        let texts = [&plain, &with_codes].into_iter().flat_map(|lines| {
+        let of = |lines: &[String], has_codes: bool| {
             let apart = Text::of(lines, "\n", |line| line);
             let joined = Text::of(lines, "", |line| line);
-            [apart, joined, Text::of(lines, "", message)]
-        });
-        for text in texts {
-            let mut forms = vec![text];
-            for _ in 0..DEPTH {
-                for text in &forms {
-                    self.mark(text, &mut found);
-                }
-                forms = forms
-                    .iter()
-                    .flat_map(|text| {
-                        let codes = text.without_codes();
-                        [text.without_percents(), text.without_escapes(), codes]
-                    })
-                    .flatten()
-                    .collect();
-            }
-            for text in &forms {
-                self.mark(text, &mut found);
-            }
+            [apart, joined, Text::of(lines, "", message)].map(|text| Text { has_codes, ..text })
+        };
+        let mut forms: Vec<Text> = of(&plain, false).into();
+        if with_codes != plain {
+            forms.extend(of(&with_codes, true));
         }
-        found.lines()
+        // All forms of one depth together: one that comes again has had its own forms.
+        let (mut searched, mut hashed) = (HashSet::new(), HashMap::new());
+        for is_decoded in repeat_n(true, DEPTH).chain([false]) {
+            let mut next = Vec::new();
+            for text in forms {
+                if searched.contains(&text) {
+                    continue;
+                }
+                self.mark(&text, &mut found, &mut hashed, &clock);
+                if clock.is_over() {
+                    return None;
+                }
+                if is_decoded {
+                    next.extend(text.without_percents());
+                    next.extend(text.without_escapes());
+                    next.extend(text.without_codes());
+                }
+                searched.insert(text);
+            }
+            forms = next;
+        }
+        Some(found.lines())
     }
 
-    fn mark(&self, text: &Text, found: &mut Marks) {
+    fn mark(
+        &self,
+        text: &Text,
+        found: &mut Marks,
+        hashed: &mut HashMap<Vec<u8>, bool>,
+        clock: &Clock,
+    ) {
         let mut mark = |from: usize, to: usize| {
             let to = to.min(text.line_of.len());
             let lines = text.line_of.get(from..to).unwrap_or_default();
@@ -176,25 +194,27 @@ impl Secrets {
                 found.add(*first, *last);
             }
         };
-        self.values(&text.bytes, &mut mark);
-        tokens(&text.bytes, &mut mark);
-        named(&text.bytes, &mut mark);
-        urls(&text.bytes, &mut mark);
-        keys(&text.bytes, &mut mark);
-        self.random(text, &mut mark);
+        self.values(&text.bytes, clock, &mut mark);
+        self.hashes(text, hashed, clock, &mut mark);
+        tokens(&text.bytes, clock, &mut mark);
+        named(&text.bytes, clock, &mut mark);
+        urls(&text.bytes, clock, &mut mark);
+        keys(&text.bytes, clock, &mut mark);
         numbers(&text.bytes, &mut mark);
+        // `[32m` and the commit after it look like one word that nobody wrote.
+        if !text.has_codes {
+            self.random(text, &mut mark);
+        }
     }
 
-    fn values(&self, text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+    fn values(&self, text: &[u8], clock: &Clock, mark: &mut impl FnMut(usize, usize)) {
         for (at, piece) in text.windows(PIECE).enumerate() {
             if self.pieces.contains(piece) {
                 mark(at, at + PIECE);
             }
         }
-        for secret in &self.short {
-            for (at, _) in found(text, secret) {
-                mark(at, at + secret.len());
-            }
+        for (at, length) in found(text, &self.short, clock) {
+            mark(at, at + length);
         }
         let bare = text.iter().copied().enumerate();
         let (places, bare): (Vec<usize>, Vec<u8>) = bare.filter(|(_, b)| is_bare(*b)).unzip();
@@ -205,53 +225,75 @@ impl Secrets {
         }
     }
 
-    /// Whether `word` is the token of an operator, or can be a token that is not known.
-    fn is_token(&self, word: &[u8]) -> bool {
-        let is_operator = || {
-            let hash = token_hash(&String::from_utf8_lossy(word));
-            self.operators.contains(&hash)
-        };
-        (self.has_unknown_token && is_commit(word))
-            || (self.has_unknown_operators && is_uuid(word))
-            || (!self.operators.is_empty() && is_operator())
+    fn is_operator(&self, word: &[u8], hashed: &mut HashMap<Vec<u8>, bool>) -> bool {
+        if let Some(is_known) = hashed.get(word) {
+            return *is_known;
+        }
+        let hash = token_hash(&String::from_utf8_lossy(word));
+        let is_known = self.operators.contains(&hash);
+        hashed.insert(word.to_vec(), is_known);
+        is_known
+    }
+
+    /// The tokens of the operators, each as a word of letters, digits and `-`, or with
+    /// other characters between two spaces or quotes. `hashed` has the words of the
+    /// texts before this one.
+    fn hashes(
+        &self,
+        text: &Text,
+        hashed: &mut HashMap<Vec<u8>, bool>,
+        clock: &Clock,
+        mark: &mut impl FnMut(usize, usize),
+    ) {
+        if self.operators.is_empty() {
+            return;
+        }
+        let whole = |a: &u8, b: &u8| !(ends_a_value(*a) || ends_a_value(*b));
+        let whole = text.bytes.chunk_by(whole);
+        for words in [text.words().collect::<Vec<_>>(), whole.collect()] {
+            let mut at = 0;
+            for word in words.into_iter().take_while(|_| !clock.is_over()) {
+                if self.is_operator(word, hashed) {
+                    mark(at, at + word.len());
+                }
+                at += word.len();
+            }
+        }
     }
 
     /// What no person wrote: letters and digits without the shape of words. The name of a
-    /// commit and a UUID stay when they are no token.
+    /// commit and a UUID stay, but not when one can be a token that is not known.
     fn random(&self, text: &Text, mark: &mut impl FnMut(usize, usize)) {
-        let all: Vec<(usize, u8)> = text.bytes.iter().copied().enumerate().collect();
-        let of_id = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
-        let are_one_line = |a: usize, b: usize| text.line_of.get(a) == text.line_of.get(b);
-        let words = all.chunk_by(|(a, x), (b, y)| of_id(*x) && of_id(*y) && are_one_line(*a, *b));
-
-        let mut run: Vec<(usize, u8)> = Vec::new();
+        // The place of each letter and digit since the last other character, and how many
+        // changes there are up to it.
+        let mut run: Vec<(usize, usize)> = Vec::new();
+        let mut before = b' ';
         let mut is_random = false;
-        for word in words {
-            let bytes: Vec<u8> = word.iter().map(|(_, b)| *b).collect();
-            if let (true, Some((from, _))) = (self.is_token(&bytes), word.first()) {
-                mark(*from, from + word.len());
+        let mut at = 0;
+        for word in text.words() {
+            let (is_commit, is_uuid) = (is_commit(word), is_uuid(word));
+            if (self.has_unknown_token && is_commit) || (self.has_unknown_operators && is_uuid) {
+                mark(at, at + word.len());
             }
-            let is_id = is_commit(&bytes) || is_uuid(&bytes);
-            for (at, b) in word.iter().copied() {
-                if is_id || !(b.is_ascii_alphanumeric() || b"_-+/=".contains(&b)) {
+            for b in word.iter().copied() {
+                if is_commit || is_uuid || !(b.is_ascii_alphanumeric() || b"_-+/=".contains(&b)) {
                     run.clear();
                     is_random = false;
                 } else if b.is_ascii_alphanumeric() {
-                    run.push((at, b));
+                    let changes = run.last().map_or(0, |(last, changes)| {
+                        let is_change = before.is_ascii_digit() != b.is_ascii_digit()
+                            || (before.is_ascii_lowercase() && b.is_ascii_uppercase());
+                        changes + usize::from(last + 1 == at && is_change)
+                    });
+                    run.push((at, changes));
+                    let first = run.len().checked_sub(RANDOM).and_then(|no| run.get(no));
+                    is_random |= first.is_some_and(|(_, old)| changes - old >= RANDOM_CHANGES);
                 }
-                let last = run
-                    .len()
-                    .checked_sub(RANDOM)
-                    .and_then(|from| run.get(from..));
-                let changes = last.unwrap_or_default().windows(2).filter(|pair| {
-                    matches!(pair, [(at, a), (next, b)] if at + 1 == *next
-                        && (a.is_ascii_digit() != b.is_ascii_digit()
-                            || (a.is_ascii_lowercase() && b.is_ascii_uppercase())))
-                });
-                is_random |= changes.count() >= RANDOM_CHANGES;
                 if let (true, Some((from, _))) = (is_random, run.first()) {
                     mark(*from, at + 1);
                 }
+                before = b;
+                at += 1;
             }
         }
     }
@@ -260,6 +302,16 @@ impl Secrets {
 /// A letter or a digit, or a part of a letter that is not ASCII.
 fn is_bare(b: u8) -> bool {
     b.is_ascii_alphanumeric() || !b.is_ascii()
+}
+
+/// When a search gives up. Each loop over what a text has looks at it, so the time that
+/// a text takes has a limit whatever stands in it.
+struct Clock(Instant);
+
+impl Clock {
+    fn is_over(&self) -> bool {
+        Instant::now() >= self.0
+    }
 }
 
 /// Which lines are marked. A mark costs the same for one line and for thousands, or a
@@ -301,14 +353,39 @@ impl Marks {
     }
 }
 
-fn pieces(of: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
-    of.windows(PIECE).map(<[u8]>::to_vec)
+/// Every `PIECE` bytes in a row of the secrets, by the first of them: most places of a
+/// journal begin with a byte that no piece begins with, and need no other look.
+struct Pieces(Vec<HashSet<Vec<u8>>>);
+
+impl Default for Pieces {
+    fn default() -> Self {
+        Self((0..=u8::MAX).map(|_| HashSet::new()).collect())
+    }
+}
+
+impl Pieces {
+    fn add(&mut self, secret: &[u8]) {
+        for piece in secret.windows(PIECE) {
+            let same = piece.first().and_then(|b| self.0.get_mut(usize::from(*b)));
+            if let Some(same) = same {
+                same.insert(piece.to_vec());
+            }
+        }
+    }
+
+    fn contains(&self, piece: &[u8]) -> bool {
+        let same = piece.first().and_then(|b| self.0.get(usize::from(*b)));
+        same.is_some_and(|same| same.contains(piece))
+    }
 }
 
 /// Lines as one text, with the line of each byte.
+#[derive(PartialEq, Eq, Hash)]
 struct Text {
     bytes: Vec<u8>,
     line_of: Vec<usize>,
+    /// Whether the codes of a terminal are left in it, each without its ESC.
+    has_codes: bool,
 }
 
 impl Text {
@@ -322,6 +399,24 @@ impl Text {
             line.map(move |b| (b, no))
         });
         whole.collect()
+    }
+
+    /// Its words of letters, digits and `-`, each in one line, and what is between them.
+    fn words(&self) -> impl Iterator<Item = &[u8]> {
+        let of_word = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-');
+        let goes_on = move |at: &usize| {
+            let next = at + 1;
+            of_word(self.bytes.get(*at))
+                && of_word(self.bytes.get(next))
+                && self.line_of.get(*at) == self.line_of.get(next)
+        };
+        let mut from = 0;
+        std::iter::from_fn(move || {
+            let start = from;
+            let more = (start..self.bytes.len()).take_while(goes_on).count();
+            from = start + more + 1;
+            self.bytes.get(start..from)
+        })
     }
 
     /// With each `%2F` as the byte that it stands for. `None` without one.
@@ -368,24 +463,32 @@ impl Text {
         let mut out = Vec::new();
         let mut has_one = false;
         while let ([b, ..], [line, ..]) = (rest, lines) {
-            let (decoded, length) = if let Some(escape) = decode(rest) {
+            let length = if let Some((decoded, length)) = decode(rest) {
                 has_one = true;
-                escape
+                out.extend(decoded.into_iter().map(|b| (b, *line)));
+                length
             } else {
-                (vec![*b], 1)
+                out.push((*b, *line));
+                1
             };
-            out.extend(decoded.into_iter().map(|b| (b, *line)));
             rest = rest.get(length..).unwrap_or_default();
             lines = lines.get(length..).unwrap_or_default();
         }
-        has_one.then(|| out.into_iter().collect())
+        has_one.then(|| Self {
+            has_codes: self.has_codes,
+            ..out.into_iter().collect()
+        })
     }
 }
 
 impl FromIterator<(u8, usize)> for Text {
     fn from_iter<T: IntoIterator<Item = (u8, usize)>>(bytes: T) -> Self {
         let (bytes, line_of) = bytes.into_iter().unzip();
-        Self { bytes, line_of }
+        Self {
+            bytes,
+            line_of,
+            has_codes: false,
+        }
     }
 }
 
@@ -404,21 +507,35 @@ fn message(line: &str) -> &str {
     line.split_once("]: ").map_or(line, |(_, message)| message)
 }
 
-/// Each place of `wanted` in `text`, with what follows it.
-fn found<'t>(text: &'t [u8], wanted: &[u8]) -> impl Iterator<Item = (usize, &'t [u8])> {
-    (0..text.len()).filter_map(move |at| {
-        let after = text.get(at..)?.strip_prefix(wanted)?;
-        Some((at, after))
-    })
+/// Each place of one of `wanted` in `text` and the length of that one, until the time is
+/// over.
+fn found<W: AsRef<[u8]>>(text: &[u8], wanted: &[W], clock: &Clock) -> Vec<(usize, usize)> {
+    let begin_with = |b: u8| {
+        let all = wanted.iter().map(AsRef::as_ref);
+        all.filter(|w: &&[u8]| w.first() == Some(&b)).collect()
+    };
+    let by_first: Vec<Vec<&[u8]>> = (0..=u8::MAX).map(begin_with).collect();
+    let mut places = Vec::new();
+    for (at, b) in text.iter().enumerate() {
+        for wanted in by_first.get(usize::from(*b)).into_iter().flatten() {
+            if clock.is_over() {
+                return places;
+            }
+            if has(text, at, wanted) {
+                places.push((at, wanted.len()));
+            }
+        }
+    }
+    places
 }
 
-/// How many bytes at the start of `text` are so.
-fn length(text: &[u8], is_so: impl Fn(u8) -> bool) -> usize {
-    text.iter().take_while(|b| is_so(**b)).count()
+/// Whether `wanted` stands at that place.
+fn has(text: &[u8], at: usize, wanted: &[u8]) -> bool {
+    text.get(at..).is_some_and(|rest| rest.starts_with(wanted))
 }
 
-/// For each place in a text, how many bytes in a row are so from there on. For a run in
-/// which many names stand: to count it again for each of them takes minutes.
+/// For each place in a text, how many bytes in a row are so from there on. Many names can
+/// stand in or before one run: to count it again for each of them takes minutes.
 struct Runs(Vec<usize>);
 
 impl Runs {
@@ -442,78 +559,81 @@ fn is_space(b: u8) -> bool {
     b.is_ascii_whitespace()
 }
 
+fn is_quote(b: u8) -> bool {
+    b"\"'`\\".contains(&b)
+}
+
+fn ends_a_value(b: u8) -> bool {
+    is_space(b) || is_quote(b)
+}
+
 fn of_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"_-.+/=".contains(&b)
 }
 
-fn tokens(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+fn tokens(text: &[u8], clock: &Clock, mark: &mut impl FnMut(usize, usize)) {
     let runs = Runs::of(text, of_token);
-    for start in TOKENS {
-        for (at, _) in found(text, start) {
-            let rest = at + start.len();
-            mark(at, rest + runs.at(rest));
-        }
+    for (at, length) in found(text, TOKENS, clock) {
+        let rest = at + length;
+        mark(at, rest + runs.at(rest));
     }
 }
 
 /// What has a name in front that says what it is: `password=x`, `"token": "x"`,
 /// `PASSWORD 'x'`, `Secret("x")`, `--password x` and `Bearer x`. Not `password
 /// authentication failed`.
-fn named(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+fn named(text: &[u8], clock: &Clock, mark: &mut impl FnMut(usize, usize)) {
     let small = text.to_ascii_lowercase();
-    let is_quote = |b: u8| b"\"'`\\".contains(&b);
-    let is_between = |b: u8| is_space(b) || is_quote(b) || b"=:>{[(".contains(&b);
+    let (spaces, quotes) = (Runs::of(text, is_space), Runs::of(text, is_quote));
+    let between = Runs::of(text, |b| ends_a_value(b) || b"=:>{[(".contains(&b));
     let of_names = Runs::of(text, |b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
     let of_values = Runs::of(text, |b| !is_space(b));
-    for name in NAMES {
-        for (at, after) in found(&small, name) {
-            let rest = at + name.len();
-            let whole = of_names.at(rest);
-            let after_name = after.get(whole..).unwrap_or_default();
-            let closed = after_name.get(length(after_name, is_quote)..);
-            let closed = closed.unwrap_or_default().trim_ascii_start();
-            let is_set = match closed {
-                [b'=' | b':', ..] => true,
-                [b'(', b, ..] | [b, ..] => is_quote(*b),
-                [] => false,
-            };
-            let is_option = small
-                .get(..at)
-                .is_some_and(|before| before.ends_with(b"--"));
-            if is_set || is_option {
-                let mut between = whole + length(after_name, is_between);
-                let in_some = after.get(between..).and_then(|b| b.strip_prefix(b"some("));
-                if let Some(value) = in_some {
-                    between += 5 + length(value, is_between);
-                }
-                let value = rest + between;
-                mark(at, value + of_values.at(value));
+    for (at, length) in found(&small, NAMES, clock) {
+        let rest = at + length;
+        let end = rest + of_names.at(rest);
+        let closed = end + quotes.at(end);
+        let closed = closed + spaces.at(closed);
+        let is_set = match small.get(closed..).unwrap_or_default() {
+            [b'=' | b':', ..] => true,
+            [b'(', b, ..] | [b, ..] => is_quote(*b),
+            [] => false,
+        };
+        let is_option = small
+            .get(..at)
+            .is_some_and(|before| before.ends_with(b"--"));
+        if is_set || is_option {
+            let mut value = end + between.at(end);
+            if has(&small, value, b"some(") {
+                value += 5;
+                value += between.at(value);
             }
+            mark(at, value + of_values.at(value));
         }
     }
-    for scheme in ["bearer ", "basic "].map(str::as_bytes) {
-        for (at, after) in found(&small, scheme) {
-            let value = length(after, of_token);
-            if value >= PIECE {
-                mark(at, at + scheme.len() + value);
-            }
+    let of_tokens = Runs::of(text, of_token);
+    for (at, length) in found(&small, &["bearer ", "basic "], clock) {
+        let rest = at + length;
+        let value = of_tokens.at(rest);
+        if value >= PIECE {
+            mark(at, rest + value);
         }
     }
 }
 
 /// A URL with a login in it, or with what can be the start of one.
-fn urls(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+fn urls(text: &[u8], clock: &Clock, mark: &mut impl FnMut(usize, usize)) {
     let whole = Runs::of(text, |b| !is_space(b));
     let without_login = Runs::of(text, |b| !is_space(b) && b != b'@');
-    for (at, after) in found(text, b"://") {
-        let start = at + 3;
-        let host = length(after, |b| !is_space(b) && !b"/?#".contains(&b));
-        let host = after.get(..host).unwrap_or_default();
+    let of_host = Runs::of(text, |b| !is_space(b) && !b"/?#".contains(&b));
+    for (at, length) in found(text, &["://"], clock) {
+        let start = at + length;
+        let host = text.get(start..start + of_host.at(start));
+        let host = host.unwrap_or_default();
         // `127.0.0.1:7443,` has a port, and `factory:hunt` has not.
         let mut parts = host.rsplit(|b| *b == b':');
         let is_port = parts.next().is_some_and(|port| {
-            let digits = length(port, |b| b.is_ascii_digit());
-            !port.iter().skip(digits).any(|b| is_bare(*b))
+            let after = port.iter().skip_while(|b| b.is_ascii_digit());
+            !after.copied().any(is_bare)
         });
         let has_port = parts.next().is_some();
         let has_login = without_login.at(start) != whole.at(start);
@@ -524,12 +644,12 @@ fn urls(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
 }
 
 /// A private key, from its first line to its last. One of the two can be cut off.
-fn keys(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
+fn keys(text: &[u8], clock: &Clock, mark: &mut impl FnMut(usize, usize)) {
     let mut begun = None;
-    for (at, _) in found(text, b"PRIVATE KEY") {
+    for (at, _) in found(text, &["PRIVATE KEY"], clock) {
         // `END ENCRYPTED PRIVATE KEY` is the longest.
         let before = text.get(at.saturating_sub(16)..at).unwrap_or_default();
-        if found(before, b"END ").next().is_some() {
+        if before.windows(4).any(|b| b == b"END ") {
             mark(begun.take().unwrap_or(0), at + 1);
         } else {
             begun.get_or_insert(at);
@@ -596,7 +716,10 @@ mod tests {
 
     /// The numbers of the lines of `text` that are left out.
     fn left_out(secrets: &Secrets, text: &str) -> Vec<usize> {
-        let found = secrets.found_in(&lines(text));
+        let hour = std::time::Duration::from_secs(3_600);
+        let found = secrets
+            .found_in(&lines(text), Instant::now() + hour)
+            .unwrap();
         (0..found.len()).filter(|no| found[*no]).collect()
     }
 
@@ -688,6 +811,53 @@ mod tests {
         }
     }
 
+    /// A person can choose any characters, and then no word of letters and digits is it.
+    #[test]
+    fn a_token_with_other_characters_goes_when_it_stands_alone() {
+        for token in ["correct_horse", "a.b!c$d", "(x@y#z)", "caf\u{e9}"] {
+            let secrets = Secrets {
+                operators: [token_hash(token)].into(),
+                ..Secrets::default()
+            };
+            let text = format!("a\nx {token} y\n\"{token}\"\n{:?}\n'{token}'\n b", [token]);
+            assert_eq!(left_out(&secrets, &text), [1, 2, 3, 4], "{token}");
+            let others = format!("a\nx {token}2 y\nx 2{token} y");
+            assert_eq!(left_out(&secrets, &others), [0_usize; 0], "{token}");
+        }
+    }
+
+    #[test]
+    fn a_commit_with_a_colour_stays() {
+        let commit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+        let text =
+            format!("x \x1b[32m{commit}\x1b[0m\nx \x1b[1;33m{commit}\x1b[0m \\\"y\\\" z%20z");
+        assert_eq!(left_out(&Secrets::default(), &text), [0_usize; 0]);
+    }
+
+    /// 16 letters and digits with 4 changes.
+    #[test]
+    fn a_long_word_with_few_changes_stays() {
+        let none = Secrets::default();
+        assert_eq!(left_out(&none, "x a1b2cdefghijklmn y"), [0]);
+        for text in [
+            "x a1b2cdefghijklm y",
+            "x abc1defghijklmnopqrstuvwxyz2x y",
+            "x ab_12_cd_34_ef_56_gh_78_ij y",
+        ] {
+            assert_eq!(left_out(&none, text), [0_usize; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_search_ends_at_its_time_without_a_result() {
+        let secrets = known("p@s/1");
+        let slow = lines(&"p@s/1 %5cu{25}41\n".repeat(20_000));
+        for within in [0, 10] {
+            let until = Instant::now() + std::time::Duration::from_millis(within);
+            assert_eq!(secrets.found_in(&slow, until), None);
+        }
+    }
+
     /// The text that a terminal shows, and the one that it takes for a code.
     #[test]
     fn a_code_hides_no_secret() {
@@ -700,6 +870,7 @@ mod tests {
             "\x1b]8;;https://us:pw@host\x1b\\link",
             "pass\\u{1b}[0mword=x",
             "pass\\x1b[0mword=x",
+            "pass\\u{9b}0mword=x",
             "pass\\u0000word=x",
             "\x1b[pass\0word=x",
         ] {

@@ -17,6 +17,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const PASSWORD: &str = "correct horse/battery";
 const IN_THE_URL: &str = "correct%20horse%2Fbattery";
@@ -287,6 +288,27 @@ const MOST: &str = "[18446744073709551615 x left out: a line that can hold a sec
 fn a_note_in_the_journal_with_the_highest_number_ends_no_command() {
     let journal = format!("a\npwd=\n{MOST}\nb\n");
     assert_eq!(Place::new().tail(&[], &journal), format!("a\n{MOST}\nb"));
+}
+
+/// Each took minutes, and a supervisor ends a command that takes so long.
+#[test]
+fn a_journal_that_is_made_to_be_slow_holds_up_no_command() {
+    let place = Place::new();
+    let nested = "\\u{5c}x25u{5c}%5cx255c".repeat(700);
+    for journal in [slow_to_name(), nested] {
+        let begun = Instant::now();
+        let out = place.mark(&["--exit-status", "70"], &format!("{journal}\nb\n"));
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(begun.elapsed() < Duration::from_secs(60));
+    }
+    let markers = place.markers();
+    let statuses: Vec<&str> = markers.iter().map(|m| m.exit_status.as_str()).collect();
+    assert_eq!(statuses, ["70", "70"]);
+}
+
+/// Many names before one long run of what can stand between a name and its value.
+fn slow_to_name() -> String {
+    ["pwd".repeat(10_800), "=".repeat(32_500)].concat()
 }
 
 /// A token of `gh` can have the form of a commit, and nothing here knows its value.
@@ -592,6 +614,46 @@ async fn a_boot_goes_on_with_a_marker_that_it_cannot_record() {
         assert!(log.contains(&line), "{log}");
     }
     assert!(!log.contains("HUNTER2"), "{log}");
+}
+
+/// All markers together have one time. An event has no journal when it is used up, and
+/// tells the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markers_that_are_made_to_be_slow_hold_up_no_boot() {
+    let place = Place::new();
+    let state = place.state();
+    let mut h = core_with(&state).await;
+    let slow = "%5cu{25}41 https://a.b/c?d=e%20f 1, 2 x_y\n".repeat(1_400);
+    let last = 40;
+    for at in 1..=last {
+        let tail = if at == 1 {
+            slow_to_name()
+        } else {
+            slow.clone()
+        };
+        let marker = serde_json::json!({"failed_at": at, "core_version": "0.0.9",
+            "exit_status": "70", "journal_tail": tail});
+        let name = format!("crash-loop-{at}.json");
+        std::fs::write(state.join(name), marker.to_string()).unwrap();
+    }
+
+    let begun = Instant::now();
+    h.start(None).await;
+    assert!(begun.elapsed() < Duration::from_secs(60));
+
+    let of = |at: i64, tail: &str| CoreCrashLooped {
+        failed_at: Timestamp(at),
+        core_version: "0.0.9".into(),
+        exit_status: "70".into(),
+        journal_tail: tail.into(),
+    };
+    let recorded = recorded(&h).await;
+    assert_eq!(recorded.len(), 40);
+    let first = "[1 x left out: a line that can hold a secret]";
+    assert_eq!(recorded.first(), Some(&of(1, first)));
+    let too_slow = "[the journal is left out: the search in it takes too long, so nobody can tell \
+                    what must not stand here]";
+    assert_eq!(recorded.last(), Some(&of(last, too_slow)));
 }
 
 /// The rename fails, so each boot meets the marker again.

@@ -33,8 +33,14 @@ const LOOKED_AT: usize = 4 * TAIL_MAX;
 /// The marker is written also when stdin does not end.
 const READ_WITHIN: Duration = Duration::from_secs(10);
 const READ_MAX: usize = 64 * 1024 * 1024;
+/// How long the command looks for secrets in its journal, and a boot in those of all its
+/// markers together. An ordinary journal takes a small part of it. One that is made to
+/// take longer is left out: the supervisor may end the command, and the boot has to go on.
+const SEARCH_WITHIN: Duration = Duration::from_secs(5);
 /// A marker is smaller: JSON makes a character of the tail two at the most.
 const MARKER_MAX: u64 = 64 * 1024;
+/// The bytes of the longest version or status. A longer one is none.
+const WORD_MAX: usize = 256;
 
 const START_OF_NAME: &str = "crash-loop-";
 /// What the name of a marker has after it: while the command writes it, and after a
@@ -65,11 +71,13 @@ pub fn mark(
         format!("no marker is written: {shown} does not open (no part may be a link): {e}")
     })?;
     let journal = Journal::read(journal, READ_WITHIN);
+    let exit_status = word(exit_status, &secrets);
+    let journal_tail = journal.tail(&secrets, SEARCH_WITHIN);
     let name = write(&folder, now, |failed_at| CoreCrashLooped {
         failed_at,
         core_version: VERSION.into(),
-        exit_status: word(exit_status, &secrets),
-        journal_tail: journal.tail(&secrets),
+        exit_status: exit_status.clone(),
+        journal_tail: journal_tail.clone(),
     });
     let name = name.map_err(|e| format!("no marker is written: {shown} takes no new file: {e}"))?;
     #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
@@ -132,7 +140,8 @@ fn write(
 fn word(text: &str, secrets: &Result<Secrets, String>) -> String {
     let nothing_known = Secrets::without_a_config();
     let secrets = secrets.as_ref().unwrap_or(&nothing_known);
-    if secrets.found_in(&[text.to_owned()]).contains(&true) {
+    let found = || secrets.found_in(&[text.to_owned()], Instant::now() + SEARCH_WITHIN);
+    if text.len() > WORD_MAX || found().is_none_or(|found| found.contains(&true)) {
         return "left-out".into();
     }
     let is_in = |c: char| c.is_ascii_alphanumeric() || "-_.+/".contains(c);
@@ -201,19 +210,20 @@ impl Journal {
     }
 
     /// Its last lines, without those that can hold a secret.
-    fn tail(&self, secrets: &Result<Secrets, String>) -> String {
+    fn tail(&self, secrets: &Result<Secrets, String>, within: Duration) -> String {
+        let left_out = |why: &str| {
+            format!("[the journal is left out: {why}, so nobody can tell what must not stand here]")
+        };
         let secrets = match secrets {
             Ok(secrets) => secrets,
-            Err(why) => {
-                return format!(
-                    "[the journal is left out: {why}, so nobody can tell what must not stand here]"
-                );
-            }
+            Err(why) => return left_out(why),
         };
         let text = String::from_utf8_lossy(&self.text);
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
         // The half lines at the two ends too: a secret can go on in the line beside one.
-        let found = secrets.found_in(&lines);
+        let Some(found) = secrets.found_in(&lines, Instant::now() + within) else {
+            return left_out("the search in it takes too long");
+        };
         let lines = found
             .into_iter()
             .zip(lines.iter().map(|line| codes::plain(line)));
@@ -300,6 +310,7 @@ pub(crate) async fn record(writer: &Writer, config: &Config) -> Result<(), Write
         .filter_map(|name| Some((time_of(&name)?, name)))
         .collect();
     markers.sort_unstable();
+    let mut time_left = SEARCH_WITHIN;
     for (_, name) in markers {
         let Some(file) = folder.read(&name) else {
             diag(format_args!(
@@ -312,7 +323,10 @@ pub(crate) async fn record(writer: &Writer, config: &Config) -> Result<(), Write
         let marker = serde_json::from_reader::<_, CoreCrashLooped>(file.take(MARKER_MAX));
         let new_name = if let Ok(marker) = marker {
             let failed_at = marker.failed_at.0;
-            let body = EventBody::CoreCrashLooped(checked(marker, &config.secrets));
+            let begun = Instant::now();
+            let marker = checked(marker, &config.secrets, time_left);
+            time_left = time_left.saturating_sub(begun.elapsed());
+            let body = EventBody::CoreCrashLooped(marker);
             let input =
                 NewEvent::new(Actor::Core, body).with_key(format!("crash-loop/{failed_at}"));
             writer.submit(input).await?;
@@ -335,7 +349,11 @@ pub(crate) async fn record(writer: &Writer, config: &Config) -> Result<(), Write
 
 /// The marker with nothing in it that this version would not write: another one may
 /// have, or a person.
-fn checked(marker: CoreCrashLooped, secrets: &Result<Secrets, String>) -> CoreCrashLooped {
+fn checked(
+    marker: CoreCrashLooped,
+    secrets: &Result<Secrets, String>,
+    within: Duration,
+) -> CoreCrashLooped {
     let journal = Journal {
         text: marker.journal_tail.into_bytes(),
         is_cut: false,
@@ -345,7 +363,7 @@ fn checked(marker: CoreCrashLooped, secrets: &Result<Secrets, String>) -> CoreCr
         failed_at: marker.failed_at,
         core_version: word(&marker.core_version, secrets),
         exit_status: word(&marker.exit_status, secrets),
-        journal_tail: journal.tail(secrets),
+        journal_tail: journal.tail(secrets, within),
     }
 }
 
@@ -353,9 +371,11 @@ fn checked(marker: CoreCrashLooped, secrets: &Result<Secrets, String>) -> CoreCr
 mod tests {
     use super::*;
 
+    const HOUR: Duration = Duration::from_secs(3_600);
+
     fn read(input: impl Read + Send + 'static) -> String {
         let journal = Journal::read(input, Duration::from_millis(300));
-        journal.tail(&Ok(Secrets::default()))
+        journal.tail(&Ok(Secrets::default()), HOUR)
     }
 
     fn marker(failed_at: Timestamp) -> CoreCrashLooped {
@@ -511,7 +531,22 @@ mod tests {
         };
         let secrets = Ok(Secrets::new(&["correct horse".to_owned()]));
         let expected = "[the start is cut off]\n[1 x left out: a line that can hold a secret]\nb";
-        assert_eq!(journal.tail(&secrets), expected);
+        assert_eq!(journal.tail(&secrets, HOUR), expected);
+    }
+
+    #[test]
+    fn a_journal_that_is_not_searched_in_time_is_left_out_whole() {
+        let journal = Journal {
+            text: b"a".to_vec(),
+            is_cut: false,
+            has_ended: true,
+        };
+        let secrets = Ok(Secrets::default());
+        let expected = "[the journal is left out: the search in it takes too long, so nobody can \
+                        tell what must not stand here]";
+        assert_eq!(journal.tail(&secrets, Duration::ZERO), expected);
+        // A boot looks at it again.
+        assert_eq!(read(io::Cursor::new(expected)), expected);
     }
 
     #[test]
@@ -532,6 +567,8 @@ mod tests {
             ("", "unknown"),
             ("an orange", "left-out"),
             ("token=x", "left-out"),
+            (&"a".repeat(256), &"a".repeat(40)),
+            (&"a".repeat(257), "left-out"),
         ] {
             assert_eq!(word(text, &known), expected);
         }

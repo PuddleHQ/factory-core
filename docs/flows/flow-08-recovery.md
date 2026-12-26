@@ -272,14 +272,16 @@ the end of the journal on stdin.
 **No secret goes into the event** (**judgment**, F8-J24). Nothing takes a text out of `events`
 again, and the journal can go on into the prompt of a run. So the command leaves out each line
 that can hold a secret, and says how many. The boot does the same again with its own config.
+Only the event has the result, so a replay never searches again.
 
 - **By value**: the password in `database_url` and in the URLs of `[remotes]`, a user name or a
   setting of 16 characters or more in such a URL, because a token can stand there, the credential
   of GitHub in a file, and the TLS key. A piece of 8 characters is enough.
 - **By its hash**: the token of an operator. A person can have made it, for example with
   `openssl rand -hex 20` or `uuidgen`, and then it has the form of a commit or of a UUID. The core
-  compares the hash of each word of letters, digits and `-` with those in `operator_tokens`. The
-  token of a host needs none of this: the core makes it, and it starts with `fch_`.
+  compares the hash of each word of letters, digits and `-` with those in `operator_tokens`, and
+  also that of all that stands between two spaces or quotes. The token of a host needs none of
+  this: the core makes it, and it starts with `fch_`.
 - **By form**, for what the core does not know or has only as a hash:
   - tokens of GitHub, Claude, hosts and operators, JSON web tokens and private keys;
   - a URL with a login;
@@ -290,7 +292,8 @@ that can hold a secret, and says how many. The boot does the same again with its
     capitals.
 - **In each spelling**: in quotes, in JSON, in the debug form of Rust, percent-encoded, as a list
   of bytes, with colours, titles and other codes of a terminal, and split over lines. The text is
-  also looked at with those codes left in it, because `ESC[password=x` is no code.
+  also looked at with those codes left in it, because `ESC[password=x` is no code. Only the last
+  form is not looked for there: a commit after a colour code would have it.
 - **A commit and a UUID stay**, because a person needs them: 40 small hex digits, and a UUID. Two
   secrets can have such a form. The token of an operator is found by its hash. A token of GitHub
   from before 2021 has the form of a commit. In a file it is known by its value. When the token
@@ -302,13 +305,23 @@ that can hold a secret, and says how many. The boot does the same again with its
 - **When in doubt, nothing.** When the config, or a secret that it names, cannot be read, the event
   has no journal at all and says why. A relative `tls_dir` without a key in it counts as one: the
   core can have been started in another folder.
+- **The search has an end.** A text can be made to take long, and a supervisor ends a slow command.
+  The command searches a journal for at most 5 s, and a boot the journals of all its markers
+  together for 5 s. After that the event has no journal at all and says why. The exit status and
+  the version are searched apart, each at most 256 bytes long, so the event keeps them. An ordinary
+  journal takes a small part of this time.
 - **What it does not find** is a secret that the config does not name, that has none of these forms,
   and that has no such name before it:
   - one of under 16 letters and digits, or one that looks like words;
   - a random password with other characters in it, such as `x7#Kp!2v`: they break it into pieces
     that are too short;
   - a value after another name (`key=x`), or with other words between the name and the value;
-  - a token in the path of a URL of `[remotes]`.
+  - a token in the path of a URL of `[remotes]`;
+  - the token of an operator with other characters than letters, digits and `-`, when something
+    stands directly against it, such as the comma in `x_y.z,`;
+  - a secret with a rare code of a terminal in it: `ESC *B`, `ESC P` with its text, or one code
+    inside another. The same goes for the token of an operator directly after a code that is cut
+    off.
 
   So a secret of the core belongs in its config, where the command sees it. A password that is a
   common word takes many lines with it.
