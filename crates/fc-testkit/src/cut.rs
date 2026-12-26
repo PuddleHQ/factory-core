@@ -107,6 +107,12 @@ impl Cut {
         self.plan.now.notify_waiters();
     }
 
+    /// As [`Self::now`], and nobody listens any more.
+    pub fn for_good(&self) {
+        std::fs::remove_dir_all(&self.dir).expect("the folder of the socket is there");
+        self.now();
+    }
+
     /// Breaks the connection at the request that comes next.
     pub fn at_the_next(&self) {
         let next = self.plan.seen.load(Ordering::SeqCst);

@@ -87,6 +87,14 @@ impl Site {
         child
     }
 
+    fn backup(&self) -> Backup {
+        Backup {
+            dir: self.rig.dumps(),
+            pg_bin: self.rig.pg_bin.clone(),
+            keep: 2,
+        }
+    }
+
     fn go_on(&self) {
         std::fs::write(self.rig.dir.path().join("go"), "").unwrap();
     }
@@ -698,11 +706,7 @@ esac
 PGHOST='{socket}' exec "$real" "$@""#
     );
     site.rig.replace("pg_restore", &script);
-    let backup = Backup {
-        dir: site.rig.dumps(),
-        pg_bin: site.rig.pg_bin.clone(),
-        keep: 2,
-    };
+    let backup = site.backup();
     let old = site.rig.db.name.clone();
     for at in (from..).step_by(2) {
         let at = u32::try_from(at).unwrap();
@@ -742,18 +746,21 @@ PGHOST='{socket}' exec "$real" "$@""#
     }
 }
 
-/// Restores into `new`. Its connections break while Postgres waits to carry out
-/// `statement`, and Postgres goes on with it once the restore has ended or waits
-/// for it. Returns the end of the restore, and the databases that are there once
-/// Postgres is done.
-async fn cut_while_postgres_is_at(site: &mut Site, statement: &str) -> (String, Vec<String>) {
+/// The temporary name at the time 0.
+const AT_0: &str = "new_restoring_19700101t000000z";
+
+/// Restores into `new` at the time 0. `breaks` breaks its connections while
+/// Postgres waits to carry out `statement`, and Postgres goes on with it once the
+/// restore has ended or waits for it. Returns the end of the restore, and the
+/// databases that are there once Postgres is done.
+async fn cut_while_postgres_is_at(
+    site: &mut Site,
+    statement: &str,
+    breaks: impl AsyncFn(&Cut, &Client),
+) -> (String, Vec<String>) {
     site.rig.replace("pg_restore", HELD);
     let dir = site.rig.dir.path().to_owned();
-    let backup = Backup {
-        dir: site.rig.dumps(),
-        pg_bin: site.rig.pg_bin.clone(),
-        keep: 2,
-    };
+    let backup = site.backup();
     let cut = Cut::new(&site.rig.db.url, u32::MAX, Lost::Request);
     let holder = connect(&site.url_of("postgres")).await;
     let watcher = connect(&site.url_of("postgres")).await;
@@ -772,26 +779,24 @@ async fn cut_while_postgres_is_at(site: &mut Site, statement: &str) -> (String, 
         ended.set(true);
         end.map_or_else(|error| error.to_string(), |()| "restored".to_owned())
     };
-    let breaks = async {
+    let hold = async {
         let lock = if statement == "create database" {
             "lock table pg_database in share mode"
         } else {
             until("start of pg_restore", async || dir.join("began").exists()).await;
             // Who waits for a database gets it in the order of asking.
-            "comment on database new_restoring_19700101t000000z is ''"
+            &format!("comment on database {AT_0} is ''")
         };
-        holder
-            .batch_execute(&format!("begin; {lock}"))
-            .await
-            .unwrap();
+        let lock = format!("begin; {lock}");
+        holder.batch_execute(&lock).await.unwrap();
         std::fs::write(dir.join("go"), "").unwrap();
         until(statement, async || waits_at(statement).await).await;
-        cut.now();
+        breaks(&cut, &watcher).await;
         let on_its_way = async || ended.get() || waits_at("drop database").await;
         until("end of the restore", on_its_way).await;
         holder.batch_execute("rollback").await.unwrap();
     };
-    let (end, ()) = tokio::join!(restore, breaks);
+    let (end, ()) = tokio::join!(restore, hold);
     drop((holder, watcher));
     site.nobody_is_on_it().await;
     (end, site.databases().await)
@@ -802,18 +807,146 @@ async fn cut_while_postgres_is_at(site: &mut Site, statement: &str) -> (String, 
 async fn a_database_that_postgres_makes_after_the_connection_broke_is_named() {
     let mut site = Site::new().await;
 
-    let (end, there) = cut_while_postgres_is_at(&mut site, "create database").await;
+    let now = async |cut: &Cut, _: &_| cut.now();
+    let (end, there) = cut_while_postgres_is_at(&mut site, "create database", now).await;
 
-    let late = "new_restoring_19700101t000000z";
-    assert_eq!(there, [site.rig.db.name.as_str(), late]);
+    assert_eq!(there, [site.rig.db.name.as_str(), AT_0]);
+    assert_eq!(end, can_be_made("connection closed"));
+}
+
+fn can_be_made(why: &str) -> String {
+    format!(
+        "it is not known whether the new database is made: postgres: {why}. Postgres can still make \
+         {AT_0}, also after this. This drops it: drop database \"{AT_0}\";"
+    )
+}
+
+/// Postgres says so when somebody ends the session, and that says nothing of the
+/// statement.
+#[tokio::test]
+async fn a_session_that_somebody_ends_leaves_it_unknown_whether_the_database_is_made() {
+    let mut site = Site::new().await;
+
+    let ends = async |_: &Cut, watcher: &Client| {
+        let end = "select pg_terminate_backend(pid) from pg_stat_activity
+                   where query like 'create database%'";
+        watcher.query(end, &[]).await.unwrap();
+    };
+    let (end, there) = cut_while_postgres_is_at(&mut site, "create database", ends).await;
+
+    assert_eq!(there, [site.rig.db.name.as_str()]);
+    let why = "db error: FATAL: terminating connection due to administrator command";
+    assert_eq!(end, can_be_made(why));
+}
+
+/// Another restore of the same second has the temporary name.
+#[tokio::test]
+async fn a_database_that_this_run_did_not_make_is_not_given_to_drop() {
+    let site = Site::new().await;
+    site.sql("postgres", &format!("create database {AT_0}"))
+        .await;
+
+    let end = restore_at_0(&site, &site.rig.db.url).await;
+
+    let error = format!(
+        "the new database is not made: postgres: db error: ERROR: database \"{AT_0}\" already exists"
+    );
+    assert_eq!(end, error);
+    assert_eq!(site.databases().await, [site.rig.db.name.as_str(), AT_0]);
+}
+
+#[tokio::test]
+async fn a_user_who_may_not_make_a_database_is_told_so_and_no_more() {
+    let site = Site::new().await;
+    let old = site.rig.db.name.as_str();
+    site.sql(
+        old,
+        "create role plain login password 'x'; grant all on all tables in schema public to plain",
+    )
+    .await;
+    let (_, server) = site.rig.db.url.split_once('@').unwrap();
+
+    let end = restore_at_0(&site, &format!("postgres://plain:x@{server}")).await;
+
+    let error = "the new database is not made: postgres: db error: ERROR: permission denied to \
+                 create database";
+    assert_eq!(end, error);
+    assert_eq!(site.databases().await, [old]);
+}
+
+async fn restore_at_0(site: &Site, url: &str) -> String {
+    let (backup, now) = (site.backup(), Timestamp(0));
+    let done = fc_core::backup::restore(url, &backup, &site.dump, "new", now).await;
+    done.unwrap_err().to_string()
+}
+
+const GONE: &str = "error connecting to server: No such file or directory (os error 2)";
+
+/// The new connection fails too, so nobody can ask what became of the rename.
+#[tokio::test]
+async fn a_rename_that_nobody_can_ask_about_leaves_the_end_unknown() {
+    let mut site = Site::new().await;
+    let log = site.rig.log().await;
+
+    let for_good = async |cut: &Cut, _: &_| cut.for_good();
+    let (end, there) = cut_while_postgres_is_at(&mut site, "alter database", for_good).await;
+
     assert_eq!(
         end,
         format!(
-            "the new database is not made: postgres: connection closed. If the connection broke, \
-             Postgres can still make {late}, also after this. This drops it: drop database \
-             \"{late}\";"
+            "postgres: connection closed. It is not known how the restore ended: postgres: \
+             {GONE}. If the database new is there with the table restore_pending, the \
+             restore is done. If {AT_0} is there, nothing is restored, and this drops it: drop \
+             database \"{AT_0}\";"
         )
     );
+    assert_eq!(there, [site.rig.db.name.as_str(), "new"]);
+    site.assert_restored("new", &log).await;
+}
+
+/// Before the rename the end is known, also when Postgres is gone for good.
+#[tokio::test]
+async fn a_restore_that_fails_and_cannot_clean_up_names_what_is_left() {
+    let mut site = Site::new().await;
+    site.rig.replace("pg_restore", HELD);
+    let cut = Cut::new(&site.rig.db.url, u32::MAX, Lost::Request);
+    let dir = site.rig.dir.path();
+    let breaks = async {
+        until("start of pg_restore", async || dir.join("began").exists()).await;
+        cut.for_good();
+        site.go_on();
+    };
+
+    let (end, ()) = tokio::join!(restore_at_0(&site, &cut.url), breaks);
+
+    let (_, end) = end.split_once(". Nothing").unwrap();
+    assert_eq!(
+        end,
+        format!(
+            " is restored, and the database {AT_0} is left: postgres: {GONE}. This \
+             drops it: drop database \"{AT_0}\";"
+        )
+    );
+    assert_eq!(site.databases().await, [site.rig.db.name.as_str(), AT_0]);
+}
+
+/// It has the wanted name and is empty, because `pg_restore` finds no database.
+#[tokio::test]
+async fn a_database_that_somebody_renamed_before_it_was_whole_is_not_restored() {
+    let mut site = Site::new().await;
+    let child = site.spawn_held().await;
+    let temporary = site.databases().await.pop().unwrap();
+    let rename = format!("alter database {temporary} rename to new");
+    site.sql("postgres", &rename).await;
+    site.go_on();
+
+    let (code, said, error) = told(&child.wait_with_output().unwrap());
+
+    assert_eq!((code, said.as_str()), (Some(1), ""));
+    let end = "Nothing is restored, and the database new is left: somebody gave it this name. This \
+               drops it: drop database \"new\";\n";
+    assert!(error.ends_with(end), "{error}");
+    assert_eq!(site.databases().await, [site.rig.db.name.as_str(), "new"]);
 }
 
 /// The database has its last name, is whole and has the mark. So the restore is done.
@@ -822,7 +955,8 @@ async fn a_rename_that_comes_through_after_the_connection_broke_ends_the_restore
     let mut site = Site::new().await;
     let log = site.rig.log().await;
 
-    let (end, there) = cut_while_postgres_is_at(&mut site, "alter database").await;
+    let (end, there) =
+        cut_while_postgres_is_at(&mut site, "alter database", async |cut, _| cut.now()).await;
 
     assert_eq!(end, "restored");
     assert_eq!(there, [site.rig.db.name.as_str(), "new"]);
@@ -856,11 +990,7 @@ async fn a_failed_restore_that_loses_its_connection_before_any_request() {
 /// The folder has the dumps that it had, or one more that is whole.
 async fn every_request_of_a_dump(lost: Lost) {
     let site = Site::new().await;
-    let backup = Backup {
-        dir: site.rig.dumps(),
-        pg_bin: site.rig.pg_bin.clone(),
-        keep: 2,
-    };
+    let backup = site.backup();
     for at in 0.. {
         site.no_lock_is_left().await;
         let before = site.rig.names();

@@ -5,6 +5,7 @@ use crate::{
     CORE_LOCK, SESSION, Store, StoreError, cores, nul, projection, projection_name, schema,
 };
 use tokio_postgres::Client;
+use tokio_postgres::error::{DbError, Severity};
 
 /// No core writes to a database with this. The trigger also stops a version that
 /// does not know the mark: the boot records its first event before it serves.
@@ -69,6 +70,29 @@ pub fn drop_statement(name: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Made(u32);
 
+/// Why [`Server::create`] or [`Server::rename`] gives no result.
+#[derive(Debug)]
+pub enum Failed {
+    /// Postgres did not do it.
+    Refused(StoreError),
+    /// Postgres can have done it, or can still do it: it carries out what it
+    /// got, also when the connection breaks meanwhile.
+    Unknown(StoreError),
+}
+
+impl Failed {
+    /// Of a statement that changes a database. An error ends the statement, and
+    /// what is worse ends the connection.
+    fn of(error: tokio_postgres::Error) -> Self {
+        let answer = error.as_db_error().and_then(DbError::parsed_severity);
+        if answer == Some(Severity::Error) {
+            Self::Refused(error.into())
+        } else {
+            Self::Unknown(error.into())
+        }
+    }
+}
+
 /// A connection beside the databases of the core, in the one named `postgres`.
 pub struct Server {
     client: Client,
@@ -115,16 +139,18 @@ impl Server {
         Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
-    /// Makes an empty database. Fails when the name is taken.
-    pub async fn create(&self, name: &DatabaseName) -> Result<Made, StoreError> {
+    /// Makes an empty database. Postgres refuses when the name is taken.
+    pub async fn create(&self, name: &DatabaseName) -> Result<Made, Failed> {
         // `template1` can hold what somebody added, and the dump then collides.
         let sql = format!(
             "create database {} template template0 encoding 'UTF8'",
             name.quoted()
         );
-        self.client.batch_execute(&sql).await?;
+        self.client.batch_execute(&sql).await.map_err(Failed::of)?;
         let sql = "select oid from pg_database where datname = $1";
-        let row = self.client.query_one(sql, &[&name.0]).await?;
+        let row = self.client.query_one(sql, &[&name.0]).await;
+        // The database is there by now, whatever the error is.
+        let row = row.map_err(|e| Failed::Unknown(e.into()))?;
         Ok(Made(row.get(0)))
     }
 
@@ -136,9 +162,9 @@ impl Server {
     }
 
     /// Postgres refuses when the new name is taken, also when that happens now.
-    pub async fn rename(&self, from: &DatabaseName, to: &DatabaseName) -> Result<(), StoreError> {
+    pub async fn rename(&self, from: &DatabaseName, to: &DatabaseName) -> Result<(), Failed> {
         let sql = format!("alter database {} rename to {}", from.quoted(), to.quoted());
-        Ok(self.client.batch_execute(&sql).await?)
+        self.client.batch_execute(&sql).await.map_err(Failed::of)
     }
 
     /// Drops the database `name` when it is still the one that was `made`, and

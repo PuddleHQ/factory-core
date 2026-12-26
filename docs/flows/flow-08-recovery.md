@@ -559,10 +559,14 @@ database can only be checked and looked at.
    - **What fails goes away.** On an error or a signal the command drops the database that it
      made in this run, known by its number in Postgres, and no other. What it cannot drop it
      names, with the statement that does. When the connection breaks, Postgres still carries out
-     what it got. So a database can come after the command said that it is not made, and the
-     message names it. A rename that comes through late ends the restore well. After a
-     `kill -9` the temporary database stays, and the next restore names it the same way. A
-     person drops it.
+     what it got. So a database can come after the command has ended, and the message names
+     it. A rename that comes through late ends the restore well. When Postgres cannot be asked
+     what became of the rename, the message says how to see it. A signal does nothing while
+     the command makes, renames or drops the database, and each of these can wait at a lock of
+     another session. A person then ends that session with `pg_terminate_backend`
+     (`pg_blocking_pids` names it), or ends the command with `kill -9`. After a `kill -9` the
+     temporary database stays, unless Postgres was at the rename and did it. The next restore
+     names one that stays the same way. A person drops it.
    - **A dump that is refused for its schema** needs a person. When the old database still
      works, repair it there and run `factory-core dump` again. When only the dump is left:
      1. Restore it by hand into a new database, under a name that no `core.toml` has, with
