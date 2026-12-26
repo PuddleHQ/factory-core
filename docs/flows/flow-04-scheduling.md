@@ -1508,7 +1508,9 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   has no new rows, or as a repair with its pull request when the row that it repaired for was dropped before. A row that nobody
   wants itself is not named, as one of the same withdrawn goal. The alert is a report: a new task with
   the same work does not end it, because the core cannot tell that it is the same. Only the merge of a pull request that had
-  the work does. Rejected: to refuse the result that names a dropped task, as for a
+  the work does. Any such merge ends it, also when a redesign split the work and only a part merged: with T-7 merged and T-8
+  dropped, nothing says that the part of T-8 is missing. A repair that ended has left its work to the row whose pull request it
+  repaired, also when it ended `done` because nothing was left to repair. Rejected: to refuse the result that names a dropped task, as for a
   replaced ruling (F2-J165). A person can have dropped that work because nobody wants it, and the next run would do it. Also
   rejected: to start the rows again, for the same reason, and to raise the alert at the drop of a repair whose row goes on,
   because that row does the work.

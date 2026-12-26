@@ -460,6 +460,28 @@ fn the_duplicate_of_a_dropped_repair_is_named_when_its_owner_is_dropped() {
     assert_eq!(told(&sim), [(on(1), lost.as_str())]);
 }
 
+/// The head turns green while the repair T-2 waits for its next run, so T-2 ends as not needed. Then
+/// somebody closes the pull request, and a person drops T-1.
+#[test]
+fn the_duplicate_of_a_repair_that_was_not_needed_is_named_when_its_owner_is_dropped() {
+    let (mut sim, at) = repaired();
+    sim.input(death(at, Cause::Network));
+    show(&mut sim, HEAD, |_| {});
+    let done = TaskState::Done { finished_by: None };
+    assert_eq!(sim.task_state(2), done);
+    show(&mut sim, HEAD, |shown| shown.state = PrState::Closed);
+    sim.input(death(sim.current(1), Cause::Network));
+    assert_eq!(told(&sim), []);
+
+    drop_it(&mut sim, 1);
+
+    let lost = format!(
+        "T-1 was dropped, and no task does the work of these any more, which ended as duplicates: \
+         T-3 (\"task 3\"). {WAY_OUT}"
+    );
+    assert_eq!(told(&sim), [(on(1), lost.as_str())]);
+}
+
 /// A person drops T-1 while its repair still runs.
 #[test]
 fn the_end_of_a_repair_names_its_duplicates_when_the_owner_ended_before() {

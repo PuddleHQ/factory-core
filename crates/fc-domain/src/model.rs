@@ -1807,7 +1807,7 @@ impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
     /// occurrence and stay, but for those on a host, on a job (F6-J58) and on a
-    /// decision (F2-J42).
+    /// decision (F2-J42), and for `duplicates-dropped` (F4-J107).
     #[must_use]
     pub fn clears(self) -> bool {
         match self {

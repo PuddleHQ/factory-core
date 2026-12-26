@@ -95,7 +95,9 @@ impl<'s> End<'s> {
             if self.is_dropped(task) {
                 !merged(state, task)
             } else {
-                state.successors(task).is_some()
+                // The owner of a repair is in `had_it` too, and decides once the repair ended.
+                let is_ended_repair = task.fix_of.is_some() && task.state.is_terminal();
+                is_ended_repair || state.successors(task).is_some()
             }
         };
         had_it.iter().any(|task| task.task_id == self.gone.task_id) && had_it.iter().all(is_gone)
