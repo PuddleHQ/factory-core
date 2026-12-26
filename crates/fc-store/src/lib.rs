@@ -68,8 +68,8 @@ pub enum StoreError {
     /// it: the store is of no use after this (F8-J21).
     #[error("no answer from Postgres to {call} in {secs} s")]
     NoAnswer { call: String, secs: u64 },
-    /// Only from [`Store::finish_restore`].
-    #[error("the restored database lacks a part that every core makes: {}", .0.join("; "))]
+    /// Only from [`Store::check_schema`] and [`Store::finish_restore`].
+    #[error("of the schema that every core makes, this is missing or changed: {}", .0.join("; "))]
     Incomplete(Vec<String>),
     #[error("stored event {seq} does not decode: {source}")]
     Decode { seq: u64, source: DecodeError },
@@ -369,16 +369,19 @@ impl Snapshot<'_> {
 /// An arbitrary constant: the advisory lock of the core that runs on a database.
 const CORE_LOCK: i64 = 0x0066_635f_636f_7265;
 
-/// A session of Postgres, as a person finds it again.
-const SESSION: &str = "format('with process %s of Postgres since %s', pid,
-    to_char(backend_start at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))";
+/// A session of Postgres, as a person finds it again. Postgres tells the start of a
+/// session of another user only to who may see it.
+const SESSION: &str = "format('with process %s of Postgres%s', pid,
+    ' since ' || to_char(backend_start at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))";
 
-/// Each database of the server that a core holds, with the core.
+/// Each database of the server that a core holds, with the core. A lock on two
+/// numbers of 32 bits can have the same bits, and is of another program:
+/// `objsubid` is 1 only for a lock on one number.
 async fn cores(client: &Client) -> Result<Vec<(String, String)>, StoreError> {
     let sql = format!(
         "select datname::text, string_agg({SESSION}, ', ')
          from pg_locks join pg_stat_activity using (pid)
-         where locktype = 'advisory' and granted
+         where locktype = 'advisory' and granted and objsubid = 1
            and (classid::bigint << 32) + objid::bigint = $1
          group by datname order by datname"
     );
@@ -546,6 +549,14 @@ impl Store {
     pub async fn migrate(&mut self) -> Result<(), StoreError> {
         restore::refuse_a_restored(&self.client).await?;
         schema::migrate(&mut self.client).await
+    }
+
+    /// Fails when a restore would refuse a dump of this database for its schema: a
+    /// newer version made it ([`StoreError::NewerSchema`]), or a part of it is
+    /// missing or changed ([`StoreError::Incomplete`]). It makes the schema a second
+    /// time in a transaction that it does not commit.
+    pub async fn check_schema(&mut self) -> Result<(), StoreError> {
+        schema::check(&mut self.client).await
     }
 
     /// One view for the reads that must agree. A core that runs, or one that

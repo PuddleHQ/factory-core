@@ -287,10 +287,11 @@ async fn a_database_without_a_part_of_the_schema_is_not_whole() {
         let client = raw(&db.url).await;
         client.batch_execute(change).await.unwrap();
 
+        let told =
+            format!("of the schema that every core makes, this is missing or changed: {missing}");
+        assert_eq!(store.check_schema().await.unwrap_err().to_string(), told);
         let failed = store.finish_restore("d", 2).await.unwrap_err();
-
-        let start = "the restored database lacks a part that every core makes: ";
-        assert_eq!(failed.to_string(), format!("{start}{missing}"));
+        assert_eq!(failed.to_string(), told);
         let mark = "select to_regclass('restore_pending') is null";
         assert!(client.query_one(mark, &[]).await.unwrap().get::<_, bool>(0));
     }
@@ -298,7 +299,24 @@ async fn a_database_without_a_part_of_the_schema_is_not_whole() {
     let (mut store, _) = with_a_log(&db).await;
     let more = "create index by_type on events (type); alter table projection add note text";
     raw(&db.url).await.batch_execute(more).await.unwrap();
+    store.check_schema().await.unwrap();
     assert!(store.finish_restore("d", 2).await.unwrap());
+}
+
+/// A restore makes the parts of a later version itself.
+#[tokio::test]
+async fn a_part_that_a_later_version_of_the_schema_makes_is_not_missing_before_it() {
+    let db = test_db().await;
+    let before_the_first =
+        "delete from schema_migrations; drop trigger events_no_truncate on events";
+    let client = raw(&db.url).await;
+    client.batch_execute(before_the_first).await.unwrap();
+    let mut store = db.store().await;
+    store.check_schema().await.unwrap();
+    // Nothing of the check stays.
+    let schemas = "select count(*) from pg_namespace where nspname = 'fc_as_made'";
+    let row = client.query_one(schemas, &[]).await.unwrap();
+    assert_eq!(row.get::<_, i64>(0), 0);
 }
 
 #[test]
@@ -366,6 +384,60 @@ async fn who_is_on_a_database_is_told_without_the_core_that_holds_it() {
     let told = format!("with process {pid} of Postgres since {since}");
     assert_eq!(beside.sessions_on(&db.name).await.unwrap(), [told]);
     assert_eq!(beside.sessions_on("postgres").await.unwrap(), [""; 0]);
+}
+
+/// The two numbers together have the bits of the one of a core.
+#[tokio::test]
+async fn a_lock_of_another_program_with_the_same_bits_is_not_taken_for_a_core() {
+    let server = TestServer::start().await;
+    let db = server.db().await;
+    let beside = Server::connect(&db.url).await.unwrap();
+    let other = raw(&db.url).await;
+    let lock = "select pg_advisory_lock(6710111, 1668248165)";
+    other.batch_execute(lock).await.unwrap();
+    let pid = "select pg_backend_pid()";
+    let pid: i32 = other.query_one(pid, &[]).await.unwrap().get(0);
+
+    assert_eq!(beside.cores().await.unwrap(), []);
+    let on_it = beside.sessions_on(&db.name).await.unwrap();
+    let this = format!("with process {pid} of Postgres since ");
+    assert!(
+        on_it.iter().any(|told| told.starts_with(&this)),
+        "{on_it:?}"
+    );
+    Store::connect_as_core(&db.url).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_plain_user_is_told_of_the_sessions_and_the_core_of_another_user() {
+    let server = TestServer::start().await;
+    let db = server.db().await;
+    let someone = raw(&db.url).await;
+    let role = "create role plain login password 'plain'";
+    someone.batch_execute(role).await.unwrap();
+    let (_, rest) = db.url.split_once('@').unwrap();
+    let plain = Server::connect(&format!("postgresql://plain:plain@{rest}"))
+        .await
+        .unwrap();
+    let pid = async |client: &Client| -> i32 {
+        let row = client.query_one("select pg_backend_pid()", &[]).await;
+        row.unwrap().get(0)
+    };
+    let told = format!("with process {} of Postgres", pid(&someone).await);
+    // The client that made the database can last a moment.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while plain.sessions_on(&db.name).await.unwrap() != [told.as_str()] {
+        assert!(
+            Instant::now() < deadline,
+            "somebody else stays, or {told} is not named"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let lock = "select pg_advisory_lock(28819708965778021)";
+    someone.batch_execute(lock).await.unwrap();
+    assert_eq!(plain.sessions_on(&db.name).await.unwrap(), [""; 0]);
+    assert_eq!(plain.cores().await.unwrap(), [(db.name.clone(), told)]);
 }
 
 const STARTED: &str = "to_char(backend_start at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')";

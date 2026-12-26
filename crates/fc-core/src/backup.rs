@@ -124,6 +124,8 @@ async fn dump_locked(
     now: Timestamp,
 ) -> Result<(), Error> {
     let shown = backup.dir.display();
+    // Told at the end: a dump that needs a repair is better than none.
+    let schema = store.check_schema().await;
     let export = store.export().await?;
     let (at_seq, events) = (export.at_seq, export.events);
     if events == 0 {
@@ -175,12 +177,21 @@ async fn dump_locked(
     say(&format!(
         "dumped the events up to {at_seq} into {shown}/{name}, {size} bytes"
     ));
+    let mut faults = Vec::new();
     if events != at_seq {
-        return Err(format!(
-            "the log has a hole: it ends at {at_seq} and has {events} events. The dump stays, and \
-             nothing is removed"
-        )
-        .into());
+        faults.push(format!(
+            "the log has a hole: it ends at {at_seq} and has {events} events"
+        ));
+    }
+    if let Err(error) = schema {
+        faults.push(format!(
+            "the schema does not pass the check that `factory-core restore` makes, and that command \
+             can refuse this dump: {error}. Repair the database and dump it again"
+        ));
+    }
+    if !faults.is_empty() {
+        let faults = faults.join(". ");
+        return Err(format!("{faults}. The dump stays, and nothing is removed").into());
     }
     remove_old(folder, old, &hashes, backup.keep).await
 }

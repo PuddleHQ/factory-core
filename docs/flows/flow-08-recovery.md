@@ -470,6 +470,13 @@ too. The dump's details and the restore are **judgment**, F8-J13.)
   output. It may be the only copy of what a restore lost. A person removes it.
 - A log with a hole, so with fewer events than its last number, is dumped, but removes nothing,
   and the command ends with code 1.
+- So is a database whose schema a restore would refuse, for example because somebody disabled a
+  trigger by hand. The core goes on with such a schema, so without this only the restore would tell,
+  and by then each dump from before the change could be gone. The command checks the schema as
+  the restore does and names what is missing or changed. It ends with code 1, as for a hole, and
+  not with a line and code 0, because a timer shows nobody a line. For the check it makes the
+  schema a second time in a transaction that it does not commit, so its user needs the right to
+  make a schema in the database. Without that right nothing is proven, and the code is 1 too.
 - The file must also still have the size and the hash of its mark, and be the same file at the
   moment that it goes. Everything else in the folder stays. No part of the folder's path may be
   a link, and a link in the folder is never followed.
@@ -515,20 +522,33 @@ database can only be checked and looked at.
      `database_url`, and a right of another user has to be given again. It compares the hash
      over the events with the mark, and brings the schema to its own version. It makes that
      schema a second time in a transaction that it does not commit, and refuses a database
-     that lacks one of its columns, constraints, indexes, triggers or functions. A damaged
-     dump can restore without the constraint on `idempotency_key`, and the events do not show
-     it. Then it writes the state that the events give, and sets the mark of a restore. Only
+     in which one of its columns, constraints, indexes, triggers or functions is missing or
+     changed. A damaged dump can restore without the constraint on `idempotency_key`, and the
+     events do not show it. Not everything shows: what somebody added goes unnoticed, also a
+     trigger or a rule that changes what is written. So do an unlogged table, which a crash of
+     Postgres empties, and a function with the same text and other attributes. Then it writes the state that the events give, and sets the mark of a restore. Only
      then it renames the database. Postgres refuses that when somebody took the name
      meanwhile. So what has the wanted name is whole and has the mark.
    - **What fails goes away.** On an error or a signal the command drops the database that it
      made in this run, known by its number in Postgres, and no other. What it cannot drop it
      names, with the statement that does. After a `kill -9` the temporary database stays, and
      the next restore names it the same way. A person drops it.
+   - **A dump that is refused for its schema** needs a person. When the old database still
+     works, repair it there and run `factory-core dump` again. When only the dump is left:
+     1. Restore it by hand into a new database, under a name that no `core.toml` has, with
+        `pg_restore --no-owner --no-privileges --exit-on-error --single-transaction`.
+     2. Put back each part that the message names.
+     3. Run `factory-core dump` with a config whose `database_url` names that database. It ends
+        with code 0 once the schema is whole.
+     4. Run `factory-core restore` with that dump, and drop the database of step 1.
+
+     **The database of step 1 has no mark of a restore. A core boots on it and goes on as if
+     nothing had been lost.** So no core gets its URL, and it does not take the place of step 4.
    - **No core boots on it.** The mark is the table `restore_pending` and a trigger that refuses
      every insert into `events`. A boot reads the table, says why it stops, and ends with code 1.
      The trigger stops a binary that does not know the table, because a boot records
      `core.booted` before it serves or calls anything. `factory-core dump` and
-     `fc-dev replay-check` work on such a database: neither writes to it.
+     `fc-dev replay-check` work on such a database: neither changes it.
    - **The end of the mark.** Step 2 removes the trigger `events_wait_for_the_restored_boot`, its
      function `no_event_after_a_restore` and the table in the transaction that records
      `store.restored`. So the mark goes with the record of the lost period, or not at all.
@@ -665,7 +685,9 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   missing database end the start with code 1. Everything else counts as an outage, and the
   boot waits, also when the URL has no password or asks for TLS that the server has not.
 - **F8-J17**: a dump counts only with a mark beside it that fits its name, size and hash. It is
-  removed only when the hash over its events proves that the new dump contains it.
+  removed only when the hash over its events proves that the new dump contains it, and when the
+  schema of the database is one that a restore takes. Otherwise the new dump is made, nothing is
+  removed, and the code is 1.
 
 - **F8-J18**: a core does not start on a schema that it does not know, because a newer version
   made it. It exits with code 1 and changes nothing. J45 stays, so before the first migration
