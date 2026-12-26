@@ -183,12 +183,17 @@ fn dispatch(state: &State, candidate: Candidate<'_>, placement: Placement, unsti
 /// order. The gates hold it as they hold a launch of its row (F4-J33).
 ///
 /// An unstick that waits is cancelled once its task leaves the condition it
-/// clears, for example when the red PR merges while no host fits.
+/// clears, for example when the red PR merges while no host fits. It ends with
+/// its surgery too.
 pub(crate) fn unstick(state: &State) -> Batch {
-    if let Some((task, Refused(reason))) = state
-        .unsticks()
-        .find_map(|task| Some((task, state.unstick_applies(task).err()?)))
-    {
+    let over = |task: &Task| {
+        let asked = task.unstick.as_ref()?;
+        if state.has_ended(asked.surgery_id) {
+            return Some("surgery-closed".to_owned());
+        }
+        state.unstick_applies(task).err().map(|Refused(why)| why)
+    };
+    if let Some((task, reason)) = state.unsticks().find_map(|t| Some((t, over(t)?))) {
         return vec![EventBody::TaskUnstickCancelled(TaskUnstickCancelled {
             task_id: task.task_id,
             reason,

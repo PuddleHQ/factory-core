@@ -226,6 +226,7 @@ fn an_edge_that_moved_to_a_follow_up_is_not_met_by_the_merge_of_the_reviewed_pul
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     sim.start(sim.current(1));
 

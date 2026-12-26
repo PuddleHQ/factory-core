@@ -313,8 +313,8 @@ core creates the factory bug: a maintenance task at P2 on the factory-core repo
 with `source: surgery`. `core surgery close <S-n> --outcome
 <resolved|failed|escalated> [--detail <text>]` records `surgery.closed`. It also cancels an
 `unstick` of this surgery that has not launched
-([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33). That part comes with the commands of
-§7.2, and is not built yet. `core surgery list` shows every surgery, and `core status` each open
+([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33). A kill that a host was told goes on
+after the close. `core surgery list` shows every surgery, and `core status` each open
 one with the start of what was tried.
 
 **Where the bug goes** (**judgment**, F8-J22). `factory_repo = "<owner>/<repo>"` in `core.toml`,
@@ -364,8 +364,35 @@ the fix.
 | command | records | use |
 |---|---|---|
 | `core task unstick <task> --surgery <S-n> --reason <text>` | `task.unstuck` | the skeleton's command (J80, J98). It also takes a `running` task whose PR cannot be opened, or whose head does not get its `review` status, once `effect-failing` stands for it (F6-J36, F6-J44), or whose armed PR GitHub does not queue, once `pr-not-queued` stands for it (F6-J95), or whose PR somebody merged into another branch than the integration branch (F6-J186). It takes a `blocked: not-reproducible` task with a stuck PR (F6-J103). In the MWE the fixer ladder and the investigator come first. A STOP, the usage limits and pacing hold it as they hold a launch, and it then waits with its binding ([flow 4 §4](flow-04-scheduling.md#4-the-gates), F4-J33) |
-| `core attempt kill <job>/<attempt> --surgery <S-n> --reason <text>` | `attempt.kill_requested`, then `attempt.kill_ordered {reason: surgery}` | a run that is stuck in a way the hung-run rules do not see. The attempt relaunches fresh, not counted |
+| `core attempt kill <job>/<attempt> --surgery <S-n> --reason <text>` | `attempt.kill_requested`, then `attempt.kill_ordered {reason: surgery}` | a run that is stuck in a way the hung-run rules do not see. The attempt relaunches fresh, not counted. A run that no host knows yet ends at once. One that ends by itself before the kill reaches it keeps its own end |
 | `core host revoke <host> --surgery <S-n> --reason <text>` | `host.revoked` | a host that keeps breaking its attempts. They die `host-lost`, not counted |
+
+**Without an open surgery the core refuses these commands** and prints the next ones: the same
+command with each open surgery, the newest first and at most 3, and `core surgery open` for
+another fault. Without a `factory_repo` that is enrolled (§7.1) it also says that no new surgery
+can be opened, and why. It says first when the command could not work with a surgery either, for example
+because the attempt has ended. An `unstick` that a log from before has without a surgery folds as
+before, and no close cancels it. Two surgeries can be about one task. A close cancels only the
+`unstick` of its own, and its answer names the task. A task has at most one that waits.
+
+**The user can revoke a host without a surgery, and the driver cannot** (**judgment**, F8-J23). A
+machine that is sold or replaced has no fault, and a surgery would file a bug for nothing.
+
+**A revoked host never comes back.** Its token opens nothing, its session ends, and its name is not
+free again: the machine is enrolled under another one. Nobody can tell its daemon anything, and what
+it left on its disk is left to a person. A task whose only checkout was there starts its next run
+elsewhere, from the branch that was pushed last. A review that ran there starts again on another
+host. The answer names the runs that ended, and the pool when no other host reports its usage. It
+says so when no other host is left, because nothing can run then.
+
+**The core counts a run on a revoked host as dead, and its processes go on.** They can still push,
+and the end of the daemon does not end them. The answer names the two ways that do:
+
+- Enrol the machine under a new name, and start its daemon with that name, the new token and the
+  same `state_dir`. The daemon finds the old runs in its records and ends them.
+- Stop the daemon, and end each process that has the `FC_ATTEMPT` of its work root in its
+  environment ([flow 5 §7.6](flow-05-jobs-and-runtimes.md#76-the-end-of-a-runs-stream)). The answer
+  has the line for a shell.
 
 `core effect retry --reason <text>` needs no surgery. It records `effect.retried`, and the
 core tries again every effect on GitHub that it gave up
@@ -739,6 +766,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   Without it, or while it is not enrolled, no surgery that needs a new bug can be opened, and the boot and
   `core status` say so beforehand. The bug does not wait for the end of the surgery. A surgery that
   a person added to an earlier bug gets its own when that one ends before a run could read of it.
+- **F8-J23**: the user can revoke a host without a surgery, because a machine that leaves has no
+  fault. The driver needs one. `core attempt kill` and `core task unstick` need one from both.
 
 ## 13. UI view
 

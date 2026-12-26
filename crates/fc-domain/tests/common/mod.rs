@@ -1047,7 +1047,7 @@ pub const NOT_NAMED: &str = "the merge queue took the head out, and GitHub has n
 /// `tried` rounds after the core began to repair it.
 pub fn left(sha: &str, tried: usize, why: &str) -> String {
     format!(
-        "{sha} after {tried} of 3 fix rounds: {why}. `core task unstick T-1 --reason <text>` \
+        "{sha} after {tried} of 3 fix rounds: {why}. `core task unstick T-1 --surgery <S-n> --reason <text>` \
          starts a run of T-1"
     )
 }
@@ -1055,15 +1055,27 @@ pub fn left(sha: &str, tried: usize, why: &str) -> String {
 /// The detail of `pr-refused` for a head of T-1 that no run attested.
 pub fn unattested(sha: &str, fact: &str) -> String {
     format!(
-        "P1 refuses {sha}: {fact}. `core task unstick T-1 --reason <text>` starts a run of T-1, \
+        "P1 refuses {sha}: {fact}. `core task unstick T-1 --surgery <S-n> --reason <text>` starts a run of T-1, \
          which goes on from that head"
     )
+}
+
+/// What the core says of `command`. An `unstick` of these tests names no surgery, as
+/// one of a log from before surgeries: only its row decides here.
+pub fn admitted(state: &State, command: &EventBody) -> Result<(), state::Refused> {
+    if let EventBody::TaskUnstuck(asked) = command
+        && asked.surgery_id.is_none()
+    {
+        return state.can_unstick(asked.task_id);
+    }
+    state.admit(command)
 }
 
 pub fn unstick(task: u64, reason: &str) -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(task),
         reason: reason.into(),
+        surgery_id: None,
     })
 }
 

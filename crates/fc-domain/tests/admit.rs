@@ -129,16 +129,20 @@ fn an_unstick_needs_a_known_task_with_no_unstick_waiting() {
         EventBody::TaskUnstuck(TaskUnstuck {
             task_id: TaskId(n),
             reason: "red PR".into(),
+            surgery_id: None,
         })
     };
     if let Some(task) = sim.state.tasks.get_mut(&TaskId(1)) {
-        task.unstick = Some("red PR".into());
+        task.unstick = Some(state::Unstick {
+            reason: "red PR".into(),
+            surgery_id: None,
+        });
     }
 
     assert_eq!(verdict(&sim, &unstick(9)), "T-9 is not a task");
     assert_eq!(
         verdict(&sim, &unstick(1)),
-        "T-1 already has an unstick waiting for a host"
+        "T-1 already has an unstick waiting"
     );
 }
 

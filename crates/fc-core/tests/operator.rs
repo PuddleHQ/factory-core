@@ -25,12 +25,13 @@ use fc_domain::model::{
     TransitionCause, UsageWindow, Work,
 };
 use fc_domain::payload::{
-    AttemptAccepted, AttemptCreated, AttemptRejected, AttemptStarted, CoreBooted, DeathClassified,
-    DeathReported, DecisionRaised, EffectFailed, EffectRetried, HostEnrolled, HostHeartbeat,
-    HostRegistered, JobCreated, JobFinished, PrClose, PrClosed, PrObserved, PrReadBack,
-    RepoEnrolled, RepoSettingsApplied, ResultReceived, StopCleared, StopSet, TaskCreated,
-    TaskDepChanged, TaskDropRequested, TaskPriorityChanged, TaskStateChanged, TaskUnstuck,
-    TickClock, TickTrigger, TokenMinted, UsageSampled,
+    AttemptAccepted, AttemptCreated, AttemptKillRequested, AttemptRejected, AttemptStarted,
+    CoreBooted, DeathClassified, DeathReported, DecisionRaised, EffectFailed, EffectRetried,
+    HostEnrolled, HostHeartbeat, HostRegistered, HostRevoked, JobCreated, JobFinished, PrClose,
+    PrClosed, PrObserved, PrReadBack, RepoEnrolled, RepoSettingsApplied, ResultReceived,
+    StopCleared, StopSet, SurgeryOpened, TaskCreated, TaskDepChanged, TaskDropRequested,
+    TaskPriorityChanged, TaskStateChanged, TaskUnstuck, TickClock, TickTrigger, TokenMinted,
+    UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -561,6 +562,31 @@ impl Core {
             .map(tonic::Response::into_inner)
     }
 
+    /// The open surgery, or a new one that is evidence for `task`.
+    async fn surgery_on(&self, task: &str) -> String {
+        let state = self.writer.state();
+        let open = state.surgeries.values().find(|s| s.closed.is_none());
+        if let Some(open) = open {
+            return open.surgery_id.to_string();
+        }
+        let mut rows = state.tasks.values();
+        let Some(bug) = rows.find(|row| row.task_id.to_string() == task) else {
+            return String::new();
+        };
+        let surgery_id = state.next_surgery_id();
+        let opened = SurgeryOpened {
+            surgery_id,
+            reason: "it is stuck".into(),
+            tried: "core effect retry".into(),
+            same_as: Some(bug.task_id),
+            bug_task: bug.task_id,
+            repo: bug.repo.clone(),
+        };
+        self.submit(EventBody::SurgeryOpened(opened)).await;
+        surgery_id.to_string()
+    }
+
+    /// Belongs to `surgery_on` of the task.
     async fn unstick(
         &self,
         key: &str,
@@ -574,6 +600,7 @@ impl Core {
                     idempotency_key: key.into(),
                     task_id: task.into(),
                     reason: reason.into(),
+                    surgery_id: self.surgery_on(task).await,
                 },
             ))
             .await
@@ -1450,6 +1477,7 @@ async fn an_unstick_is_checked_and_recorded_for_a_blocked_task() {
             EventBody::TaskUnstuck(TaskUnstuck {
                 task_id: TaskId(1),
                 reason: "the flake is fixed".into(),
+                surgery_id: Some(fc_domain::SurgeryId(1)),
             })
         )
     );
@@ -2326,7 +2354,7 @@ fn unplaced(investigator: JobId, dead: JobId) -> (pb::JobStatus, Vec<pb::AlertSt
         subject: r#"{"kind":"task","task_id":"T-1"}"#.into(),
         detail: format!(
             "{dead}: 3 counted deaths, and its investigator waits: `tiers.complex` names no runtime. \
-             `core task unstick T-1 --reason <text>` starts a new run, which reads that reason. \
+             `core task unstick T-1 --surgery <S-n> --reason <text>` starts a new run, which reads that reason. \
              `core task drop T-1 --reason <text>` ends the task"
         ),
     };
@@ -3344,6 +3372,7 @@ async fn a_long_queue_is_cut_so_that_a_client_takes_the_answer() {
     log.push(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(504),
         reason: "again".into(),
+        surgery_id: None,
     }));
     let unused = UsageWindow {
         used: Bp(0),
@@ -3402,9 +3431,9 @@ fn the_cli_takes_each_command_that_an_alert_prints() {
         "core task drop T-1 --reason <text>",
         "core task drop T-2 --reason <text>",
         "core task drop T-4 --reason <text>",
-        "core task unstick T-1 --reason <text>",
-        "core task unstick T-2 --reason <text>",
-        "core task unstick T-4 --reason <text>",
+        "core task unstick T-1 --surgery <S-n> --reason <text>",
+        "core task unstick T-2 --surgery <S-n> --reason <text>",
+        "core task unstick T-4 --surgery <S-n> --reason <text>",
     ];
     assert_eq!(printed, commands.map(str::to_owned).into());
 }
@@ -3480,7 +3509,7 @@ async fn a_stop_on_the_repairs_says_what_it_holds() {
         repairs.unwrap().effect,
         "the core starts no repair of a pull request by itself, and launches none that waits. A \
          repair that is assigned or running goes on, and what it pushes is reviewed and merged. \
-         `core task unstick` of the task itself still starts a run"
+         `core task unstick` of the task itself, in a surgery, still starts a run"
     );
 }
 
@@ -4222,6 +4251,41 @@ impl Core {
         reply.map(tonic::Response::into_inner)
     }
 
+    async fn kill(
+        &self,
+        key: &str,
+        attempt: &str,
+        surgery: &str,
+        reason: &str,
+    ) -> Result<pb::AttemptKillReply, tonic::Status> {
+        let message = pb::AttemptKillRequest {
+            idempotency_key: key.into(),
+            attempt: attempt.into(),
+            surgery_id: surgery.into(),
+            reason: reason.into(),
+        };
+        let reply = self.service.attempt_kill(request(DRIVER, message)).await;
+        reply.map(tonic::Response::into_inner)
+    }
+
+    async fn revoke(
+        &self,
+        token: &str,
+        key: &str,
+        host: &str,
+        surgery: &str,
+        reason: &str,
+    ) -> Result<pb::HostRevokeReply, tonic::Status> {
+        let message = pb::HostRevokeRequest {
+            idempotency_key: key.into(),
+            host_id: host.into(),
+            surgery_id: surgery.into(),
+            reason: reason.into(),
+        };
+        let reply = self.service.host_revoke(request(token, message)).await;
+        reply.map(tonic::Response::into_inner)
+    }
+
     async fn surgeries(&self) -> Vec<pb::SurgeryStatus> {
         let asked = request(DRIVER, pb::SurgeryListRequest {});
         let reply = self.service.surgery_list(asked).await.unwrap();
@@ -4419,6 +4483,7 @@ async fn a_surgery_is_closed_once_with_its_outcome() {
     let reply = |duplicate| pb::SurgeryCloseReply {
         event_seq: recorded.seq,
         duplicate,
+        taken_back: vec![],
     };
     assert_eq!(
         [first.unwrap(), again.unwrap()],
@@ -4501,4 +4566,298 @@ async fn a_surgery_command_needs_a_token() {
     let list = core.service.surgery_list(list).await;
     let codes = [refusal(open).0, refusal(close).0, refusal(list).0];
     assert_eq!(codes, [Code::Unauthenticated; 3]);
+}
+
+/// What a refusal says when no surgery is open.
+fn open_one_for(command: &str) -> String {
+    format!(
+        "`core surgery open --reason <what is wrong> --tried <the ordinary actions that did not \
+         help>` prints an id S-n, and then `{command} --surgery <S-n> --reason <text>` does this"
+    )
+}
+
+/// The refusal has the next commands, also for who types the command of an older core.
+#[tokio::test]
+async fn an_unstick_without_a_surgery_is_told_what_to_type() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    core.task_add(task("t1", "add a health endpoint"))
+        .await
+        .unwrap();
+    core.block_at_relaunch_cap(1).await;
+    let unstick = async |key: &str, surgery: &str| {
+        let message = pb::TaskUnstickRequest {
+            idempotency_key: key.into(),
+            task_id: "T-1".into(),
+            reason: "retry".into(),
+            surgery_id: surgery.into(),
+        };
+        core.service.task_unstick(request(DRIVER, message)).await
+    };
+
+    let none = "this command belongs to a surgery, and none is named.";
+    let open_one = open_one_for("core task unstick T-1");
+    let why = format!("{none} {open_one}");
+    assert_eq!(
+        refusal(unstick("u", "").await),
+        (Code::FailedPrecondition, why)
+    );
+    assert_eq!(
+        refusal(unstick("u", "3").await),
+        (
+            Code::InvalidArgument,
+            "expected an id like S-<n>, got \"3\"".into()
+        )
+    );
+    core.open(surgery("s")).await.unwrap();
+    let why = format!(
+        "{none} For the fault of a surgery that is open, give `core task unstick T-1 --surgery S-1 \
+         --reason <text>`. For another fault: {open_one}"
+    );
+    assert_eq!(
+        refusal(unstick("u", "").await),
+        (Code::FailedPrecondition, why)
+    );
+    unstick("u", "S-1").await.unwrap();
+    let EventBody::TaskUnstuck(recorded) = core.recorded("u").await.body else {
+        panic!("an unstick");
+    };
+    assert_eq!(recorded.surgery_id, Some(fc_domain::SurgeryId(1)));
+}
+
+/// `core surgery open` would be refused too, so each refusal says that and why.
+#[tokio::test]
+async fn a_core_without_a_repository_for_the_bug_says_so_before_a_surgery_is_opened() {
+    let core = core_that_files_on(None).await;
+    core.ready().await;
+    core.task_add(task("t1", "one")).await.unwrap();
+    let run = core.start(1).await;
+    let run_name = run.to_string();
+    let not_yet = |command: &str| {
+        let why = format!(
+            "this command belongs to a surgery, and none is named. {}. No surgery that needs a new \
+             bug can be opened yet: core.toml does not say which repository is the one of \
+             factory-core, and a surgery files a bug there. Put this line above the first [section] \
+             of core.toml, and start the core again: factory_repo = '<owner>/<repo>'",
+            open_one_for(command)
+        );
+        (Code::FailedPrecondition, why)
+    };
+
+    let kill = refusal(core.kill("k", &run_name, "", "r").await);
+    let revoke = refusal(core.revoke(DRIVER, "r", "work-1", "", "r").await);
+    core.die(run, Cause::InvalidResult).await;
+    for _ in 0..2 {
+        let next = core.start(1).await;
+        core.die(next, Cause::InvalidResult).await;
+    }
+    let unstick = pb::TaskUnstickRequest {
+        idempotency_key: "u".into(),
+        task_id: "T-1".into(),
+        reason: "r".into(),
+        surgery_id: String::new(),
+    };
+    let unstick = refusal(core.service.task_unstick(request(DRIVER, unstick)).await);
+
+    assert_eq!(kill, not_yet(&format!("core attempt kill {run}")));
+    assert_eq!(revoke, not_yet("core host revoke work-1"));
+    assert_eq!(unstick, not_yet("core task unstick T-1"));
+}
+
+/// A hard STOP holds the `unstick`, so the close of its surgery takes it back.
+#[tokio::test]
+async fn the_end_of_a_surgery_names_the_task_whose_unstick_it_takes_back() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    core.task_add(task("t1", "add a health endpoint"))
+        .await
+        .unwrap();
+    core.block_at_relaunch_cap(1).await;
+    core.open(surgery("s1")).await.unwrap();
+    core.open(surgery("s2")).await.unwrap();
+    core.stop("h", ["hard", "2h", "r"]).await.unwrap();
+    let unstick = pb::TaskUnstickRequest {
+        idempotency_key: "u".into(),
+        task_id: "T-1".into(),
+        reason: "retry".into(),
+        surgery_id: "S-1".into(),
+    };
+    let unstick = core.service.task_unstick(request(DRIVER, unstick)).await;
+    unstick.unwrap();
+
+    let other = core.close(the_end("c2", "S-2", "resolved", "")).await;
+    let its_own = core.close(the_end("c1", "S-1", "resolved", "")).await;
+    let again = core.close(the_end("c1", "S-1", "resolved", "")).await;
+
+    let taken_back = [other, its_own, again].map(|reply| reply.unwrap().taken_back);
+    assert_eq!(
+        taken_back,
+        [vec![], vec!["T-1".to_owned()], vec!["T-1".to_owned()]]
+    );
+}
+
+#[tokio::test]
+async fn a_kill_is_recorded_once_and_says_which_host_is_told() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    core.open(surgery("s")).await.unwrap();
+    let sent = core.start(1).await;
+    core.task_add(task("t2", "another")).await.unwrap();
+    let not_sent = core.current(2);
+    let (sent_name, not_sent_name) = (sent.to_string(), not_sent.to_string());
+    let before = core.status().await.last_event_seq;
+
+    let not_an_attempt = |text: &str| {
+        let why = format!("{text:?} is not an attempt: write its job and its number, as J-41/2");
+        (Code::InvalidArgument, why)
+    };
+    for text in ["J-1", "J-01/1", "J-1/+1", "T-1/1", "J-1/x"] {
+        let refused = refusal(core.kill("k", text, "S-1", "r").await);
+        assert_eq!(refused, not_an_attempt(text));
+    }
+    assert_eq!(
+        refusal(core.kill("k", &sent_name, "S-1", " ").await),
+        (Code::InvalidArgument, "a kill needs --reason".into())
+    );
+    assert_eq!(
+        refusal(core.kill("k", "J-99/1", "", "r").await),
+        (Code::FailedPrecondition, "J-99/1 is not an attempt".into())
+    );
+    let refused = refusal(core.kill("k", &sent_name, "S-7", "r").await);
+    assert_eq!(refused.0, Code::FailedPrecondition);
+    assert!(
+        refused.1.starts_with("S-7 is not a surgery."),
+        "{refused:?}"
+    );
+    assert_eq!(core.status().await.last_event_seq, before);
+
+    let first = core.kill("k1", &sent_name, "S-1", "it hangs").await;
+    let again = core.kill("k1", &sent_name, "S-1", "it hangs").await;
+    let other = core.kill("k2", &not_sent_name, "S-1", "it hangs").await;
+
+    let recorded = core.recorded("k1").await;
+    let reply = |duplicate| pb::AttemptKillReply {
+        event_seq: recorded.seq,
+        duplicate,
+        told: "work-1".into(),
+    };
+    assert_eq!([first.unwrap(), again.unwrap()], [false, true].map(reply));
+    assert_eq!(other.unwrap().told, "");
+    assert_eq!(recorded.actor, Actor::Driver);
+    let killed = AttemptKillRequested {
+        at: sent,
+        surgery_id: fc_domain::SurgeryId(1),
+        reason: "it hangs".into(),
+    };
+    assert_eq!(recorded.body, EventBody::AttemptKillRequested(killed));
+
+    // The same key for anything else is refused.
+    for other in [
+        core.kill("k1", &not_sent_name, "S-1", "it hangs").await,
+        core.kill("k1", &sent_name, "S-2", "it hangs").await,
+        core.kill("k1", &sent_name, "S-1", "another").await,
+        core.kill("s", &sent_name, "S-1", "it hangs").await,
+    ] {
+        let refused = refusal(other);
+        assert!(
+            refused.1.contains("the key was first used by"),
+            "{refused:?}"
+        );
+    }
+}
+
+/// The user can take a machine out for no fault (F8-J23). The driver repairs one.
+#[tokio::test]
+async fn a_host_is_revoked_once_and_the_driver_needs_a_surgery_for_it() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    core.service
+        .host_add(host_add("h2", "work-2", ""))
+        .await
+        .unwrap();
+    core.task_add(task("t1", "one")).await.unwrap();
+    let run = core.start(1).await;
+
+    let refused = refusal(core.revoke(DRIVER, "r", "work-2", "", "old").await);
+    let why = format!(
+        "this command belongs to a surgery, and none is named. {}",
+        open_one_for("core host revoke work-2")
+    );
+    assert_eq!(refused, (Code::FailedPrecondition, why));
+    let refused = refusal(core.revoke(DRIVER, "r", "work-3", "", "old").await);
+    assert_eq!(
+        refused,
+        (Code::FailedPrecondition, "work-3 is not a host".into())
+    );
+    let refused = refusal(core.revoke(USER, "r", "work-2", "", " ").await);
+    assert_eq!(
+        refused,
+        (Code::InvalidArgument, "a revoke needs --reason".into())
+    );
+    let idle = core.revoke(USER, "r1", "work-2", "", "old").await.unwrap();
+    assert_eq!((idle.ended, idle.usage_probe_pool), (vec![], String::new()));
+    assert!(!idle.none_left);
+
+    core.open(surgery("s")).await.unwrap();
+    let first = core.revoke(DRIVER, "r2", "work-1", "S-1", "broken").await;
+    let again = core.revoke(DRIVER, "r2", "work-1", "S-1", "broken").await;
+
+    let recorded = core.recorded("r2").await;
+    let reply = |duplicate| pb::HostRevokeReply {
+        event_seq: recorded.seq,
+        duplicate,
+        ended: vec![run.to_string(), core.current(2).to_string()],
+        usage_probe_pool: "sub".into(),
+        none_left: true,
+    };
+    assert_eq!([first.unwrap(), again.unwrap()], [false, true].map(reply));
+    let revoked = HostRevoked {
+        host_id: host(),
+        surgery_id: Some(fc_domain::SurgeryId(1)),
+        reason: "broken".into(),
+    };
+    assert_eq!(recorded.body, EventBody::HostRevoked(revoked));
+    let other = refusal(core.revoke(DRIVER, "r2", "work-1", "S-1", "old").await);
+    assert!(other.1.contains("the key was first used by"), "{other:?}");
+    let shown = core.status().await;
+    let states: Vec<_> = shown.hosts.iter().map(|h| h.state.as_str()).collect();
+    assert_eq!(states, ["revoked", "revoked"]);
+    // `work-1` registered with this tag.
+    let stop = core.stop("s1", ["host-tag=linux", "2h", "r"]).await;
+    let effect = stop.unwrap().effect;
+    assert!(
+        effect.ends_with(". No registered host has the tag now"),
+        "{effect}"
+    );
+}
+
+/// Another host still reports the usage of the pool.
+#[tokio::test]
+async fn a_revoke_names_no_pool_that_another_host_reports() {
+    let core = core().await;
+    core.ready().await;
+    for (key, name) in [("h2", "work-2"), ("h3", "work-3")] {
+        let enrol = host_add(key, name, "sub");
+        core.service.host_add(enrol).await.unwrap();
+    }
+
+    let mut pools = Vec::new();
+    for host in ["work-1", "work-2", "work-3"] {
+        let reply = core.revoke(USER, host, host, "", "old").await.unwrap();
+        pools.push(reply.usage_probe_pool);
+    }
+
+    assert_eq!(pools, ["", "", "sub"]);
+}
+
+#[tokio::test]
+async fn a_kill_and_a_revoke_need_a_token() {
+    let core = core().await;
+    let kill = request("x", pb::AttemptKillRequest::default());
+    let revoke = request("x", pb::HostRevokeRequest::default());
+    let codes = [
+        refusal(core.service.attempt_kill(kill).await).0,
+        refusal(core.service.host_revoke(revoke).await).0,
+    ];
+    assert_eq!(codes, [Code::Unauthenticated; 2]);
 }

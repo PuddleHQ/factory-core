@@ -215,11 +215,12 @@ fn unstick(n: u64) -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(n),
         reason: "try again".into(),
+        surgery_id: None,
     })
 }
 
 fn refusal(sim: &Sim, command: &EventBody) -> String {
-    sim.state.admit(command).unwrap_err().to_string()
+    admitted(&sim.state, command).unwrap_err().to_string()
 }
 
 /// Every run of row `n` ends with a death that counts, until its row blocks.
@@ -404,7 +405,7 @@ fn a_run_of_a_fix_row_whose_host_never_answers_the_kill_holds_the_head_of_the_ow
     let states = (sim.task_state(1), sim.task_state(2));
     let alerts = kinds(&sim);
     let on_the_same_head = show_green(&mut sim, HEAD);
-    let a_way_out = sim.state.admit(&unstick(1));
+    let a_way_out = admitted(&sim.state, &unstick(1));
     let on_the_late_end = sim.input(death(at, Cause::Cancelled));
 
     assert_eq!(states, (TaskState::Running, DROPPED));
@@ -1146,7 +1147,7 @@ fn the_drop_of_the_owner_drops_a_fix_row_that_waits_and_closes_the_pull_request_
     let mut sim = owner_is_blocked();
     take_every_slot(&mut sim);
     add_fix(&mut sim, 2);
-    sim.state.admit(&drop_task(1)).unwrap();
+    admitted(&sim.state, &drop_task(1)).unwrap();
 
     let decisions = sim.input(drop_task(1));
 
@@ -1166,7 +1167,7 @@ fn a_fix_row_that_waits_can_be_dropped_and_its_pull_request_stays_open() {
     let while_it_runs = refusal(&sim, &drop_task(2));
     pushes(&mut sim, at, HEAD2);
     show_green(&mut sim, HEAD2);
-    sim.state.admit(&drop_task(2)).unwrap();
+    admitted(&sim.state, &drop_task(2)).unwrap();
 
     let on_drop = sim.input(drop_task(2));
     let on_verdict = pass(&mut sim, head(7, HEAD2));
@@ -2245,7 +2246,7 @@ impl Walk {
     }
 
     fn command(&mut self, body: EventBody) {
-        if self.sim.state.admit(&body).is_ok() {
+        if admitted(&self.sim.state, &body).is_ok() {
             self.input(body);
         }
     }

@@ -155,6 +155,7 @@ fn dies_with_an_open_pr(sim: &mut Sim, n: u64, number: u64, files: &[&str]) {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(n),
         reason: "again".into(),
+        surgery_id: None,
     }));
     let at = sim.current(n);
     sim.start(at);

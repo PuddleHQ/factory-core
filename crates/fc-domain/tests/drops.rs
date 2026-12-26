@@ -80,6 +80,7 @@ fn unstick() -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "try again".into(),
+        surgery_id: None,
     })
 }
 

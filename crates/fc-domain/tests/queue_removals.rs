@@ -219,6 +219,7 @@ fn a_removal_of_an_earlier_head_says_nothing_of_the_new_one() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "it lacks a test".into(),
+        surgery_id: None,
     }));
     let worker = sim.current(1);
     sim.start_from(worker, HEAD);
@@ -342,6 +343,7 @@ fn an_old_first_answer_about_a_head_lets_no_earlier_removal_count() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "it lacks a test".into(),
+        surgery_id: None,
     }));
     let worker = sim.current(1);
     sim.start_from(worker, HEAD);

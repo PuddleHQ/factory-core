@@ -338,6 +338,7 @@ fn the_runs_of_an_unstick_say_nothing_about_the_size_of_its_class() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(n),
         reason: "the cause is gone".into(),
+        surgery_id: None,
     }));
 
     // Nor does the relaunch of one that died.
@@ -530,6 +531,7 @@ fn a_row_goes_before_the_review_of_its_own_pull_request() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "a check failed".into(),
+        surgery_id: None,
     }));
     let fixer = sim.current(1);
     sim.start(fixer);

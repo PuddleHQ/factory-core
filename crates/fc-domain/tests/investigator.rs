@@ -33,7 +33,7 @@ const REDESIGN: TaskState = TaskState::Blocked {
     reason: BlockedReason::Redesign,
 };
 
-const WAYS_OUT: &str = "`core task unstick T-1 --reason <text>` starts a new run, which reads that \
+const WAYS_OUT: &str = "`core task unstick T-1 --surgery <S-n> --reason <text>` starts a new run, which reads that \
      reason. `core task drop T-1 --reason <text>` ends the task";
 
 fn running() -> Sim {
@@ -493,7 +493,7 @@ fn a_refused_result_is_quoted_in_the_alert_of_its_task() {
     assert_eq!(
         commands,
         [
-            "core task unstick T-1 --reason <text>",
+            "core task unstick T-1 --surgery <S-n> --reason <text>",
             "core task drop T-1 --reason <text>"
         ]
     );
@@ -1103,7 +1103,10 @@ fn lost_its_last_pull_request() -> Sim {
 fn a_run_that_finds_nothing_left_ends_a_task_whose_last_pull_request_was_closed() {
     let mut sim = lost_its_last_pull_request();
 
-    assert_eq!(sim.state.admit(&unstick(1, "nothing is missing")), Ok(()));
+    assert_eq!(
+        admitted(&sim.state, &unstick(1, "nothing is missing")),
+        Ok(())
+    );
     sim.input(unstick(1, "nothing is missing"));
     let run = sim.current(1);
     sim.start(run);
@@ -1228,7 +1231,7 @@ fn a_drop_ends_a_task_whose_last_pull_request_was_closed_and_tells_who_waits() {
         reason: "it is not needed".into(),
     });
 
-    assert_eq!(sim.state.admit(&ends), Ok(()));
+    assert_eq!(admitted(&sim.state, &ends), Ok(()));
     sim.input(ends);
 
     let reason = DropReason::User;
@@ -1665,7 +1668,7 @@ impl Walk {
     }
 
     fn input(&mut self, body: EventBody) {
-        if self.sim.state.admit(&body).is_err() {
+        if admitted(&self.sim.state, &body).is_err() {
             return;
         }
         let decisions = self.sim.input(body);

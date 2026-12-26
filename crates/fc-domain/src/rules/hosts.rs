@@ -159,6 +159,17 @@ fn spoke_within_lease(state: &State, host: &Host) -> bool {
         .is_some_and(|seen| state.now - seen < knobs::LEASE_TTL)
 }
 
+/// The deaths of the attempts of `host` with no recorded end.
+fn lost_with(state: &State, host: &Host) -> Batch {
+    let on_it = state
+        .live_attempts()
+        .filter(|(_, a)| a.host_id == host.host_id && !a.end_received());
+    let (cause, by) = (Cause::HostLost, AttestedBy::Core);
+    on_it
+        .flat_map(|(job, attempt)| death(state, job, attempt, cause, by, None))
+        .collect()
+}
+
 /// `suspect` after the lease with no message, `lost` after `HOST_LOST_MIN`,
 /// `online` again when a suspect host speaks.
 pub(crate) fn liveness(state: &State) -> Batch {
@@ -183,26 +194,17 @@ pub(crate) fn liveness(state: &State) -> Batch {
                 // One transaction: the host, then each of its attempts with
                 // no recorded end (§3.6).
                 let mut out = vec![event(EventBody::HostLost)];
-                for (job, attempt) in state
-                    .live_attempts()
-                    .filter(|(_, a)| a.host_id == host.host_id && !a.end_received())
-                {
-                    out.extend(death(
-                        state,
-                        job,
-                        attempt,
-                        Cause::HostLost,
-                        AttestedBy::Core,
-                        None,
-                    ));
-                }
+                out.extend(lost_with(state, host));
                 return out;
             }
-            HostState::Enrolled
-            | HostState::Online
-            | HostState::Suspect
-            | HostState::Lost
-            | HostState::Revoked => {}
+            // `core host revoke` changed the state already.
+            HostState::Revoked => {
+                let out = lost_with(state, host);
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+            HostState::Enrolled | HostState::Online | HostState::Suspect | HostState::Lost => {}
         }
     }
     Vec::new()

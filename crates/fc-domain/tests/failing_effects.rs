@@ -337,6 +337,7 @@ fn an_unstick_takes_a_task_whose_pull_request_cannot_be_opened() {
     let on_unstick = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "the branch has no commit".into(),
+        surgery_id: None,
     }));
     assert_eq!(on_unstick[0].type_name(), "job.created");
 }

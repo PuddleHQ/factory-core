@@ -217,6 +217,7 @@ fn detours() -> Vec<Sim> {
     stuck.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     let unstuck = stuck.current(1);
     stuck.start(unstuck);
@@ -244,6 +245,7 @@ fn detours() -> Vec<Sim> {
     overtaken.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     overtaken.input(green(HEAD));
 
@@ -317,6 +319,7 @@ fn one_slot() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(2),
         reason: "the text is repaired".into(),
+        surgery_id: None,
     }));
     let at = sim.current(2);
     sim.start(at);
@@ -493,6 +496,7 @@ fn unnamed_heads() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     let finish = |at, read| {
         let payload = worker_payload(&json!({"outcome": "finish"}));
@@ -828,6 +832,7 @@ fn unjudged() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "split this".into(),
+        surgery_id: None,
     }));
     up_to(&mut sim, Span::mins(8));
     let worker = sim.current(1);
@@ -1208,6 +1213,7 @@ fn scoped_stops() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "a check failed".into(),
+        surgery_id: None,
     }));
     sim.input(EventBody::TaskCreated(row(2, "core", "src/b.rs", None)));
     sim.input(EventBody::TaskCreated(row(
@@ -1519,6 +1525,7 @@ fn left_out_heads() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "GitHub scans only a new head".into(),
+        surgery_id: None,
     }));
     assert_eq!(sim.state.tasks[&TaskId(1)].jobs.len(), 2);
     assert_eq!(sim.state.alerts, []);
@@ -1542,6 +1549,7 @@ fn ended_refusals() -> Sim {
         EventBody::TaskUnstuck(TaskUnstuck {
             task_id: TaskId(1),
             reason: "nobody speaks for the head".into(),
+            surgery_id: None,
         })
     };
     sim.input(unstick());
@@ -2136,6 +2144,7 @@ fn named_waits() -> Sim {
         sim.input(EventBody::TaskUnstuck(TaskUnstuck {
             task_id: TaskId(1),
             reason: "the head waits".into(),
+            surgery_id: None,
         }));
         let at = sim.current(1);
         sim.start_from(at, HEAD);
@@ -2323,6 +2332,7 @@ fn removals_between_polls() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "it lacks a test".into(),
+        surgery_id: None,
     }));
     let worker = sim.current(1);
     sim.start_from(worker, HEAD2);
@@ -2382,6 +2392,7 @@ fn paced() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "a check failed".into(),
+        surgery_id: None,
     }));
     let two_starts = Some((PaceWindow::FiveH, PaceMode::Slow));
     assert_eq!([1, 4].map(|n| binding(&sim, n)), [two_starts; 2]);
@@ -2418,6 +2429,7 @@ fn passes_the_pace() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "a check failed".into(),
+        surgery_id: None,
     }));
     assert!(sim.state.tasks[&TaskId(1)].held.is_some());
     let mut urgent = without_area(2);
@@ -2541,6 +2553,37 @@ fn surgeries() -> Sim {
     sim
 }
 
+/// The three commands of a surgery: `h2` takes over the run of T-1.
+fn surgical() -> Sim {
+    let (mut sim, run) = Sim::running();
+    let surgery_id = SurgeryId(1);
+    sim.input(EventBody::SurgeryOpened(SurgeryOpened {
+        surgery_id,
+        reason: "it hangs".into(),
+        tried: "core effect retry".into(),
+        same_as: Some(TaskId(1)),
+        bug_task: TaskId(1),
+        repo: REPO.into(),
+    }));
+    sim.input(EventBody::AttemptKillRequested(AttemptKillRequested {
+        at: run,
+        surgery_id,
+        reason: "no turn".into(),
+    }));
+    sim.input(death(run, Cause::Unknown));
+    let next = sim.current(1);
+    sim.start(next);
+    sim.input(enrol_host("h2"));
+    sim.input(register("h2", 16, &[]));
+    sim.input(EventBody::HostRevoked(HostRevoked {
+        host_id: "h1".into(),
+        surgery_id: Some(surgery_id),
+        reason: "it breaks each run".into(),
+    }));
+    assert_ne!(sim.current(1), next);
+    sim
+}
+
 /// T-1 waits for a run behind its red pull request 7, and somebody drops it.
 fn dropped_with_its_pr() -> Sim {
     let mut sim = landing_on(&["ci"]);
@@ -2550,6 +2593,7 @@ fn dropped_with_its_pr() -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "it is red".into(),
+        surgery_id: None,
     }));
     let worker = sim.current(1);
     sim.start(worker);
@@ -2630,6 +2674,7 @@ fn opened_after_its_row(made: bool) -> Sim {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "decide first".into(),
+        surgery_id: None,
     }));
     let second = sim.current(1);
     sim.start(second);
@@ -2918,6 +2963,7 @@ fn every_run() -> Vec<Sim> {
         refusals(),
         posted_verdicts(),
         surgeries(),
+        surgical(),
     ]);
     runs.extend(deadlines());
     runs.extend(missed_starts());
@@ -3175,6 +3221,7 @@ fn an_event_is_stored_as_type_version_and_payload() {
     let body = EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(7),
         reason: "red PR".into(),
+        surgery_id: None,
     });
 
     let json = serde_json::to_value(&body).unwrap();

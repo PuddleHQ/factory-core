@@ -29,6 +29,7 @@ use crate::result::{
     Investigation, RedVerdict, parse_investigator_result, parse_red_investigation,
 };
 use crate::state::{Attempt, Hold, Job, ReceivedResult, State, Task};
+use crate::surgery::unstick_command;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -240,8 +241,9 @@ fn ways_out(row: &Task) -> String {
         format!(" and every repair of {} by the core", fix.pr_ref())
     });
     format!(
-        "`core task unstick {task_id} --reason <text>` starts a new run, which reads that reason. \
-         `core task drop {task_id} --reason <text>` ends the task{too}"
+        "{} starts a new run, which reads that reason. `core task drop {task_id} --reason <text>` \
+         ends the task{too}",
+        unstick_command(task_id)
     )
 }
 

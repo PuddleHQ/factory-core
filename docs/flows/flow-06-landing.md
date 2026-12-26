@@ -2157,8 +2157,8 @@ starts, the alert says how many there were, why there is no other one, and the
 way out:
 
 ```text
-ccc after 1 of 3 fix rounds: T-2 was dropped, so no other one starts. `core task unstick T-1 --reason <text>` starts a run of T-1
-ccc after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-4, and the core does not ask for one now: the last fix row, T-5, attested no head. `core judgment show V-4` prints what the last investigator found. `core task unstick T-1 --reason <text>` starts a run of T-1
+ccc after 1 of 3 fix rounds: T-2 was dropped, so no other one starts. `core task unstick T-1 --surgery <S-n> --reason <text>` starts a run of T-1
+ccc after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-4, and the core does not ask for one now: the last fix row, T-5, attested no head. `core judgment show V-4` prints what the last investigator found. `core task unstick T-1 --surgery <S-n> --reason <text>` starts a run of T-1
 ```
 
 **While the task waits for its redesign** its PR has none of these alerts, because the decision is what a person
@@ -2178,7 +2178,7 @@ first new run on main`, or `waits for ci to pass on main, where its run 42 faile
 
 **The skeleton's `unstick`** (**judgment**, J80, J98, from decision B). The
 skeleton has no fixer, so the driver clears a red, conflicting, queue-failed or
-refused PR, or an armed one that does not get into the merge queue (F6-J95), with `core task unstick <task> --reason …`: the core creates a **new worker
+refused PR, or an armed one that does not get into the merge queue (F6-J95), with `core task unstick <task> --surgery <S-n> --reason …`: the core creates a **new worker
 job** for the task, working on the task's PR branch, whose first attempt has
 reason `unstick` and carries the brief and the failing run in its prompt. The
 job is placed outside the launch-queue check (the task is `running`, not

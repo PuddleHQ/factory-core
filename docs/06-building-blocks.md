@@ -209,7 +209,7 @@ it to feed tasks, as does the user. The CLI is a second front end to the same
 event API as the web UI, not a way around it. It talks to the core's API with
 an operator token; every command is recorded as an event with an idempotency
 key. The skeleton's commands — `core repo add`, `core host add`, `core task
-add`, and the driver's `core task unstick` — are specified in
+add`, and the driver's `core task unstick`, which needs an open surgery — are specified in
 [04-strategy.md — Skeleton specification](04-strategy.md#skeleton-specification)
 (**judgment**, J86). The same table has `core task drop`,
 `core task remove-dep`, `core task set-priority`, `core decision answer`, `withdraw`,
@@ -576,7 +576,7 @@ would ([two loops](01-introduction.md#two-loops)).
 - **does surgery when ordinary actions do not solve it** (confirmed 2026-12-22).
   State changes go through recorded core commands and never through database edits,
   code fixes pass the merge gates, irreversible actions stay with the user, and each
-  surgery files a factory bug. In the MWE `unstick` is one of these commands. A core
+  surgery files a factory bug. In the MWE `unstick`, `core attempt kill` and `core host revoke` are these commands. A core
   too broken to take commands is repaired directly and the repair recorded
   afterwards ([flow 8 §7 and §8](flows/flow-08-recovery.md#7-the-drivers-path-when-something-is-stuck));
 - fixes the core through PRs, which need no human approval. It puts them **straight

@@ -999,6 +999,8 @@ pub enum Cause {
     Checkpoint,
     InvalidResult,
     BudgetExceeded,
+    /// A person ended the run with `core attempt kill` (F8-J10).
+    Surgery,
     Unknown,
 }
 
@@ -1053,12 +1055,13 @@ pub enum KillReason {
     HungWall,
     Superseded,
     UsageLimit,
+    Surgery,
 }
 
 impl KillReason {
     /// The cause that the daemon reports for a run it killed for this reason
-    /// (§3.8). The core takes the same one when the daemon reports none
-    /// (F5-J55).
+    /// (§3.8), but for `surgery`, which no daemon knows. The core takes the same
+    /// one when the daemon reports none (F5-J55).
     #[must_use]
     pub fn cause(self) -> Cause {
         match self {
@@ -1067,6 +1070,7 @@ impl KillReason {
             Self::BudgetExceeded => Cause::BudgetExceeded,
             Self::UsageLimit => Cause::Usage,
             Self::HungIdle | Self::HungWall => Cause::Unknown,
+            Self::Surgery => Cause::Surgery,
         }
     }
 }

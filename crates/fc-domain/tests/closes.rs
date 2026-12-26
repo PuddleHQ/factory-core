@@ -37,6 +37,7 @@ fn unstick() -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "try again".into(),
+        surgery_id: None,
     })
 }
 
@@ -742,7 +743,7 @@ fn a_running_row_whose_head_no_review_can_judge_is_dropped_and_its_pull_request_
         AlertKind::PrUnjudged,
         &format!(
             "{HEAD}: at least 6 counted deaths in its failed reviews. Get a new head with \
-             `core task unstick T-1 --reason <text>`, or end the task with `core task drop T-1 \
+             `core task unstick T-1 --surgery <S-n> --reason <text>`, or end the task with `core task drop T-1 \
              --reason <text>`, which closes the PR"
         ),
     );

@@ -240,6 +240,7 @@ mod tests {
     use crate::ids::{PrRef, Timestamp};
     use crate::model::{FixOf, FixReason, Footprint, Priority, TaskKind, TaskSource};
     use crate::payload::TaskCreated;
+    use crate::state::Unstick;
 
     /// T-1 to T-3, each held as given.
     fn rows(holds: [Binding; 3]) -> State {
@@ -291,7 +292,10 @@ mod tests {
         for n in rows {
             let row = state.tasks.get_mut(&TaskId(*n)).unwrap();
             row.state = TaskState::Running;
-            row.unstick = Some("again".into());
+            row.unstick = Some(Unstick {
+                reason: "again".into(),
+                surgery_id: None,
+            });
         }
         state
     }

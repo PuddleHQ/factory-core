@@ -1,14 +1,16 @@
-//! The record of a surgery on the running factory (flow 8 §7.1): what comes in,
-//! and what a person reads back. `fc_domain::surgery` holds the refusals that need
-//! only the state.
+//! The record of a surgery on the running factory, and the commands that need one
+//! (flow 8 §7.1, §7.2): what comes in, and what a person reads back.
+//! `fc_domain::surgery` holds the refusals that need only the state.
 
+use crate::config::OperatorActor;
 use crate::operator::{self, MAX_SHOWN_REASON, OperatorService, check_shown_reason, invalid};
 use crate::stops::utc;
 use crate::writer::Build;
 use fc_domain::model::SurgeryOutcome;
-use fc_domain::payload::{SurgeryClosed, SurgeryOpened};
-use fc_domain::surgery::Surgery;
-use fc_domain::{EventBody, RepoName, State, SurgeryId, TaskId};
+use fc_domain::payload::{AttemptKillRequested, HostRevoked, SurgeryClosed, SurgeryOpened};
+use fc_domain::state::{Host, Refused};
+use fc_domain::surgery::{Surgery, kill_command, revoke_command};
+use fc_domain::{AttemptRef, EventBody, HostId, PoolId, RepoName, State, SurgeryId, TaskId};
 use fc_proto::link;
 use fc_proto::operator::v1 as pb;
 use fc_store::Appended;
@@ -135,12 +137,161 @@ pub(crate) async fn close(
         outcome,
         detail: r.detail.trim().to_owned(),
     });
-    let (input, duplicate) = service
-        .record_as_is(&r.idempotency_key, holder.actor(), command)
+    let (input, appended) = service
+        .append_as_is(&r.idempotency_key, holder.actor(), command)
         .await?;
+    let taken_back = appended.events().iter().filter_map(|event| {
+        let EventBody::TaskUnstickCancelled(cancelled) = &event.body else {
+            return None;
+        };
+        Some(cancelled.task_id.to_string())
+    });
     Ok(pb::SurgeryCloseReply {
         event_seq: input.seq,
-        duplicate,
+        duplicate: matches!(appended, Appended::Duplicate(_)),
+        taken_back: taken_back.collect(),
+    })
+}
+
+/// The surgery that a command names. What a command without one needs is said by
+/// `State::admit`, which knows the open ones.
+pub(crate) fn named(surgery: &str) -> Result<Option<SurgeryId>, Status> {
+    match surgery {
+        "" => Ok(None),
+        id => operator::id(id).map(Some),
+    }
+}
+
+/// `State::needs_surgery`. Its refusal says how to open one, so it also says when that
+/// would be refused.
+pub(crate) fn needed(
+    state: &State,
+    id: Option<SurgeryId>,
+    command: &str,
+    factory_repo: Option<&RepoName>,
+) -> Result<SurgeryId, String> {
+    let needed = state.needs_surgery(id, command);
+    needed.map_err(|Refused(why)| match bug_repo(state, factory_repo) {
+        Ok(_) => why,
+        Err(not_now) => {
+            format!("{why}. No surgery that needs a new bug can be opened yet: {not_now}")
+        }
+    })
+}
+
+/// `J-41/2`, as `core status` writes an attempt.
+fn attempt(text: &str) -> Result<AttemptRef, Status> {
+    let read = text.split_once('/').and_then(|(job, no)| {
+        Some(AttemptRef {
+            job_id: job.parse().ok()?,
+            attempt: no.parse().ok()?,
+        })
+    });
+    read.filter(|at| at.to_string() == text).ok_or_else(|| {
+        invalid(format!(
+            "{text:?} is not an attempt: write its job and its number, as J-41/2"
+        ))
+    })
+}
+
+pub(crate) async fn kill(
+    service: &OperatorService,
+    request: Request<pb::AttemptKillRequest>,
+) -> Result<pb::AttemptKillReply, Status> {
+    let holder = service.holder(&request)?;
+    let r = request.into_inner();
+    let at = attempt(&r.attempt)?;
+    check_shown_reason("a kill", &r.reason)?;
+    let surgery_id = named(&r.surgery_id)?;
+    let reason = r.reason.clone();
+    let factory_repo = service.factory_repo.clone();
+    let build: Build = Box::new(move |state: &State| {
+        state.can_kill(at).map_err(|refused| refused.0)?;
+        let command = kill_command(at);
+        Ok(EventBody::AttemptKillRequested(AttemptKillRequested {
+            at,
+            surgery_id: needed(state, surgery_id, &command, factory_repo.as_ref())?,
+            reason,
+        }))
+    });
+    let (input, appended) = service
+        .append(&r.idempotency_key, holder.actor(), build)
+        .await?;
+    if !matches!(&input.body, EventBody::AttemptKillRequested(e)
+        if (e.at, Some(e.surgery_id), &e.reason) == (at, surgery_id, &r.reason))
+    {
+        return Err(operator::key_is_taken(&input));
+    }
+    let told = appended.events().iter().find_map(|event| {
+        if let EventBody::AttemptKillOrdered(order) = &event.body
+            && order.at == at
+        {
+            Some(order.host_id.to_string())
+        } else {
+            None
+        }
+    });
+    Ok(pb::AttemptKillReply {
+        event_seq: input.seq,
+        duplicate: matches!(appended, Appended::Duplicate(_)),
+        told: told.unwrap_or_default(),
+    })
+}
+
+/// The pool whose usage only the revoked host reported.
+fn unprobed<'s>(state: &'s State, revoked: &HostId) -> Option<&'s PoolId> {
+    let pool = state.hosts.get(revoked)?.usage_probe_pool.as_ref()?;
+    let mut others = state.hosts.values().filter(|host| !host.is_revoked());
+    (!others.any(|host| host.usage_probe_pool.as_ref() == Some(pool))).then_some(pool)
+}
+
+pub(crate) async fn revoke(
+    service: &OperatorService,
+    request: Request<pb::HostRevokeRequest>,
+) -> Result<pb::HostRevokeReply, Status> {
+    let holder = service.holder(&request)?;
+    let r = request.into_inner();
+    let host_id = HostId(r.host_id);
+    check_shown_reason("a revoke", &r.reason)?;
+    let surgery_id = named(&r.surgery_id)?;
+    let command = EventBody::HostRevoked(HostRevoked {
+        host_id: host_id.clone(),
+        surgery_id,
+        reason: r.reason,
+    });
+    let build = command.clone();
+    let is_free = holder == OperatorActor::User;
+    let of = host_id.clone();
+    let factory_repo = service.factory_repo.clone();
+    let build: Build = Box::new(move |state: &State| {
+        state.can_revoke(&of).map_err(|refused| refused.0)?;
+        if surgery_id.is_some() || !is_free {
+            let command = revoke_command(&of);
+            needed(state, surgery_id, &command, factory_repo.as_ref())?;
+        }
+        Ok(build)
+    });
+    let (input, appended) = service
+        .append(&r.idempotency_key, holder.actor(), build)
+        .await?;
+    operator::same_command(&input, &command)?;
+    let state = service.state();
+    let ended = appended.events().iter().filter_map(|event| {
+        let EventBody::DeathClassified(death) = &event.body else {
+            return None;
+        };
+        let was_there = state
+            .attempt(death.at)
+            .is_some_and(|a| a.host_id == host_id);
+        was_there.then(|| death.at.to_string())
+    });
+    let probed = unprobed(&state, &host_id);
+    Ok(pb::HostRevokeReply {
+        event_seq: input.seq,
+        duplicate: matches!(appended, Appended::Duplicate(_)),
+        ended: ended.collect(),
+        usage_probe_pool: probed.map_or_else(String::new, |pool| pool.0.clone()),
+        none_left: state.hosts.values().all(Host::is_revoked),
     })
 }
 

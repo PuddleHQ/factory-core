@@ -608,7 +608,7 @@ impl Walk {
         let is_old = self.is_old(n);
         let row = &self.rows[&n];
         let is_taken = !is_old && !row.is_unstuck && row.without != Without::Opening;
-        let answer = self.sim.state.admit(&command);
+        let answer = admitted(&self.sim.state, &command);
         assert_eq!(answer.is_ok(), is_taken, "T-{n}: {answer:?}");
         // One that is recorded all the same changes nothing.
         self.sim.input(command);
@@ -757,7 +757,9 @@ impl Walk {
     }
 
     fn assert_a_person_can_end(&self, n: u64, place: &str) {
-        let refused = self.sim.state.admit(&unstick(n, "again")).unwrap_err().0;
+        let refused = admitted(&self.sim.state, &unstick(n, "again"))
+            .unwrap_err()
+            .0;
         let (_, way_out) = refused.split_once("so no new run of it starts. ").unwrap();
         let step = if let Some(close) = way_out.strip_prefix("Close acme/widgets#") {
             let (number, _) = close.split_once(' ').unwrap();
@@ -767,7 +769,7 @@ impl Walk {
             assert_eq!(way_out, drop, "{place}");
             drop_task(n)
         };
-        assert_eq!(self.sim.state.admit(&step), Ok(()), "{place}, T-{n}");
+        assert_eq!(admitted(&self.sim.state, &step), Ok(()), "{place}, T-{n}");
         let mut later = Sim {
             state: self.sim.state.clone(),
             clock: self.sim.clock,
@@ -884,7 +886,7 @@ impl Walk {
             How::IsStuck if is_old && self.is_out_of_sight(row) => Some(by_a_drop),
             How::IsStuck if is_old => Some(format!("on GitHub, and the core then drops T-{n}")),
             How::IsStuck => Some(format!(
-                "`core task unstick T-{n} --reason <text>` starts a run of T-{n}"
+                "`core task unstick T-{n} --surgery <S-n> --reason <text>` starts a run of T-{n}"
             )),
             How::Runs
             | How::Done

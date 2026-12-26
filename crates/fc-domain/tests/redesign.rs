@@ -1378,6 +1378,7 @@ fn what_waits_for_a_repair_of_one_row_waits_for_that_row_alone() {
     let decisions = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(6),
         reason: "the repair stands still".into(),
+        surgery_id: None,
     }));
 
     assert_eq!(sim.task_state(8), finished_by(6));

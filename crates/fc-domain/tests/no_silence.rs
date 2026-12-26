@@ -58,6 +58,7 @@ fn unstick() -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "it waits".into(),
+        surgery_id: None,
     })
 }
 
@@ -327,7 +328,7 @@ fn a_blocked_row_whose_red_head_turns_green_names_its_two_ways_out() {
     let on_green = poll(&mut sim, observation(HEAD, GREEN));
 
     let alert = pr_refused(&format!(
-        "{RESTS}It is blocked. Start a new run with `core task unstick T-1 --reason <text>`, or end it with \
+        "{RESTS}It is blocked. Start a new run with `core task unstick T-1 --surgery <S-n> --reason <text>`, or end it with \
          `core task drop T-1 --reason <text>`, which closes the PR"
     ));
     assert!(matches!(sim.task_state(1), TaskState::Blocked { .. }));

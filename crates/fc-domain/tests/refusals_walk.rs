@@ -177,7 +177,7 @@ impl Walk {
 
     /// Gives a command if the core takes it. Returns whether it does.
     fn gives(&mut self, by: Person, body: EventBody) -> bool {
-        let is_taken = self.sim.state.admit(&body).is_ok();
+        let is_taken = admitted(&self.sim.state, &body).is_ok();
         let how = if is_taken { "taken" } else { "refused" };
         self.reached
             .insert(format!("{by:?} {} {how}", body.type_name()));

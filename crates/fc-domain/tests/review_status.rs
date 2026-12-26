@@ -976,6 +976,7 @@ fn an_unstick_takes_a_task_whose_heads_status_cannot_be_posted() {
     let decisions = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "push another commit".into(),
+        surgery_id: None,
     }));
     assert_eq!(decisions[0].type_name(), "job.created");
     // The row of another task is not stuck by it.
@@ -994,6 +995,7 @@ fn a_queued_head_is_taken_out_once_when_a_run_of_its_row_starts() {
     let on_unstick = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "push another commit".into(),
+        surgery_id: None,
     }));
     let at = sim.current(1);
     sim.start(at);

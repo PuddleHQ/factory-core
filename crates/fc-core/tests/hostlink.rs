@@ -364,6 +364,37 @@ async fn a_registration_answers_the_epoch_knobs_cursors_and_probe_pool() {
     assert_eq!(old.next().await.unwrap(), None);
 }
 
+/// Its session ends without a message of the daemon, and its token opens nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_host_loses_its_session_and_its_token() {
+    let (mut h, token) = enrolled(&[]).await;
+    let mut linked = client(&h).await;
+    let (reply, mut session) = link(&mut linked, &token, register_request()).await;
+
+    let revoke = ["host", "revoke", HOST, "--reason", "it is sold"];
+    h.cli_with("user.token", &revoke).await.unwrap();
+
+    assert_eq!(session.next().await.unwrap(), None);
+    let unknown = (
+        Code::Unauthenticated,
+        "unknown or revoked host token".to_owned(),
+    );
+    let registered = linked.register(bearer(register_request(), &token)).await;
+    assert_eq!(refusal(registered), unknown);
+    let (_out, rx) = mpsc::channel::<pb::DaemonMsg>(1);
+    let mut again = bearer(ReceiverStream::new(rx), &token);
+    let epoch = reply.session_epoch.to_string().parse().unwrap();
+    again.metadata_mut().insert("x-session-epoch", epoch);
+    assert_eq!(refusal(linked.link(again).await), unknown);
+
+    // A core that starts again has not forgotten it.
+    h.stop().await;
+    h.start(None).await;
+    let mut linked = client(&h).await;
+    let registered = linked.register(bearer(register_request(), &token)).await;
+    assert_eq!(refusal(registered), unknown);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn link_refuses_a_missing_or_stale_session_epoch() {
     let (h, token) = enrolled(&[]).await;
@@ -1765,9 +1796,7 @@ async fn the_assign_after_an_unstick_holds_its_reason_in_the_prompt() {
         if run == 3 {
             // T-1 is at its cap.
             wait_for_event(&h, "job.finished").await;
-            h.cli(&["task", "unstick", "T-1", "--reason", "split this"])
-                .await
-                .unwrap();
+            h.unstick("T-1", "split this").await;
         }
         let assign = loop {
             let msg = session.next().await.unwrap().unwrap();

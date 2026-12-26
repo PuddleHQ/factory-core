@@ -20,6 +20,7 @@ use crate::model::{
 };
 use crate::placement::{Board, Candidate};
 use crate::state::{Attempt, AttemptState, GivenUp, Job, LandingRecord, Owner, Repo, Stall, State};
+use crate::surgery::unstick_command;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn raise(state: &State) -> Batch {
@@ -88,7 +89,9 @@ impl<'s> Later<'s> {
     fn ends(&self, alert: &Alert) -> bool {
         match &alert.subject {
             Subject::Job { job_id } => self.replaces(*job_id) || self.is_for_nobody(*job_id),
-            Subject::Host { host_id } => self.clears_host(host_id, alert).unwrap_or(false),
+            Subject::Host { host_id } => {
+                self.state.is_revoked(host_id) || self.clears_host(host_id, alert).unwrap_or(false)
+            }
             Subject::Decision { decision_id } => {
                 if alert.kind == AlertKind::DecisionDefaultTooLarge {
                     !gate::is_wanted(self.state, decision_id)
@@ -366,8 +369,8 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             TaskState::Running if refusal.rule == PrecheckRule::P1 => {
                 let unstick = || {
                     format!(
-                        "`core task unstick {0} --reason <text>` starts a run of {0}, which goes \
-                         on from that head",
+                        "{} starts a run of {}, which goes on from that head",
+                        unstick_command(task.task_id),
                         task.task_id
                     )
                 };
@@ -378,8 +381,9 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap | BlockedReason::NotReproducible { .. },
             } => format!(
-                ". It is blocked. Start a new run with `core task unstick {0} --reason <text>`, or \
-                 end it with `core task drop {0} --reason <text>`, which closes the PR",
+                ". It is blocked. Start a new run with {}, or end it with `core task drop {} \
+                 --reason <text>`, which closes the PR",
+                unstick_command(task.task_id),
                 task.task_id
             ),
             TaskState::Done { .. } => ended("done"),
@@ -423,9 +427,10 @@ fn prs_merged_elsewhere(state: &State) -> impl Iterator<Item = Alert> + '_ {
         let task_id = task.task_id;
         let way_out = old.unwrap_or_else(|| {
             format!(
-                "`core task unstick {task_id} --reason <text>` starts a run that brings the work to \
-                 `{branch}` with a new pull request. `core task drop {task_id} --reason <text>` \
-                 ends {task_id}, if the work belongs on `{base}` alone"
+                "{} starts a run that brings the work to `{branch}` with a new pull request. \
+                 `core task drop {task_id} --reason <text>` ends {task_id}, if the work belongs on \
+                 `{base}` alone",
+                unstick_command(task_id)
             )
         });
         Some(Alert {
@@ -458,8 +463,8 @@ fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
         let way_out = state.starts_no_new_run(task).map_or_else(
             || {
                 format!(
-                    ", or get a new head with `core task unstick {} --reason <text>`",
-                    task.task_id
+                    ", or get a new head with {}",
+                    unstick_command(task.task_id)
                 )
             },
             |old| format!(". {old}"),
@@ -622,8 +627,9 @@ fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
         let old = owner.and_then(|owner| state.starts_no_new_run(owner));
         let way_out = old.unwrap_or_else(|| {
             format!(
-                "Get a new head with `core task unstick {0} --reason <text>`, or end the task with \
-                 `core task drop {0} --reason <text>`, which closes the PR",
+                "Get a new head with {}, or end the task with `core task drop {} --reason <text>`, \
+                 which closes the PR",
+                unstick_command(record.task_id),
                 record.task_id
             )
         });
@@ -705,9 +711,11 @@ fn unfittable(candidate: &Candidate<'_>) -> Alert {
 }
 
 /// A host that did not report the end of a run it was told to kill, until it
-/// says that the run is over (F5-J55).
+/// says that the run is over (F5-J55). A revoked host cannot say it.
 fn unanswered_kills(state: &State) -> impl Iterator<Item = Alert> + '_ {
-    state.unanswered().map(|(job, attempt, order)| Alert {
+    let can_answer = |attempt: &Attempt| !state.is_revoked(&attempt.host_id);
+    let unanswered = state.unanswered().filter(move |(_, a, _)| can_answer(a));
+    unanswered.map(|(job, attempt, order)| Alert {
         kind: AlertKind::KillUnanswered,
         subject: Subject::Host {
             host_id: attempt.host_id.clone(),

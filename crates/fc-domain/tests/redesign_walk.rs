@@ -195,7 +195,7 @@ impl Walk {
     }
 
     fn command(&mut self, what: &'static str, body: EventBody) {
-        if self.sim.state.admit(&body).is_ok() {
+        if admitted(&self.sim.state, &body).is_ok() {
             self.reached.insert(what);
             self.input(body);
         }
@@ -643,9 +643,13 @@ impl Walk {
             let dropped = TaskDropRequested { task_id, reason };
             self.command("a drop", EventBody::TaskDropRequested(dropped));
         } else {
-            let unstuck = EventBody::TaskUnstuck(TaskUnstuck { task_id, reason });
+            let unstuck = EventBody::TaskUnstuck(TaskUnstuck {
+                task_id,
+                reason,
+                surgery_id: None,
+            });
             let waits = self.sim.task_state(task_id.0) == REDESIGN;
-            let is_refused = self.sim.state.admit(&unstuck).is_err();
+            let is_refused = admitted(&self.sim.state, &unstuck).is_err();
             assert!(!waits || is_refused, "a run of {task_id}, which waits");
             self.command("a run that a person starts", unstuck);
         }
@@ -865,7 +869,11 @@ impl Walk {
             self.poll(*number);
         }
         if is_capped && refused.is_empty() {
-            let unstuck = TaskUnstuck { task_id, reason };
+            let unstuck = TaskUnstuck {
+                task_id,
+                reason,
+                surgery_id: None,
+            };
             self.command(
                 "a run that a person starts",
                 EventBody::TaskUnstuck(unstuck),

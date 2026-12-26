@@ -61,6 +61,7 @@ fn unstuck() -> (Sim, AttemptRef) {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     let fix = sim.current(1);
     (sim, fix)
@@ -320,6 +321,7 @@ fn a_pr_closed_while_a_live_attempt_holds_the_task_only_unlinks_it() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     let fix = sim.current(1);
     sim.start(fix);

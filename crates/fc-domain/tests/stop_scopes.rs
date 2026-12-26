@@ -123,6 +123,7 @@ fn unstick(sim: &mut Sim, n: u64) -> Vec<EventBody> {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(n),
         reason: "red PR".into(),
+        surgery_id: None,
     }))
 }
 

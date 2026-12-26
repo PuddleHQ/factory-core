@@ -469,6 +469,7 @@ fn a_held_unstick_is_shown_outside_the_queue() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
 
     let view = sim.state.queue_view();

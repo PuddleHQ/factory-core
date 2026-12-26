@@ -105,7 +105,7 @@ pub fn alerts(sim: &Sim) -> Vec<(AlertKind, &str)> {
 
 /// What a person can do, at the end of each alert on the pull request.
 pub fn way_out(why: &str) -> String {
-    format!("{why}. `core task unstick T-1 --reason <text>` starts a run of T-1")
+    format!("{why}. `core task unstick T-1 --surgery <S-n> --reason <text>` starts a run of T-1")
 }
 
 pub fn stop(scope: StopScope) -> EventBody {

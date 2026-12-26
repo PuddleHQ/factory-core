@@ -860,9 +860,7 @@ async fn blocked_behind_a_red_pr(h: &mut Harness, kill_at: Option<&str>) -> Stub
         "check": {"kind": "ci_job", "name": "ci"}
     }});
     daemon.ends_with("T-1", hold);
-    h.cli(&["task", "unstick", "T-1", "--reason", "it is red"])
-        .await
-        .unwrap();
+    h.unstick("T-1", "it is red").await;
     wait_for("the blocked row", h, async |h| {
         shows(h, "task T-1 [P2] blocked").await
     })
@@ -912,7 +910,7 @@ async fn drop_closes_the_pull_request(kill_at: Option<&str>) {
     let events = h.events().await;
     let asked = events
         .iter()
-        .find(|e| e.body.type_name() == "task.drop_requested");
+        .rfind(|e| e.body.type_name() == "task.drop_requested");
     let asked = asked.unwrap().seq;
     let tail = format!(": the core closes {REPO}#1, and deletes no branch\n");
     if kill_at.is_none() {

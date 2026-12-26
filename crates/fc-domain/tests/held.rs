@@ -434,6 +434,7 @@ fn unstick() -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     })
 }
 
@@ -459,7 +460,7 @@ fn an_unstick_is_held_by_each_gate_in_turn_and_keeps_waiting() {
     assert_eq!(names(&under_stop[1..]), ["alert.cleared"]);
     assert_eq!(on_clear, vec![row_held(1, stopped(T0 + Span::hours(5)))]);
     assert_eq!(on_sample, vec![row_held(1, no_slot(&["linux"]))]);
-    assert_eq!(requested, Some("red PR".to_owned()));
+    assert_eq!(requested.unwrap().reason, "red PR");
     let new = sim.current(1);
     assert!(on_slot.contains(&attempt_created(new, "h1", AttemptReason::Unstick)));
     assert!(!on_slot.iter().any(holds), "{on_slot:?}");

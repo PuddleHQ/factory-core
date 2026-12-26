@@ -683,6 +683,7 @@ fn an_unstick_past_a_suspended_ruling_keeps_what_the_row_ran_with() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "the option is safe".into(),
+        surgery_id: None,
     }));
 
     assert_ne!(sim.current(1).job_id, before.job_id);
@@ -707,6 +708,7 @@ fn an_unstick_past_a_suspended_ruling_records_none() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "the option is safe".into(),
+        surgery_id: None,
     }));
 
     assert_ne!(sim.current(1).job_id, before.job_id);

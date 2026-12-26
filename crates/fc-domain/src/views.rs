@@ -546,13 +546,14 @@ impl State {
     }
 
     fn admit_host(&self, enrolled: &HostEnrolled) -> Result<(), Refused> {
-        if self.hosts.contains_key(&enrolled.host_id) {
-            return Err(Refused(format!(
-                "host {} is already enrolled",
-                enrolled.host_id
-            )));
+        let host_id = &enrolled.host_id;
+        match self.hosts.get(host_id) {
+            None => Ok(()),
+            Some(host) if host.is_revoked() => Err(Refused(format!(
+                "{host_id} is revoked for good. Enrol the machine under another name"
+            ))),
+            Some(_) => Err(Refused(format!("host {host_id} is already enrolled"))),
         }
-        Ok(())
     }
 
     fn can_clear_stop(&self, scope: &StopScope) -> Result<(), Refused> {
@@ -578,7 +579,9 @@ impl State {
             EventBody::MilestoneCreated(e) => self.can_add_milestone(e),
             EventBody::GoalCreated(e) => self.can_add_goal(e),
             EventBody::TaskCreated(e) => self.admit_task(e),
-            EventBody::TaskUnstuck(e) => self.can_unstick(e.task_id),
+            EventBody::TaskUnstuck(e) => self.admit_unstick(e),
+            EventBody::AttemptKillRequested(e) => self.admit_kill(e),
+            EventBody::HostRevoked(e) => self.admit_revoke(e),
             EventBody::TaskDropRequested(e) => self.can_drop(e.task_id),
             EventBody::TaskPriorityChanged(e) => self.can_set_priority(e.task_id, e.to),
             EventBody::TaskDepChanged(e) => self.can_remove_dep(e.task_id, e.dep),

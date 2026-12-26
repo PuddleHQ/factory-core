@@ -217,7 +217,7 @@ pub(crate) fn effect(state: &State, set: &StopSet) -> String {
         StopScope::Repairs => {
             "the core starts no repair of a pull request by itself, and launches none that waits. \
              A repair that is assigned or running goes on, and what it pushes is reviewed and \
-             merged. `core task unstick` of the task itself still starts a run"
+             merged. `core task unstick` of the task itself, in a surgery, still starts a run"
                 .into()
         }
         StopScope::Landing => {
@@ -266,7 +266,8 @@ fn has_open_task(state: &State, scope: &StopScope) -> bool {
 }
 
 fn has_host(state: &State, tag: &str) -> bool {
-    let mut registered = state.hosts.values().filter_map(|h| h.registration.as_ref());
+    let hosts = state.hosts.values().filter(|host| !host.is_revoked());
+    let mut registered = hosts.filter_map(|host| host.registration.as_ref());
     registered.any(|registration| registration.tags.contains(tag))
 }
 

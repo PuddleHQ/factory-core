@@ -280,6 +280,7 @@ fn the_workers_second_head_is_not_armed_on_a_forged_review() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "ci is red".into(),
+        surgery_id: None,
     }));
     let second = sim.current(1);
     sim.start(second);
@@ -318,6 +319,7 @@ fn a_head_is_armed_only_once_an_attempt_speaks_for_it_and_the_core_passed_it() {
         sim.input(EventBody::TaskUnstuck(TaskUnstuck {
             task_id: TaskId(1),
             reason: "ci is red".into(),
+            surgery_id: None,
         }));
         let moved = sim.current(1);
         sim.start_from(moved, HEAD);

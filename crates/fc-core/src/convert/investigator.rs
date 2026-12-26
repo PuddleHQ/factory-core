@@ -375,6 +375,7 @@ pub(super) fn ended_as(run: &Attempt) -> String {
                 Cause::Checkpoint => "it handed over to the next run, which is no fault",
                 Cause::InvalidResult => "no valid result",
                 Cause::BudgetExceeded => "it reached a limit of turns or tokens",
+                Cause::Surgery => "a person ended it to repair the factory",
                 Cause::Unknown => "nobody knows why",
             };
             format!("died, recorded as {}: {what}", wire_name(cause))

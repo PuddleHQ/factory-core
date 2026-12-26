@@ -800,6 +800,7 @@ fn unstick() -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "nobody speaks for the head".into(),
+        surgery_id: None,
     })
 }
 
@@ -1020,6 +1021,7 @@ fn a_pr_that_merged_while_a_worker_ran_is_not_linked_again() {
     sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     let worker = sim.current(1);
     sim.start(worker);
@@ -1261,6 +1263,7 @@ fn a_live_attempt_on_an_armed_pr_disarms_it_before_it_can_push() {
     let on_unstick = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
     // The check passes on a rerun before the disarm is read back.
     sim.input(observed(auto_merge_on(HEAD, Some(Conclusion::Success))));
@@ -1289,6 +1292,7 @@ fn a_live_attempt_ends_an_arm_that_has_no_read_back_yet() {
     let on_unstick = sim.input(EventBody::TaskUnstuck(TaskUnstuck {
         task_id: TaskId(1),
         reason: "red PR".into(),
+        surgery_id: None,
     }));
 
     assert_eq!(on_green, vec![arm_requested(HEAD)]);

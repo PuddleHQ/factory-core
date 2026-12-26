@@ -175,7 +175,7 @@ fn unjudged(sha: &str) -> Alert {
         kind: AlertKind::PrUnjudged,
         subject: Subject::Pr { pr: pr(7) },
         detail: format!(
-            "{sha}: at least 6 counted deaths in its failed reviews. Get a new head with `core task unstick T-1 --reason <text>`, or end the task with `core task drop T-1 --reason <text>`, which closes the PR"
+            "{sha}: at least 6 counted deaths in its failed reviews. Get a new head with `core task unstick T-1 --surgery <S-n> --reason <text>`, or end the task with `core task drop T-1 --reason <text>`, which closes the PR"
         ),
     }
 }

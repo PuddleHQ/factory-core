@@ -9,6 +9,7 @@
 
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::{Operator, OperatorServer};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::{Arc, Mutex};
@@ -321,10 +322,47 @@ impl Operator for Scripted {
         &self,
         request: Request<pb::SurgeryCloseRequest>,
     ) -> Result<Response<pb::SurgeryCloseReply>, Status> {
+        let took_back = request.get_ref().outcome == "escalated";
         self.take(request)?;
+        let tasks = if took_back { &["T-3", "T-5"][..] } else { &[] };
         Ok(Response::new(pb::SurgeryCloseReply {
             event_seq: 15,
             duplicate: self.duplicate,
+            taken_back: tasks.iter().map(ToString::to_string).collect(),
+        }))
+    }
+
+    async fn attempt_kill(
+        &self,
+        request: Request<pb::AttemptKillRequest>,
+    ) -> Result<Response<pb::AttemptKillReply>, Status> {
+        let was_sent = request.get_ref().attempt != "J-5/1";
+        self.take(request)?;
+        Ok(Response::new(pb::AttemptKillReply {
+            event_seq: 16,
+            duplicate: self.duplicate,
+            told: if was_sent { "h1" } else { "" }.into(),
+        }))
+    }
+
+    async fn host_revoke(
+        &self,
+        request: Request<pb::HostRevokeRequest>,
+    ) -> Result<Response<pb::HostRevokeReply>, Status> {
+        // The host with the usage report, one without a run, and the last one.
+        let host = request.get_ref().host_id.clone();
+        self.take(request)?;
+        let ended = match host.as_str() {
+            "h1" => &["J-4/1", "J-5/2"][..],
+            "h3" => &["J-6/1"],
+            _ => &[],
+        };
+        Ok(Response::new(pb::HostRevokeReply {
+            event_seq: 17,
+            duplicate: self.duplicate,
+            ended: ended.iter().map(ToString::to_string).collect(),
+            usage_probe_pool: if host == "h1" { "claude/a" } else { "" }.into(),
+            none_left: host == "h3",
         }))
     }
 
@@ -762,6 +800,8 @@ async fn task_unstick_sends_the_reason_and_prints_its_event() {
             "task",
             "unstick",
             "T-3",
+            "--surgery",
+            "S-2",
             "--reason",
             "the flake is fixed",
         ])
@@ -775,6 +815,7 @@ async fn task_unstick_sends_the_reason_and_prints_its_event() {
                 idempotency_key: "k6".into(),
                 task_id: "T-3".into(),
                 reason: "the flake is fixed".into(),
+                surgery_id: "S-2".into(),
             }
         )]
     );
@@ -1016,6 +1057,8 @@ async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
     let commands = [
         &["task", "drop", "T-3"][..],
         &["task", "unstick", "T-3"],
+        &["attempt", "kill", "J-4/1"],
+        &["host", "revoke", "h1"],
         &["effect", "retry"],
         &["stop", "set", "--scope", "hard", "--until", "2h"],
         &["decision", "withdraw", "D-3"],
@@ -1044,7 +1087,11 @@ async fn a_reason_that_starts_with_a_hyphen_needs_an_equals_sign() {
     }
     let sent = core.requests();
     let with_it = |request: &&String| request.contains(r#"reason: "-x""#);
-    assert_eq!(sent.iter().filter(with_it).count(), 8, "{sent:?}");
+    assert_eq!(
+        sent.iter().filter(with_it).count(),
+        commands.len(),
+        "{sent:?}"
+    );
 }
 
 #[tokio::test]
@@ -1118,6 +1165,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
             .await,
             retried(&["task", "unstick", "T-3", "--reason", "r"]).await,
             retried(&["task", "drop", "T-3", "--reason", "r"]).await,
+            retried(&["attempt", "kill", "J-4/1", "--reason", "r"]).await,
+            retried(&["host", "revoke", "h1", "--reason", "r"]).await,
             retried(&["task", "remove-dep", "T-3", "T-2"]).await,
             retried(&["task", "set-priority", "T-3", "P1"]).await,
             retried(&[
@@ -1144,6 +1193,15 @@ async fn a_retried_command_says_it_was_recorded_before() {
              2026-12-24T17:00:00Z holds it back\n",
             "dropped T-3 as event 12 (already recorded under this key): the core closes acme/widgets#7 \
              and acme/widgets#8, and deletes no branch\n",
+            "asked for the end of J-4/1 as event 16 (already recorded under this key): h1 is told to \
+             end it. Its job starts again by itself, and the death does not count\n",
+            &format!(
+                "revoked h1 as event 17 (already recorded under this key): ended with it: J-4/1, \
+                 J-5/2. Their jobs start again on another host\n{}\nh1 alone reported the usage of \
+                 claude/a. Without a report nothing is launched on it, so enrol a host with \
+                 --usage-probe claude/a\n",
+                out_of_reach("h1")
+            ),
             "removed the dep of T-3 on T-2 as event 13 (already recorded under this key)\n",
             "set T-3 from P3 to P1 as event 16 (already recorded under this key): it is number 1 of \
              2 in the queue: no host has a slot\n",
@@ -2223,7 +2281,11 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
          the surgery gets a new bug\n"
     );
     assert_eq!(plain.unwrap(), "closed S-2 as resolved, event 15\n");
-    assert_eq!(detailed.unwrap(), "closed S-2 as escalated, event 15\n");
+    assert_eq!(
+        detailed.unwrap(),
+        "closed S-2 as escalated, event 15. It takes back the unstick of T-3, T-5, which had not \
+         started\n"
+    );
     let opened = |same_as: &str| pb::SurgeryOpenRequest {
         idempotency_key: "k1".into(),
         reason: "no launch".into(),
@@ -2282,4 +2344,139 @@ async fn the_surgeries_are_in_their_list_and_in_the_status() {
     );
     let empty = none.cli(&["surgery", "list"]).await.unwrap();
     assert_eq!(empty, "no surgery so far\n");
+}
+
+#[tokio::test]
+async fn a_run_is_killed_with_the_surgery_that_was_typed() {
+    let core = serve().await;
+    let kill = |attempt| {
+        let head = ["--idem-key", "k1", "attempt", "kill", attempt];
+        [&head[..], &["--reason", "it hangs"]].concat()
+    };
+
+    let sent = [&kill("J-4/1")[..], &["--surgery", "S-2"]].concat();
+    let sent = core.cli(&sent).await.unwrap();
+    let not_sent = core.cli(&kill("J-5/1")).await.unwrap();
+
+    assert_eq!(
+        sent,
+        "asked for the end of J-4/1 as event 16: h1 is told to end it. Its job starts again by \
+         itself, and the death does not count\n"
+    );
+    assert_eq!(
+        not_sent,
+        "asked for the end of J-5/1 as event 16: it had not been sent to a host, so it ended at \
+         once. Its job starts again by itself, and the death does not count\n"
+    );
+    let killed = |attempt: &str, surgery: &str| pb::AttemptKillRequest {
+        idempotency_key: "k1".into(),
+        attempt: attempt.into(),
+        surgery_id: surgery.into(),
+        reason: "it hangs".into(),
+    };
+    assert_eq!(
+        core.requests(),
+        [
+            format!("{:?}", killed("J-4/1", "S-2")),
+            format!("{:?}", killed("J-5/1", "")),
+        ]
+    );
+}
+
+const END_RUNS: &str = "for p in /proc/[0-9]*; do timeout -s KILL 1 grep -sqz \
+     '^FC_ATTEMPT=<work_root>:' $p/environ && kill -9 ${p#/proc/}; done";
+
+fn out_of_reach(host: &str) -> String {
+    format!(
+        "The core cannot reach {host} any more. A run that is still there goes on and can push, \
+         also after the end of its daemon. To end it, enrol the machine under a new name, and start \
+         its daemon with that name, the new token and the same state_dir. Or stop the daemon and \
+         run this there, with the work_root of its daemon.toml: {END_RUNS}"
+    )
+}
+
+/// The command that the answer of a revoke gives, in the shell of a person.
+#[test]
+fn the_command_for_a_revoked_host_ends_the_runs_of_its_daemon_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = |name: &str| dir.path().join(name).display().to_string();
+    let run = |marker: String| {
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("30").env("FC_ATTEMPT", marker).spawn().unwrap()
+    };
+    let mut its_own = run(format!("{}:J-1/a1", root("work")));
+    let mut of_another = run(format!("{}:J-1/a1", root("work-2")));
+
+    let command = END_RUNS.replace("<work_root>", &root("work"));
+    std::process::Command::new("bash")
+        .args(["-c", &command])
+        .status()
+        .unwrap();
+
+    let other_goes_on = of_another.try_wait().unwrap().is_none();
+    of_another.kill().unwrap();
+    of_another.wait().unwrap();
+    // By itself it ends after 30 s, with no signal.
+    assert_eq!(its_own.wait().unwrap().signal(), Some(9));
+    assert!(other_goes_on);
+}
+
+#[tokio::test]
+async fn a_revoked_host_is_told_with_its_runs_and_its_usage_reports() {
+    let core = serve().await;
+    let revoke = |host| {
+        [
+            "--idem-key",
+            "k1",
+            "host",
+            "revoke",
+            host,
+            "--reason",
+            "old",
+        ]
+    };
+
+    let of_a_surgery = [&revoke("h1")[..], &["--surgery", "S-2"]].concat();
+    let busy = core.cli(&of_a_surgery).await.unwrap();
+    let idle = core.cli(&revoke("h2")).await.unwrap();
+    let last = core.cli(&revoke("h3")).await.unwrap();
+
+    assert_eq!(
+        busy,
+        format!(
+            "revoked h1 as event 17: ended with it: J-4/1, J-5/2. Their jobs start again on another \
+             host\n{}\nh1 alone reported the usage of claude/a. Without a report nothing is \
+             launched on it, so enrol a host with --usage-probe claude/a\n",
+            out_of_reach("h1")
+        )
+    );
+    assert_eq!(
+        idle,
+        format!(
+            "revoked h2 as event 17: no run was on it\n{}\n",
+            out_of_reach("h2")
+        )
+    );
+    assert_eq!(
+        last,
+        format!(
+            "revoked h3 as event 17: ended with it: J-6/1\n{}\nNo host is left, so nothing can \
+             run until one is enrolled\n",
+            out_of_reach("h3")
+        )
+    );
+    let revoked = |host: &str, surgery: &str| pb::HostRevokeRequest {
+        idempotency_key: "k1".into(),
+        host_id: host.into(),
+        surgery_id: surgery.into(),
+        reason: "old".into(),
+    };
+    assert_eq!(
+        core.requests(),
+        [
+            format!("{:?}", revoked("h1", "S-2")),
+            format!("{:?}", revoked("h2", "")),
+            format!("{:?}", revoked("h3", "")),
+        ]
+    );
 }

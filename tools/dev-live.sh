@@ -98,6 +98,16 @@ tier() {
   printf '[[tiers.%s]]\nruntime = "claude-cli"\nmodel = "opus"\npool = "subscription"\n' "$1"
 }
 
+# The line of core.toml that says where the bug of a surgery goes: the repository of
+# this checkout.
+factory_repo() {
+  local url
+  url=$(git -C "$root" remote get-url origin)
+  url=${url%.git}
+  url=${url/://}
+  printf 'factory_repo = "%s/%s"\n' "$(basename "$(dirname "$url")")" "$(basename "$url")"
+}
+
 write_configs() {
   umask 077
   local name
@@ -113,6 +123,7 @@ database_url = "$(cat "$live/pg/url")"
 tls_dir = "$live/tls"
 poll_fast_ms = 20000
 required_checks = ["checks"]
+$(factory_repo)
 
 [github]
 backend = "http"
@@ -137,6 +148,10 @@ EOF
   elif ! grep -q '^actor = "user"' "$live/core.toml"; then
     echo "core.toml has no token of the user, so nobody can set a STOP. Add this and restart the core:"
     token_entry user user.token
+  fi
+  if ! grep -q '^factory_repo = ' "$live/core.toml"; then
+    echo "core.toml does not say where the bug of a surgery goes, so no surgery can be opened. Add this above the first [section] and restart the core:"
+    factory_repo
   fi
   for name in complex frontier; do
     if ! grep -q "^\[\[tiers\.$name\]\]" "$live/core.toml"; then

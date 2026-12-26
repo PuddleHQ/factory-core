@@ -282,8 +282,7 @@ async fn a_head_that_moves_during_its_review_lands_on_the_verdict_of_the_new_one
         status.contains("alert pr-refused")
     })
     .await;
-    let unstick = ["task", "unstick", "T-1", "--reason", "somebody pushed"];
-    rig.h.cli(&unstick).await.unwrap();
+    rig.h.unstick("T-1", "somebody pushed").await;
     rig.started(false, 2).await;
     say(&worker, &result_line(&moved));
     rig.started(true, 2).await;
