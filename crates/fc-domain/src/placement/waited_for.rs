@@ -73,6 +73,8 @@ fn rows_of(binding: Binding) -> BTreeSet<TaskId> {
         Binding::AreaCap { running, .. } => running,
         Binding::Backoff { .. }
         | Binding::Needs { .. }
+        // Its end is no row's, but that of a milestone.
+        | Binding::Milestone { .. }
         // The pace holds no repair, so the one before it needs no exemption.
         | Binding::Repair { .. }
         | Binding::Stop { .. }

@@ -3,14 +3,21 @@
 
 use super::{Board, Candidate};
 use crate::binding::Waiter;
+use crate::ids::GoalId;
 use crate::model::Priority;
-use crate::state::Task;
+use crate::state::{State, Task};
+use std::collections::BTreeSet;
 
 /// The place of a candidate in the launch queue. The lowest goes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SortKey {
     band: Band,
+    /// The place of its milestone in the sequence. Work without a goal has the place of the
+    /// current one, and in the bands before `Rest` the place says nothing.
+    milestone: usize,
     priority: Priority,
+    /// Work on a goal that is under way goes first.
+    goal_not_started: bool,
     /// The sequence number of the event that created the row, which a
     /// relaunch keeps.
     created_seq: u64,
@@ -52,11 +59,17 @@ impl<'a> Board<'a> {
     /// that created it (F5-J1).
     pub(super) fn sort_key(&self, candidate: &Candidate<'_>) -> SortKey {
         let id = candidate.waiter();
-        let of_row = |row: &Task| SortKey {
-            band: self.band(row),
-            priority: row.priority,
-            created_seq: row.created_seq,
-            id,
+        let of_row = |row: &Task| {
+            let band = self.band(row);
+            let of_goal = self.state.milestone_of(row).map(|(place, _)| place);
+            SortKey {
+                band,
+                milestone: self.place_in(band, of_goal),
+                priority: row.priority,
+                goal_not_started: row.goal.is_some_and(|goal| !self.started.contains(&goal)),
+                created_seq: row.created_seq,
+                id,
+            }
         };
         match candidate {
             Candidate::Row(row) => of_row(row),
@@ -65,16 +78,26 @@ impl<'a> Board<'a> {
                     return of_row(row);
                 }
                 let priority = self.state.priority_of(taskless);
+                let band = match priority {
+                    Priority::P0 => Band::P0,
+                    Priority::P1 | Priority::P2 | Priority::P3 => Band::Rest,
+                };
                 SortKey {
-                    band: match priority {
-                        Priority::P0 => Band::P0,
-                        Priority::P1 | Priority::P2 | Priority::P3 => Band::Rest,
-                    },
+                    band,
+                    milestone: self.place_in(band, None),
                     priority,
+                    goal_not_started: false,
                     created_seq: job.job_id.0,
                     id,
                 }
             }
+        }
+    }
+
+    fn place_in(&self, band: Band, of_goal: Option<usize>) -> usize {
+        match band {
+            Band::P0 | Band::AsP0 | Band::Small => 0,
+            Band::Rest => of_goal.unwrap_or_else(|| self.state.current_milestone()),
         }
     }
 
@@ -94,4 +117,18 @@ impl<'a> Board<'a> {
     fn is_small(&self, row: &Task) -> bool {
         row.goal.is_none() && !row.footprint.area.is_empty() && self.small.contains(&&row.class())
     }
+}
+
+/// The goals of which a row was ever launched.
+pub(super) fn started(state: &State) -> BTreeSet<GoalId> {
+    let was_launched = |row: &Task| {
+        let mut jobs = row.jobs.iter().filter_map(|id| state.jobs.get(id));
+        jobs.any(|job| !job.attempts.is_empty())
+    };
+    let of_goals = state
+        .tasks
+        .values()
+        .filter_map(|row| Some((row.goal?, row)));
+    let started = of_goals.filter(|(_, row)| was_launched(row));
+    started.map(|(goal, _)| goal).collect()
 }

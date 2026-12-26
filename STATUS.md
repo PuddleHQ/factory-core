@@ -98,7 +98,7 @@ The numbers 148, 157 and 162 are issues. #153 and #171 were this file.
 
 ### In work
 
-`master` has `RULES_VERSION` 38, `STATE_VERSION` 58 and `PROTOCOL_MINOR` 4. The worktrees are in
+`master` has `RULES_VERSION` 38, `STATE_VERSION` 59 and `PROTOCOL_MINOR` 4. The worktrees are in
 `~/repos/factory-core-wt/`. The branches below exist on this machine alone.
 
 Heads and verdicts change by the hour. `git log -1 <branch>` gives the head, and the last lines of `progress.md` that name
@@ -108,7 +108,8 @@ the part give the verdict.
 |---|---|---|
 | U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk. It takes the next free STATE | `replace-ruling`, `mwe/replace-u2-next` | review |
 | U3a of unit 11 | `replace-ruling`, `mwe/replace-u3a` | the build goes on |
-| R4 of unit 16: the record of a surgery | `recovery`, `mwe/recovery-r4` | the build goes on after R3 |
+| R5 of unit 16: the commands that need a surgery | `recovery`, `mwe/recovery-r5` | review |
+| G3 of unit 12: a goal can be changed and withdrawn | `goals`, `mwe/goals-3` | the build goes on |
 
 A worktree with `review` in its name belongs to a reviewer. `live-trial` holds the data of the trial of 2026-12-23.
 
@@ -206,7 +207,6 @@ To run one: `tools/dev-live.sh` starts a local instance, and starts its core aga
 | 9 | the direct merge for a repo without a merge queue. Unit 19 |
 | 10 | a pass costs time for every task, and the state is written whole twice for each input and only grows. Unit 18 |
 | 13 | on a repo that does not require `review`, a pushed head whose checks pass before the next poll can merge unattested |
-| 27 | a `done` edge into a milestone that has not started holds the active milestone, and nothing refuses it. Settle it before the milestone filter of unit 12 |
 | 32 | two waits hold a milestone and are not in flow 11's list. For units 12 and 15 |
 | 40 | when something outside keeps turning auto-merge on, the core turns it off at every poll and raises no alert |
 | 41 | a task that every host rejects is placed again every 15 s, with no cap and no alert |
@@ -317,6 +317,7 @@ says "keep", the driver recommends the default. Ask 1 to 7 first.
 | 19 | Which push service and which outside check tell the user that the machine is off? ([flow 8](docs/flows/flow-08-recovery.md#open-questions), as is 20) | none. The user is looking into it | needs the user |
 | 20 | Who starts the driver when its session has ended? | the user | keep |
 | 21 | Three smaller ones in [flow 11](docs/flows/flow-11-generators-goals.md#open-questions): the time of the quality review, a goal that is built already, and known faults at the end of a milestone | as written there | keep |
+| 22 | Is the release run (unit 15) built directly after goals? Until it exists no milestone can end, so only the first one is ever worked on ([flow 11 §8.1](docs/flows/flow-11-generators-goals.md#81-states)) | yes | **yes** |
 
 **Decided:** a hard STOP holds every launch, repairs too (2026-12-25, under [Decided](#decided)).
 

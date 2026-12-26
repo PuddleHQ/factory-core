@@ -1,0 +1,216 @@
+//! A wait that never ends (F4-J22): a row keeps a milestone and waits for a row of a later
+//! one. The later row launches once the milestone is `done`, and the milestone waits for the
+//! first row. The refusal of a command and the alert read the one answer here.
+
+use crate::event::EventBody;
+use crate::goal::{Milestone, MilestoneState};
+use crate::ids::{MilestoneId, TaskId};
+use crate::model::{Alert, AlertKind, Subject};
+use crate::payload::TaskCreated;
+use crate::placement::Taken;
+use crate::rules::edges;
+use crate::state::{Refused, State, Task};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
+
+/// The ways in which one row waits for another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ways {
+    /// What a command is refused for. The pull request that holds a file is paid work, and
+    /// it may still merge.
+    Edges,
+    EdgesAndFiles,
+}
+
+/// One row waits for another, directly.
+#[derive(Debug, Clone, Copy)]
+struct Wait<'a> {
+    row: TaskId,
+    on: TaskId,
+    /// The file that `on` holds. `None` for an edge.
+    file: Option<&'a str>,
+}
+
+/// A row that never starts.
+#[derive(Debug)]
+struct Stuck<'a> {
+    /// The milestone that waits for the row.
+    keeps: MilestoneId,
+    /// The first step on a shortest way to the later row.
+    wait: Wait<'a>,
+    later: TaskId,
+    later_milestone: MilestoneId,
+}
+
+impl State {
+    /// The milestone that cannot end before the row does, with its place in the sequence.
+    /// Flow 11 §8.1 has the list of what keeps one.
+    fn kept_milestone(&self, row: &Task) -> Option<(usize, &Milestone)> {
+        let of_goal = self.milestone_of(row);
+        of_goal.filter(|(_, m)| m.state != MilestoneState::Done)
+    }
+
+    /// Every unstarted row that keeps a milestone and waits for an unstarted row of a later
+    /// one, over any number of unstarted rows.
+    ///
+    /// The search goes back from the later rows, so its cost does not grow with the length
+    /// of the ways, and no circle holds it.
+    fn stuck_behind_later_milestones(&self, ways: Ways) -> Vec<Stuck<'_>> {
+        let rows = self.tasks.values().filter(|row| row.state.is_unstarted());
+        let rows: Vec<&Task> = rows.collect();
+        let held: Vec<(usize, MilestoneId, TaskId)> = rows
+            .iter()
+            .filter_map(|row| {
+                let (place, milestone) = self.awaited_milestone(row)?;
+                Some((place, milestone.milestone_id, row.task_id))
+            })
+            .collect();
+        // The usual case, and this runs in every pass.
+        if held.is_empty() {
+            return Vec::new();
+        }
+        let mut keepers: BTreeMap<usize, Vec<(MilestoneId, TaskId)>> = BTreeMap::new();
+        for row in &rows {
+            if let Some((place, milestone)) = self.kept_milestone(row) {
+                let of_place = keepers.entry(place).or_default();
+                of_place.push((milestone.milestone_id, row.task_id));
+            }
+        }
+        let waits = self.waits_by_what_they_wait_on(&rows, ways);
+        let mut stuck = Vec::new();
+        for (place, keepers) in keepers {
+            let later = held.iter().filter(|(at, ..)| *at > place);
+            let nearest = nearest(&waits, later.map(|(_, milestone, row)| (*row, *milestone)));
+            stuck.extend(keepers.into_iter().filter_map(|(keeps, row)| {
+                let (wait, later, later_milestone) = *nearest.get(&row)?;
+                Some(Stuck {
+                    keeps,
+                    wait,
+                    later,
+                    later_milestone,
+                })
+            }));
+        }
+        stuck
+    }
+
+    /// The edges before the files.
+    fn waits_by_what_they_wait_on<'a>(
+        &'a self,
+        rows: &[&'a Task],
+        ways: Ways,
+    ) -> BTreeMap<TaskId, Vec<Wait<'a>>> {
+        let edges = rows.iter().flat_map(|row| {
+            let on = self.unmet_deps(row).into_iter();
+            on.map(|on| (on, row.task_id, None))
+        });
+        let mut waits: Vec<(TaskId, TaskId, Option<&str>)> = edges.collect();
+        if ways == Ways::EdgesAndFiles {
+            let taken = Taken::of(self);
+            // No file holds a repair.
+            for row in rows.iter().filter(|row| row.fix_of.is_none()) {
+                let held = taken.held_against(row);
+                waits.extend(held.map(|it| (it.holder, row.task_id, Some(it.file))));
+            }
+        }
+        let mut by_what: BTreeMap<TaskId, Vec<Wait<'a>>> = BTreeMap::new();
+        for (on, row, file) in waits {
+            by_what.entry(on).or_default().push(Wait { row, on, file });
+        }
+        by_what
+    }
+
+    /// Refuses a new task that would wait for a later milestone than the one it keeps.
+    pub(crate) fn can_start_before_later_milestones(&self, e: &TaskCreated) -> Result<(), Refused> {
+        // Maintenance keeps no milestone.
+        if e.goal.is_none() {
+            return Ok(());
+        }
+        let mut after = self.clone();
+        after.apply_next(&EventBody::TaskCreated(e.clone()));
+        // An edge to a task that handed its work on goes to the task that has it now.
+        loop {
+            let moved = edges::moves(&after);
+            if moved.is_empty() {
+                break;
+            }
+            for body in &moved {
+                after.apply_next(body);
+            }
+        }
+        let stuck = after.stuck_behind_later_milestones(Ways::Edges);
+        match stuck.iter().find(|stuck| stuck.wait.row == e.task_id) {
+            Some(stuck) => Err(Refused(format!(
+                "{} would never start: it waits for {}",
+                e.task_id,
+                stuck.words()
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The step on a shortest way from each row to one of `later`, with that one and its
+/// milestone.
+fn nearest<'a>(
+    waits: &BTreeMap<TaskId, Vec<Wait<'a>>>,
+    later: impl Iterator<Item = (TaskId, MilestoneId)>,
+) -> BTreeMap<TaskId, (Wait<'a>, TaskId, MilestoneId)> {
+    let mut found = BTreeMap::new();
+    let mut open: VecDeque<_> = later.map(|(row, of)| (row, row, of)).collect();
+    while let Some((at, later, milestone)) = open.pop_front() {
+        for wait in waits.get(&at).into_iter().flatten() {
+            if let Entry::Vacant(new) = found.entry(wait.row) {
+                new.insert((*wait, later, milestone));
+                open.push_back((wait.row, later, milestone));
+            }
+        }
+    }
+    found
+}
+
+impl Stuck<'_> {
+    fn words(&self) -> String {
+        let Self {
+            keeps,
+            wait: Wait { row, on, file },
+            later,
+            later_milestone,
+        } = self;
+        let first = match file {
+            Some(file) => format!("{file}, which the pull request of {on} holds"),
+            None => on.to_string(),
+        };
+        let then = if on == later {
+            String::new()
+        } else {
+            format!(", and through {on} for {later}")
+        };
+        format!(
+            "{first}{then}. {later} is of {later_milestone}, which cannot start before {keeps} is \
+             done, and {keeps} cannot be done before {row} is"
+        )
+    }
+}
+
+/// One alert for each such row. The core removes no edge: only the one who set it knows
+/// whether the work is needed.
+pub(crate) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let stuck = state.stuck_behind_later_milestones(Ways::EdgesAndFiles);
+    stuck.into_iter().map(|stuck| {
+        let Wait { row, on, .. } = stuck.wait;
+        let remove = match state.can_remove_dep(row, on) {
+            Ok(()) => format!("`core task remove-dep {row} {on}`, "),
+            Err(_) => String::new(),
+        };
+        Alert {
+            kind: AlertKind::DepLaterMilestone,
+            subject: Subject::Task { task_id: row },
+            detail: format!(
+                "it waits for {}. What ends the wait: {remove}both goals in one milestone, or a \
+                 `core task drop` of one of the tasks",
+                stuck.words()
+            ),
+        }
+    })
+}

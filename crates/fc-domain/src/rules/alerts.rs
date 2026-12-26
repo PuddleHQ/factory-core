@@ -13,6 +13,7 @@ use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
 use crate::landing::{may_arm, owns, requires_review};
+use crate::later_milestone;
 use crate::model::{
     Alert, AlertKind, BlockedReason, Effect, JobState, LandingState, PoolState, PrecheckRule,
     RejectReason, RulingRef, Subject, TaskState, TasklessWork, Tier,
@@ -805,6 +806,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(review_mismatches(state));
     out.extend(fill::alerts(state));
     out.extend(edges::alerts(state));
+    out.extend(later_milestone::alerts(state));
     out.extend(irreversible_in_force(state));
     out.extend(judges::alerts(state));
     out.extend(investigator::alerts(state));

@@ -163,6 +163,14 @@ fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
             // A job needs no decision.
             Waiter::Job { .. } => true,
         },
+        Binding::Milestone { .. } => match waiter {
+            Waiter::Task { task_id } => {
+                let row = state.tasks.get(&task_id);
+                row.and_then(|row| state.milestone_hold(row)).as_ref() != Some(binding)
+            }
+            // A job has no goal.
+            Waiter::Job { .. } => true,
+        },
         // Whether a run would help the pull request is for the walk to say too.
         Binding::Repair { .. }
         | Binding::Stop { .. }
@@ -199,13 +207,15 @@ fn idle(state: &State) -> Option<Alert> {
 mod tests {
     use super::*;
     use crate::decide::step;
-    use crate::ids::{JobId, TaskId, Timestamp};
+    use crate::goal::{ExitCheck, GoalSource, Proceed};
+    use crate::ids::{GoalId, JobId, MilestoneId, TaskId, Timestamp};
     use crate::model::{
         Footprint, JobOutcome, Priority, ReviewSubject, RuntimeChoice, TaskKind, TaskSource,
         TaskState, Taskless, TasklessWork, Tier, TransitionCause, Until, Work,
     };
     use crate::payload::{
-        JobCreated, JobFinished, TaskCreated, TaskStateChanged, TickClock, TickTrigger,
+        GoalCreated, JobCreated, JobFinished, MilestoneCreated, TaskCreated, TaskStateChanged,
+        TickClock, TickTrigger,
     };
     use crate::rules::alerts;
     use crate::state::Hold;
@@ -411,5 +421,49 @@ mod tests {
             let expected = violated.then(|| violation(Subject::Task { task_id: TaskId(2) }));
             assert_eq!(raised, Vec::from_iter(expected), "{binding:?}");
         }
+    }
+
+    /// GL-1 is in M-2, behind M-1.
+    #[test]
+    fn a_milestone_on_record_is_a_violation_once_the_row_does_not_wait_for_it() {
+        let milestone = |n: u64| {
+            EventBody::MilestoneCreated(MilestoneCreated {
+                milestone_id: MilestoneId(n),
+                name: "a milestone".into(),
+                after: None,
+                proceed: Proceed::Release,
+            })
+        };
+        let goal = EventBody::GoalCreated(GoalCreated {
+            goal_id: GoalId(1),
+            name: "a goal".into(),
+            repo: "acme/widgets".into(),
+            milestone: MilestoneId(2),
+            spec_ids: vec![],
+            acceptance: vec![],
+            exit_check: ExitCheck::Agent,
+            source: GoalSource::Driver,
+        });
+        let mut state = folded(&[milestone(1), milestone(2), goal, row(1), job(9)]);
+        let waits_for = |n: u64| Binding::Milestone {
+            goal_id: GoalId(1),
+            milestone_id: MilestoneId(n),
+        };
+        let mut violated = |waiter, of: Option<GoalId>, recorded: u64| {
+            state.tasks.get_mut(&TaskId(1)).unwrap().goal = of;
+            state.apply_next(&EventBody::QueueHeld(QueueHeld {
+                subject: waiter,
+                binding: waits_for(recorded),
+            }));
+            alerts(&state).any(|alert| alert == violation(waiter.into()))
+        };
+        let task_id = TaskId(1);
+        let of_the_row = Waiter::Task { task_id };
+
+        assert!(!violated(of_the_row, Some(GoalId(1)), 2));
+        assert!(violated(of_the_row, Some(GoalId(1)), 3));
+        assert!(violated(of_the_row, None, 2));
+        let job_id = JobId(9);
+        assert!(violated(Waiter::Job { job_id }, Some(GoalId(1)), 2));
     }
 }

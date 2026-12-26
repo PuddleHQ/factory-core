@@ -477,34 +477,40 @@ fn surgeries_on_a_bug_and_on_the_row_that_took_it_over_get_one_bug() {
     sim.assert_replays();
 }
 
-/// Both bugs have ended when the core looks for surgeries that no run read.
+/// One pass ends both bugs, and no run read the surgery that was added to each.
 #[test]
 fn surgeries_on_two_bugs_get_one_bug_each() {
     let mut sim = Sim::ready();
     for same_as in [None, None, Some(1), Some(2)] {
         open(&mut sim, same_as);
     }
-    let runs = [sim.current(1), sim.current(2)];
-    for run in runs {
-        sim.start(run);
+    // A row with a live run cannot be dropped.
+    for bug in [1, 2] {
+        sim.input(death(sim.current(bug), Cause::Network));
     }
 
-    sim.state.apply(&Event {
-        seq: sim.state.last_seq + 1,
-        recorded_at: sim.state.now,
-        actor: Actor::Driver,
-        idem_key: None,
-        body: finish_with(runs[0]),
-    });
-    let ended = sim.input(finish_with(runs[1]));
+    for bug in [1, 2] {
+        sim.state.apply(&Event {
+            seq: sim.state.last_seq + 1,
+            recorded_at: sim.state.now,
+            actor: Actor::Driver,
+            idem_key: None,
+            body: EventBody::TaskDropRequested(TaskDropRequested {
+                task_id: TaskId(bug),
+                reason: "known".into(),
+            }),
+        });
+    }
+    let ended = sim.tick();
 
-    let done = TaskState::Done { finished_by: None };
-    assert!(ended.contains(&changed(
-        1,
-        TaskState::Running,
-        done,
-        TransitionCause::Finish
-    )));
+    let before = |bug: u64| {
+        format!(
+            " T-{bug} was about the same fault. It ended before a run of it could read of this \
+             surgery, so look at what it did first."
+        )
+    };
+    let new = [bug_after(3, 3, &before(1)), bug_after(4, 4, &before(2))];
+    assert_eq!(of_surgeries(ended), new);
     assert_eq!(bugs(&sim), [1, 2, 3, 4]);
 }
 

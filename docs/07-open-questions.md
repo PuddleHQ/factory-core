@@ -1316,6 +1316,14 @@ Four questions are the user's. They are the
 [open questions of flow 4](flows/flow-04-scheduling.md#open-questions), each with what the
 code does until the answer.
 
+### Goals, with the code, 2026-12-26
+
+Unit 12 settled F11-J34 to F11-J39 and F4-J105 while it was built. The user has seen none of them. One narrows
+something that is confirmed:
+
+- **F11-J37, on J34 and round 7** (goals cite spec requirement ids, and each id exists once in the spec). A goal with a
+  spec id is refused until a unit reads the spec. The event has the field already.
+
 ### The review job, before the code, 2026-12-23
 
 The `review` job of unit 8 of the [build plan](../STATUS.md#unit-8-in-order) was planned

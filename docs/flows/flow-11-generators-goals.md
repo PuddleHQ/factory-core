@@ -743,11 +743,12 @@ When the last milestone is `done`, the alert `no-next-milestone` asks the driver
 for the next one. The factory keeps doing maintenance work.
 
 **Built** (2026-12-26): the first milestone that is not `done` becomes `active` in the pass that
-makes it so (`rules/milestones.rs`). **`releasing` comes with the release run** (**judgment**,
+makes it so (`rules/milestones.rs`), and the rows of a later one wait. **`releasing` comes with the release run** (**judgment**,
 F11-J34). Until then a milestone stays `active` when its goals are closed, and takes new ones.
 Nothing could end `releasing` before the release run exists, so the first milestone would
 take no goals and let no later one start. The user's guard holds either way: no milestone ends
-without a release run that passed.
+without a release run that passed. **The price:** until unit 15 builds the release run, only the first
+milestone is ever worked on. A goal of a later one waits, also when nothing else is left to do.
 
 **A decision *holds a milestone*** while the milestone cannot become `done` before the
 decision is settled (**judgment**, F11-J33). The guards above give three ways, and this
@@ -1030,8 +1031,8 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
   and a release row. The refusal of a hold across a milestone and the sort of "Most
   blocking" read it.
 - **F11-J34** (2026-12-26): a milestone enters `releasing` only once the release run is built. Until
-  then it stays `active` and takes goals. Rejected: the state without the run, because it would stop all
-  goal work after the first milestone.
+  then it stays `active` and takes goals. The price is that only the first milestone is ever worked on until
+  unit 15. Rejected: the state without the run, because it would stop all goal work after the first milestone.
 - **F11-J35** (2026-12-26): a new milestone goes to the end, or directly behind the one that it names. It
   never goes before the current one. Rejected: a number for the place, because an event would then have to
   renumber the others.
@@ -1046,7 +1047,8 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
   and the exit check read all criteria in one page and answer each. A goal with more is several goals.
 - **F11-J39** (2026-12-26): the goal that a drafter names in a row of an option stays a text in the event. Drafts
   that were posted before goals had ids can hold any words there. A goal that nobody made means the maintenance
-  lane ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)) and refuses no draft.
+  lane ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)) and refuses no draft. Until the rows of an option
+  take goals (part G4 of unit 12), the core ignores the name of a goal that exists too, and the row is maintenance.
 
 ## Open questions
 

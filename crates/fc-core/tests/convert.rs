@@ -3469,8 +3469,16 @@ fn a_long_surgery_takes_no_other_one_out() {
     for n in 1..=4 {
         assert!(cut.contains(&format!("\n- S-{n} ")), "S-{n}");
     }
-    let share = 30 * 1024 / 4 - 1;
+    let share = 30 * 1024 / 4;
     let from = cut.find("- S-4 ").unwrap();
     let to = cut.find("\n- S-3 ").unwrap();
     assert!((share - 40..=share).contains(&(to - from)), "{}", to - from);
+
+    // Three surgeries of 30 KiB together, and one byte more.
+    let full = text(3, 30_393);
+    let from = full.find("- S-3 ").unwrap();
+    let to = full.find("\n\n## Questions").unwrap();
+    assert_eq!(to - from + 1, 30 * 1024);
+    assert!(!full.contains(" bytes cut]"));
+    assert_eq!(text(3, 30_394).matches(" bytes cut]\n").count(), 1);
 }

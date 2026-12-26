@@ -15,11 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// whose pull request somebody merged into another branch: nothing of it is on
 /// its way to the integration branch while it waits for a person (F6-J186).
 #[derive(Debug, Default)]
-pub(super) struct Taken<'a> {
-    /// The lowest holder of each path.
-    files: BTreeMap<(&'a RepoName, &'a str), TaskId>,
-    /// The lowest holder of every file of the repo.
-    repos: BTreeMap<&'a RepoName, TaskId>,
+pub(crate) struct Taken<'a> {
+    /// The holders of each path.
+    files: BTreeMap<(&'a RepoName, &'a str), BTreeSet<TaskId>>,
+    /// The holders of every file of the repo.
+    repos: BTreeMap<&'a RepoName, BTreeSet<TaskId>>,
     /// The rows with an open pull request. They hold files and wait for none,
     /// so no two rows wait for each other.
     open_prs: BTreeSet<TaskId>,
@@ -30,7 +30,7 @@ pub(super) struct Taken<'a> {
 
 /// A path that a row names and another row holds.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Shared<'a> {
+pub(crate) struct Shared<'a> {
     pub file: &'a str,
     pub holder: TaskId,
     /// The holder has it only because nobody knows the files of its pull
@@ -39,7 +39,7 @@ pub(super) struct Shared<'a> {
 }
 
 impl<'a> Taken<'a> {
-    pub(super) fn of(state: &'a State) -> Self {
+    pub(crate) fn of(state: &'a State) -> Self {
         let mut taken = Self::default();
         for record in state.landings.iter().filter(|record| record.is_open()) {
             let Some(task) = reviews::row(state, record) else {
@@ -86,21 +86,23 @@ impl<'a> Taken<'a> {
     /// The first path of the row, in sort order, that another row holds, with
     /// the lowest holder.
     pub(super) fn file_of(&self, task: &'a Task) -> Option<Shared<'a>> {
-        if self.open_prs.contains(&task.task_id) {
-            return None;
-        }
-        let of_the_repo = self.repos.get(&task.repo);
-        literal_files(task)
-            .filter_map(|file| {
-                let of_the_file = self.files.get(&(&task.repo, file));
-                let holder = of_the_file.into_iter().chain(of_the_repo).min()?;
-                Some(Shared {
-                    file,
-                    holder: *holder,
-                    files_unknown: of_the_file != Some(holder),
-                })
+        self.held_against(task).min()
+    }
+
+    /// Every path of the row that another row holds, once for each holder.
+    pub(crate) fn held_against(&self, task: &'a Task) -> impl Iterator<Item = Shared<'a>> {
+        let waits = !self.open_prs.contains(&task.task_id);
+        let files = literal_files(task).filter(move |_| waits);
+        files.flat_map(|file| {
+            let of_the_file = self.files.get(&(&task.repo, file));
+            let of_the_repo = self.repos.get(&task.repo);
+            let holders = of_the_file.into_iter().chain(of_the_repo).flatten();
+            holders.map(move |holder| Shared {
+                file,
+                holder: *holder,
+                files_unknown: of_the_file.is_none_or(|known| !known.contains(holder)),
             })
-            .min()
+        })
     }
 
     /// The `running` rows of the row's area in its repo. None for a row without
@@ -119,9 +121,8 @@ impl<'a> Taken<'a> {
     }
 }
 
-fn hold<K: Ord>(taken: &mut BTreeMap<K, TaskId>, key: K, by: TaskId) {
-    let holder = taken.entry(key).or_insert(by);
-    *holder = by.min(*holder);
+fn hold<K: Ord>(taken: &mut BTreeMap<K, BTreeSet<TaskId>>, key: K, by: TaskId) {
+    taken.entry(key).or_default().insert(by);
 }
 
 /// The files that the row names to change. A glob names none: it would hold back

@@ -46,6 +46,7 @@ fn waiting_row<'a>(state: &State, task: &'a Task) -> Option<Waiting<'a>> {
     let filter = backoff(state, not_before)
         .or_else(|| unmet_deps(state, task))
         .or_else(|| unmet_needs(state, task))
+        .or_else(|| state.milestone_hold(task))
         .or_else(|| repair_holds::hold(state, task));
     Some(Waiting {
         candidate: Candidate::Row(task),

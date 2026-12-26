@@ -87,7 +87,8 @@ pub(super) fn surgeries(state: &State, task: &Task) -> Option<String> {
     if known.iter().map(String::len).sum::<usize>() > PART_MAX {
         let share = (PART_MAX / known.len()).max(SURGERY_MIN);
         for one in &mut known {
-            link::cut(one, share - 1);
+            // The note of a cut is shorter than the room that it gets, so a line end fits.
+            link::cut(one, share);
             if !one.ends_with('\n') {
                 one.push('\n');
             }
