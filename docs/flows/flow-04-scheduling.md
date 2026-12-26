@@ -120,6 +120,10 @@ The first line that fits applies, and again if it fits the new task too:
   option, in one `task.dep_changed`. The row waits until each of them is done. It gets no edge to one that waits for the row
   itself, and keeps those to the others. When one of them has lost its work, `dep-dropped` names that one. An edge to any other
   task whose work went to one of them, as a repair or a duplicate, follows that one alone.
+- **An edge to a row of a replaced ruling** (built 2026-12-26, **judgment**, F4-J102). The `done` edge moves to every row of the option that
+  applies now, whatever the state of the old row. A row that names replaced rulings of two decisions gives the rows of both.
+  Its copy, and the row that it was split off from, come before that and are not built
+  ([flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling)). A fix row belongs to no ruling, because it follows its pull request.
 - **A move that would close a cycle** removes the edge instead. The other task
   already waits for this row, so this row cannot wait for it.
   - Only a move can close a cycle. A new row cannot, because no row waits for it yet
@@ -153,15 +157,19 @@ The first line that fits applies, and again if it fits the new task too:
   `running` row is taken: a row with no live attempt whose PR had a failed review of its current
   head and no verdict on it ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). A
   `running` fixer row with no live attempt is taken too (F6-J164), and so is a `running` row whose PR
-  somebody merged into another branch than the integration branch (F6-J186). Who may use it is
+  somebody merged into another branch than the integration branch (F6-J186), and one of a replaced ruling whose
+  PR the core gave up opening or can no longer read (F2-J164). Who may use it is
   [open question 2](#open-questions). Built.
 - **What a drop meets on its way** (**judgment**, F4-J44).
   - A row whose PR the core still opens is refused until `core status` shows that PR. Then the
     answer can name what it closes (F6-J145). When the core gave up opening it, the refusal names
     `core effect retry`. Once a new job of the row started, that request holds the row no more (F6-J189).
+    A row of a replaced ruling is taken as soon as the core gave up, without a retry, and when no open PR of it can be read (F2-J164). A PR that turns up later is closed.
   - Another `running` row that waits on its PR is refused, because the PR can still land.
     A close on GitHub does not help: the row then launches in the same pass when a host has
     room.
+  - A close does help for a `running` row of a replaced ruling. The core then drops it, and the refusal
+    says so ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row), F2-J164).
   - A PR that somebody closed and opened again holds the row too (**judgment**, F4-J45). The
     close took it from the row, so `core status` does not show it, and the refusal names it.
     One that is opened again after the drop stays open. The core does not review or arm it.
@@ -561,6 +569,7 @@ waits for its end.
 - The wait ends with the launch. It also ends without one, and the core then records
   `task.unstick_cancelled` with the reason:
   - the row no longer needs the command, for example because its PR merged [S];
+  - another option replaced the one that the row was for (F2-J164);
   - the surgery that the request names was closed, with any outcome (`surgery-closed`). That
     is also how the driver takes a request back
     ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)).
@@ -1450,6 +1459,10 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   remove the edge when one of them closes a circle, because the row would then start before the other work is there. A circle of
   successors is looked for along every task of an option. One task that leads out of it is not enough,
   because the edges to the others would go round for ever.
+- **F4-J102** (2026-12-26, builds the third line of the table of §2): the line of a replaced ruling comes after `finished_by` and
+  after a duplicate, as the table has it. So an edge first goes to the row that went on with the work, and from there to the new
+  option. The alert `dep-dropped` names the old option, because the row can still run or be `done`, and "it ended" would
+  then be wrong. Rejected: to leave an edge to a `done` row met, because its work is undone (F4-J19).
 
 All are reversible defaults.
 

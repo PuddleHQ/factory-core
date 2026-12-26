@@ -774,6 +774,55 @@ fn a_row_can_wait_for_a_task_that_is_open_or_done_and_for_no_dropped_one() {
             "option A, row r1: the dep \"T-1\" has ended without its work, and no other task does it"
         )
     );
+    // T-1 did the work of option A of D-9, and option B replaced that.
+    let undone = |sim: &mut Sim| {
+        does_the_work_of_an_old_option(sim, 1);
+        assert_eq!(sim.task_state(1), TaskState::Done { finished_by: None });
+    };
+    assert_eq!(
+        refusal_of(undone).as_deref(),
+        Some(
+            "option A, row r1: the dep \"T-1\" worked for an option that another one replaced, and \
+             no task does its work now"
+        )
+    );
+    // T-2 did, and T-1 had left its work to T-2.
+    let left_to_it = |sim: &mut Sim| {
+        sim.start_row(without_area(1));
+        does_the_work_of_an_old_option(sim, 2);
+        let reason = DropReason::DuplicateOf { task_id: TaskId(2) };
+        let to = TaskState::Dropped { reason };
+        sim.input(changed(1, TaskState::Running, to, TransitionCause::Hold));
+    };
+    assert_eq!(
+        refusal_of(left_to_it).as_deref(),
+        Some(
+            "option A, row r1: the dep \"T-1\" left its work to a task of an option that another \
+             one replaced, and no task does it now"
+        )
+    );
+}
+
+/// T-`n` is done for the default A of D-9, and option B, which has no rows, replaced that.
+fn does_the_work_of_an_old_option(sim: &mut Sim, n: u64) {
+    sim.input(EventBody::DecisionRaised(DecisionRaised {
+        subject: None,
+        ..question("D-9")
+    }));
+    let options = [option("A", "easy"), option("B", "easy")];
+    sim.input(drafted("D-9", 1, &options));
+    sim.input(defaulted("D-9", 1, "A"));
+    let of_a = TaskCreated {
+        rulings: vec![RulingRef {
+            decision_id: "D-9".into(),
+            ruling_no: 1,
+        }],
+        ..without_area(n)
+    };
+    let at = sim.start_row(of_a);
+    let payload = worker_payload(&json!({"outcome": "finish"}));
+    sim.input(result(at, payload, None));
+    sim.input(answered("D-9", 1, "B", Person::User));
 }
 
 /// F2-J19 and F2-J78. A mark took the default A back, so only the user can answer,

@@ -225,13 +225,15 @@ pub(super) fn due<'s>(state: &'s State, record: &'s LandingRecord) -> Result<Due
     }
     let ladder = Ladder::of(state, &record.pr);
     let told = |why: String| {
-        let way_out = state.can_unstick(owner.task_id).map_or_else(
-            |_| String::new(),
-            |()| {
+        let way_out = match state.can_unstick(owner.task_id) {
+            Ok(()) => {
                 let owner = owner.task_id;
                 format!(". `core task unstick {owner} --reason <text>` starts a run of {owner}")
-            },
-        );
+            }
+            Err(_) => state
+                .starts_no_new_run(owner)
+                .map_or_else(String::new, |old| format!(". {old}")),
+        };
         let (head, tried) = (&record.head_sha, ladder.tried());
         format!("{head} after {tried}: {why}{way_out}")
     };

@@ -38,6 +38,7 @@ impl State {
             fundamental: None,
             irreversible: None,
             ruling: None,
+            replaced: vec![],
             holds: vec![],
             dates: Dates {
                 raised: now,

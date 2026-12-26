@@ -605,11 +605,11 @@ fn a_task_that_ended_or_waits_for_the_decision_cannot_be_waited_for() {
         ),
         (
             7,
-            "T-7 has ended, and T-8 goes on with its work. Name that one".to_owned(),
+            "T-8 goes on with the work of T-7. Name that one".to_owned(),
         ),
         (
             9,
-            "T-9 has ended, and T-8 goes on with its work. Name that one".to_owned(),
+            "T-8 goes on with the work of T-9. Name that one".to_owned(),
         ),
         (
             10,

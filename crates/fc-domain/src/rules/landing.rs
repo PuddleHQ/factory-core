@@ -1,6 +1,6 @@
 //! PR linking, the lander, computed `done` and cleanup (flow 6; flow 1 §2).
 
-use super::{Batch, redesign};
+use super::{Batch, old_rulings, redesign};
 use crate::event::EventBody;
 use crate::ids::{HostId, PrRef, TaskId};
 use crate::landing::{
@@ -31,8 +31,18 @@ pub(super) fn transition(task: &Task, to: TaskState, cause: TransitionCause) -> 
 /// somebody opens again after that stays open (F6-J141).
 pub(super) fn closes(state: &State, task: &Task, reason: CloseReason) -> Batch {
     let linked = task.prs.iter().filter_map(|pr| state.landing(pr));
-    let open = linked.filter(|record| record.is_open());
-    closes_these(state, task.task_id, open, reason)
+    // Nothing of a replaced ruling lands, also not what somebody opened again.
+    let is_old = state.is_of_a_replaced_ruling(task);
+    let lost = redesign::prs(state, task).filter(|it| is_old && !task.prs.contains(&it.pr));
+    let open = linked.chain(lost).filter(|record| record.is_open());
+    let open: Vec<&LandingRecord> = open.collect();
+    let told = open
+        .iter()
+        .filter_map(|it| old_rulings::closes(state, task, it));
+    let told: Batch = told.collect();
+    let mut out = closes_these(state, task.task_id, open.into_iter(), reason);
+    out.extend(told);
+    out
 }
 
 /// Asks for the close of these PRs, but for one that a live row links as well.

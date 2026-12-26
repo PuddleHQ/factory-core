@@ -14,8 +14,8 @@ use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
 use crate::landing::{may_arm, owns, requires_review};
 use crate::model::{
-    Alert, AlertKind, BlockedReason, JobState, LandingState, PoolState, PrecheckRule, RejectReason,
-    RulingRef, Subject, TaskState, TasklessWork, Tier,
+    Alert, AlertKind, BlockedReason, Effect, JobState, LandingState, PoolState, PrecheckRule,
+    RejectReason, RulingRef, Subject, TaskState, TasklessWork, Tier,
 };
 use crate::placement::{Board, Candidate};
 use crate::state::{Attempt, AttemptState, GivenUp, Job, LandingRecord, Owner, Repo, Stall, State};
@@ -249,7 +249,7 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             subject: Subject::Pr {
                 pr: record.pr.clone(),
             },
-            detail: record.unreadable.clone()?,
+            detail: with_the_way_out(state, record.task_id, record.unreadable.as_ref()?),
         })
     })
 }
@@ -274,6 +274,16 @@ fn unlisted_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     late.filter(move |record| waiting.contains(&record.pr.repo))
         .filter_map(|record| {
             let task_id = record.task_id;
+            let after_a_close = if state.replaced_in_words(task_id).is_some() {
+                format!("After a close on GitHub the core drops {task_id}")
+            } else {
+                format!(
+                    "While {task_id} is not running, `core task drop {task_id} --reason <text>` \
+                     closes the pull request and ends the task. After a close on GitHub {task_id} \
+                     runs again, unless it is blocked or paused. It can run before the others, and \
+                     a new pull request of the same size holds the repo again"
+                )
+            };
             Some(Alert {
                 kind: AlertKind::PrFilesUnknown,
                 subject: Subject::Pr {
@@ -282,13 +292,9 @@ fn unlisted_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 detail: format!(
                     "GitHub has not shown since {} which files it changes, so every task of the \
                      repo that names a file waits until it merges. If it changes more than 3,000 \
-                     files, GitHub never shows them. A close lets the others go on. While \
-                     {task_id} is not running, `core task drop {task_id} --reason <text>` closes \
-                     the pull request and ends the task. After a close on GitHub {task_id} runs \
-                     again, unless it is blocked or paused. It can run before the others, and a \
-                     new pull request of the same size holds the repo again. If the reads failed, \
-                     the core tries again by itself. A restart reads them at once, but not while \
-                     GitHub's rate limit is on",
+                     files, GitHub never shows them. A close lets the others go on. {after_a_close}. \
+                     If the reads failed, the core tries again by itself. A restart reads them at \
+                     once, but not while GitHub's rate limit is on",
                     record.files_unknown_since?.0
                 ),
             })
@@ -356,11 +362,17 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
             )
         };
         let way_out = match &task.state {
-            TaskState::Running if refusal.rule == PrecheckRule::P1 => format!(
-                ". `core task unstick {0} --reason <text>` starts a run of {0}, which goes on from \
-                 that head",
-                task.task_id
-            ),
+            TaskState::Running if refusal.rule == PrecheckRule::P1 => {
+                let unstick = || {
+                    format!(
+                        "`core task unstick {0} --reason <text>` starts a run of {0}, which goes \
+                         on from that head",
+                        task.task_id
+                    )
+                };
+                let way_out = state.starts_no_new_run(task).unwrap_or_else(unstick);
+                format!(". {way_out}")
+            }
             TaskState::Running => String::new(),
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap | BlockedReason::NotReproducible { .. },
@@ -393,15 +405,28 @@ fn refused_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
 
 /// A pull request that somebody merged into another branch, for as long as
 /// `unstick` takes its row (F6-J186). The core does not know whether the work is
-/// to be there alone, so a person says how it goes on.
+/// to be there alone, so a person says how it goes on. A row of a replaced ruling
+/// does not go on, and a drop is all that is left.
 fn prs_merged_elsewhere(state: &State) -> impl Iterator<Item = Alert> + '_ {
     let merged = |record: &&LandingRecord| record.state == LandingState::MergedElsewhere;
     state.landings.iter().filter(merged).filter_map(|record| {
         let task = state.tasks.get(&record.task_id)?;
-        let waits = task.prs.contains(&record.pr) && state.can_unstick(task.task_id).is_ok();
+        let old = state.starts_no_new_run(task);
+        let takes_a_command = match old {
+            Some(_) => state.can_drop(task.task_id),
+            None => state.can_unstick(task.task_id),
+        };
+        let waits = task.prs.contains(&record.pr) && takes_a_command.is_ok();
         let base = &record.observation.as_ref().filter(|_| waits)?.base;
         let branch = &state.repos.get(&record.pr.repo)?.integration_branch;
         let task_id = task.task_id;
+        let way_out = old.unwrap_or_else(|| {
+            format!(
+                "`core task unstick {task_id} --reason <text>` starts a run that brings the work to \
+                 `{branch}` with a new pull request. `core task drop {task_id} --reason <text>` \
+                 ends {task_id}, if the work belongs on `{base}` alone"
+            )
+        });
         Some(Alert {
             kind: AlertKind::PrMergedElsewhere,
             subject: Subject::Pr {
@@ -409,10 +434,7 @@ fn prs_merged_elsewhere(state: &State) -> impl Iterator<Item = Alert> + '_ {
             },
             detail: format!(
                 "it was merged into `{base}` and not into `{branch}`, so {task_id} is not done. The \
-                 core leaves that merge as it is. `core task unstick {task_id} --reason <text>` \
-                 starts a run that brings the work to `{branch}` with a new pull request. `core \
-                 task drop {task_id} --reason <text>` ends {task_id}, if the work belongs on \
-                 `{base}` alone"
+                 core leaves that merge as it is. {way_out}"
             ),
         })
     })
@@ -423,15 +445,24 @@ fn prs_merged_elsewhere(state: &State) -> impl Iterator<Item = Alert> + '_ {
 /// something else holds it (F6-J94). The alert ends once GitHub queues it. The
 /// first of the two also ends while the core would not arm the head again.
 fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
-    let owned = |record: &&LandingRecord| {
-        let task = state.tasks.get(&record.task_id);
-        task.is_some_and(|task| owns(task, &record.pr))
-    };
-    state.landings.iter().filter(owned).filter_map(|record| {
+    state.landings.iter().filter_map(|record| {
+        let task = state.tasks.get(&record.task_id)?;
+        if !owns(task, &record.pr) {
+            return None;
+        }
         let subject = Subject::Pr {
             pr: record.pr.clone(),
         };
         let head = &record.head_sha;
+        let way_out = state.starts_no_new_run(task).map_or_else(
+            || {
+                format!(
+                    ", or get a new head with `core task unstick {} --reason <text>`",
+                    task.task_id
+                )
+            },
+            |old| format!(". {old}"),
+        );
         let why = match record.stall()? {
             Stall::PassedOver => {
                 may_arm(state, record)?.ok()?;
@@ -455,6 +486,7 @@ fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                     alert.kind == AlertKind::PrNotQueued
                         && alert.subject == subject
                         && alert.detail.starts_with(&said)
+                        && alert.detail.ends_with(&way_out)
                 };
                 if let Some(alert) = state.alerts.iter().find(stands) {
                     return Some(alert.clone());
@@ -469,10 +501,7 @@ fn unqueued_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
         Some(Alert {
             kind: AlertKind::PrNotQueued,
             subject,
-            detail: format!(
-                "{why}, or get a new head with `core task unstick {} --reason <text>`",
-                record.task_id
-            ),
+            detail: format!("{why}{way_out}"),
         })
     })
 }
@@ -532,10 +561,18 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
             },
             subject: failing.effect.subject(),
             detail: match failing.given_up {
-                Some(GivenUp { at, .. }) => format!(
-                    "{} (given up at {}; `core effect retry --reason <text>` tries it again): {}",
-                    failing.effect, at.0, failing.reason
-                ),
+                Some(GivenUp { at, .. }) => {
+                    let why = if let Effect::OpenPr { task_id, .. } = &failing.effect {
+                        with_the_way_out(state, *task_id, &failing.reason)
+                    } else {
+                        failing.reason.clone()
+                    };
+                    format!(
+                        "{} (given up at {}; `core effect retry --reason <text>` tries it again): \
+                         {why}",
+                        failing.effect, at.0
+                    )
+                }
                 None if failing.effect.is_disarm() => format!(
                     "{}, and until then GitHub can merge the head: {}",
                     failing.effect, failing.reason
@@ -543,6 +580,19 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 None => format!("{}: {}", failing.effect, failing.reason),
             },
         })
+}
+
+/// Why the core cannot open or read a pull request, and how a person ends its row when
+/// that is of a replaced ruling. While a run works on the branch the reason stands alone,
+/// because no drop is taken before that ends.
+fn with_the_way_out(state: &State, task_id: TaskId, reason: &str) -> String {
+    let row = state.tasks.get(&task_id);
+    let at_rest = row.filter(|row| !row.state.is_terminal() && state.writer_of(row).is_none());
+    let way_out = at_rest.and_then(|row| state.starts_no_new_run(row));
+    way_out.map_or_else(
+        || reason.to_owned(),
+        |way_out| format!("{}. {way_out}", reason.trim_end_matches('.')),
+    )
 }
 
 /// A job that cannot start because the core gets no token for it, until it has
@@ -566,19 +616,27 @@ fn jobs_without_a_token(state: &State) -> impl Iterator<Item = Alert> + '_ {
 /// A head that gets no more reviews (F6-J34).
 fn unjudged_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
     let spent = |record: &&LandingRecord| reviews::due(state, record) == Err(NoReview::Spent);
-    state.landings.iter().filter(spent).map(|record| Alert {
-        kind: AlertKind::PrUnjudged,
-        subject: Subject::Pr {
-            pr: record.pr.clone(),
-        },
-        detail: format!(
-            "{}: at least {} counted deaths in its failed reviews. Get a new head with `core task \
-             unstick {task_id} --reason <text>`, or end the task with `core task drop {task_id} \
-             --reason <text>`, which closes the PR",
-            record.head_sha,
-            knobs::REVIEW_DEATHS_MAX,
-            task_id = record.task_id
-        ),
+    state.landings.iter().filter(spent).map(|record| {
+        let owner = state.tasks.get(&record.task_id);
+        let old = owner.and_then(|owner| state.starts_no_new_run(owner));
+        let way_out = old.unwrap_or_else(|| {
+            format!(
+                "Get a new head with `core task unstick {0} --reason <text>`, or end the task with \
+                 `core task drop {0} --reason <text>`, which closes the PR",
+                record.task_id
+            )
+        });
+        Alert {
+            kind: AlertKind::PrUnjudged,
+            subject: Subject::Pr {
+                pr: record.pr.clone(),
+            },
+            detail: format!(
+                "{}: at least {} counted deaths in its failed reviews. {way_out}",
+                record.head_sha,
+                knobs::REVIEW_DEATHS_MAX
+            ),
+        }
     })
 }
 

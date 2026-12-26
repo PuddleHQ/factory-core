@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The rows of the first option in force that nothing carries yet, what carries it,
 /// and the end of the task that they replace. The mark in the same batch keeps the
 /// rule from doing it twice.
-/// An option that replaced another one gets its rows here too: what becomes of
-/// the old ones is flow 2 §7, which is not built.
+/// An option that replaced another one gets its rows here too. The rows of the old one end
+/// after that, in [`super::old_rulings`].
 pub(crate) fn rulings(state: &State) -> Batch {
     let mut decisions = state.decisions.values();
     let uncarried = decisions.find_map(|decision| {

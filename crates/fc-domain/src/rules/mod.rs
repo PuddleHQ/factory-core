@@ -33,6 +33,7 @@ pub(crate) mod hosts;
 pub(crate) mod investigator;
 pub(crate) mod judges;
 pub(crate) mod landing;
+pub(crate) mod old_rulings;
 mod raise;
 pub(crate) mod redesign;
 pub(crate) mod repair_holds;
@@ -88,6 +89,9 @@ pub(crate) const RULES: &[Rule] = &[
     attempts::not_started,
     attempts::token_requests,
     drops::drops,
+    // As soon as a row is unstarted, whatever made it so, and before anything reads what
+    // it waits for.
+    old_rulings::drops,
     landing::duplicates,
     landing::pr_links,
     // Before the owner of a closed pull request goes back to the queue, and

@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 56;
+pub const STATE_VERSION: u32 = 57;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -1800,7 +1800,7 @@ impl State {
     /// get its `review` status (F6-J44), whose head's last review failed
     /// (F6-J34), or whose PR somebody merged into another branch (F6-J186). It
     /// needs a task with no live attempt, since the new job writes the task's
-    /// branch (G11).
+    /// branch (G11), and one that no replaced ruling is behind (F2-J164).
     ///
     /// The condition holds when the command is recorded and again when its
     /// job is placed: a waiting unstick does not outlive it.
@@ -1848,7 +1848,7 @@ impl State {
             let mut landings = task.prs.iter().filter_map(|pr| self.landing(pr));
             landings.any(|landing| reviews::has_failed(self, landing))
         };
-        match &task.state {
+        let clears = match &task.state {
             TaskState::Blocked {
                 reason: BlockedReason::RelaunchCap,
             } => Ok(()),
@@ -1874,6 +1874,10 @@ impl State {
                  blocked with a red, conflicting, queue-failed, refused or unqueued PR, or \
                  one that was merged into another branch"
             ))),
-        }
+        };
+        clears.and_then(|()| match self.starts_no_new_run(task) {
+            Some(why) => Err(Refused(why)),
+            None => Ok(()),
+        })
     }
 }

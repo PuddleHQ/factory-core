@@ -77,6 +77,9 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
         .map(|(task_id, dep, _)| Alert {
             kind: AlertKind::DepDropped,
             subject: Subject::Task { task_id },
-            detail: format!("{dep} ended, and no task does its work"),
+            detail: match state.replaced_in_words(dep) {
+                Some(option) => format!("{dep} was for {option}, and no task does its work"),
+                None => format!("{dep} ended, and no task does its work"),
+            },
         })
 }
