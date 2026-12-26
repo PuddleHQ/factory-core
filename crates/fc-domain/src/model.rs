@@ -1778,6 +1778,8 @@ pub enum AlertKind {
     /// A follow-up was dropped with the option that its task was for. It can report
     /// something that has nothing to do with that option (flow 2 §7.1).
     FollowUpsDropped,
+    /// A task was dropped, and others had ended as a duplicate of it (F4-J107).
+    DuplicatesDropped,
     /// The core closed a pull request with a task of an option that another one replaced,
     /// and a person can want it (flow 2 §7.1).
     PrClosed,
@@ -1805,7 +1807,7 @@ impl AlertKind {
     /// Whether the alert stands for a condition that holds over time and is
     /// cleared when it ends (`rules/alerts.rs`). The others report one
     /// occurrence and stay, but for those on a host, on a job (F6-J58) and on a
-    /// decision (F2-J42).
+    /// decision (F2-J42), and for `duplicates-dropped` (F4-J107).
     #[must_use]
     pub fn clears(self) -> bool {
         match self {
@@ -1848,6 +1850,7 @@ impl AlertKind {
             | Self::DecisionDraftFailed
             | Self::DecisionDefaultTooLarge
             | Self::FollowUpsDropped
+            | Self::DuplicatesDropped
             | Self::PrClosed => false,
         }
     }

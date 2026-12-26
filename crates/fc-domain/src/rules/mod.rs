@@ -22,6 +22,7 @@ pub(crate) mod carry;
 pub(crate) mod dispatch;
 pub(crate) mod drafts;
 pub(crate) mod drops;
+mod duplicates;
 pub(crate) mod edges;
 pub(crate) mod effects;
 pub(crate) mod fill;
@@ -63,7 +64,7 @@ pub(crate) type Rule = fn(&State) -> Batch;
 /// it misses.
 ///
 /// After a raise the same test asks for a new recording.
-pub const RULES_VERSION: u32 = 39;
+pub const RULES_VERSION: u32 = 40;
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another

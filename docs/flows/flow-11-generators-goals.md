@@ -568,6 +568,8 @@ withdrawal does. No command records either yet. Nothing makes a goal `closing` o
   alert `follow-ups-dropped` names it with its title, as for a replaced option ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row)).
 - **What waits for a dropped row** over a `done` edge raises `dep-dropped`, which names the goal, until a
   person removes the edge. An `ended` edge is met.
+- **A row of no goal or of another one that ended as a duplicate** of a dropped row is named by `duplicates-dropped`
+  (F4-J107).
 - **A question about a dropped row** follows [flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision):
   the redesign of the driver closes as `original-dropped`, and that of the user stays open.
 

@@ -4,7 +4,7 @@
 //! it.
 
 use super::investigator::in_quotes;
-use super::{Batch, cancelled_jobs, landing, redesign};
+use super::{Batch, cancelled_jobs, duplicates, landing, redesign};
 use crate::decision::{Decision, Ruling, listed, quoted};
 use crate::event::EventBody;
 use crate::goal::GoalState;
@@ -158,7 +158,8 @@ pub(super) fn dropped(state: &State, row: &Task) -> Option<Batch> {
     let batch = std::iter::once(ended)
         .chain(cancelled_jobs(state, row))
         .chain(landing::closes(state, row, CloseReason::Dropped))
-        .chain(told(state, row));
+        .chain(told(state, row))
+        .chain(duplicates::told_of_the_drop(state, row));
     Some(batch.collect())
 }
 

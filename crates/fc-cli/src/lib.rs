@@ -104,8 +104,10 @@ pub enum HostCommand {
         usage_probe: Option<String>,
     },
     /// Take a host out for good, one that keeps breaking its runs. They end and
-    /// start again on another host, and its token opens nothing any more. To use
-    /// the machine again, enrol it under another name.
+    /// start again on another host, but the core drops the task of a run that nobody
+    /// wants any more, as one of a withdrawn goal or of a replaced option. The token
+    /// of the host opens nothing any more. To use the machine again, enrol it under
+    /// another name.
     Revoke {
         host: String,
         /// The open surgery that this belongs to, such as S-3: `core surgery open`
@@ -121,7 +123,8 @@ pub enum HostCommand {
 #[derive(Debug, Subcommand)]
 pub enum AttemptCommand {
     /// End a run that is stuck. Its job starts again with a new run, and the
-    /// death does not count.
+    /// death does not count. A task that nobody wants any more, as one of a withdrawn
+    /// goal or of a replaced option, is dropped in place of a new run.
     Kill {
         /// Its job and its number, such as J-41/2, as `core status` shows it.
         attempt: String,

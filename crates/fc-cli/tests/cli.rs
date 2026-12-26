@@ -1194,12 +1194,15 @@ async fn a_retried_command_says_it_was_recorded_before() {
             "dropped T-3 as event 12 (already recorded under this key): the core closes acme/widgets#7 \
              and acme/widgets#8, and deletes no branch\n",
             "asked for the end of J-4/1 as event 16 (already recorded under this key): h1 is told to \
-             end it. Its job starts again by itself, and the death does not count\n",
+             end it. Its job starts again by itself, and the death does not count. If nobody wants \
+             its task any more, as when its goal was withdrawn or its option replaced, the core \
+             drops the task instead\n",
             &format!(
                 "revoked h1 as event 17 (already recorded under this key): ended with it: J-4/1, \
-                 J-5/2. Their jobs start again on another host\n{}\nh1 alone reported the usage of \
-                 claude/a. Without a report nothing is launched on it, so enrol a host with \
-                 --usage-probe claude/a\n",
+                 J-5/2. Their jobs start again on another host. If nobody wants the task of one any \
+                 more, as when its goal was withdrawn or its option replaced, the core drops that \
+                 task instead\n{}\nh1 alone reported the usage of claude/a. Without a report nothing \
+                 is launched on it, so enrol a host with --usage-probe claude/a\n",
                 out_of_reach("h1")
             ),
             "removed the dep of T-3 on T-2 as event 13 (already recorded under this key)\n",
@@ -2361,12 +2364,15 @@ async fn a_run_is_killed_with_the_surgery_that_was_typed() {
     assert_eq!(
         sent,
         "asked for the end of J-4/1 as event 16: h1 is told to end it. Its job starts again by \
-         itself, and the death does not count\n"
+         itself, and the death does not count. If nobody wants its task any more, as when its goal \
+         was withdrawn or its option replaced, the core drops the task instead\n"
     );
     assert_eq!(
         not_sent,
         "asked for the end of J-5/1 as event 16: it had not been sent to a host, so it ended at \
-         once. Its job starts again by itself, and the death does not count\n"
+         once. Its job starts again by itself, and the death does not count. If nobody wants its \
+         task any more, as when its goal was withdrawn or its option replaced, the core drops the \
+         task instead\n"
     );
     let killed = |attempt: &str, surgery: &str| pb::AttemptKillRequest {
         idempotency_key: "k1".into(),
@@ -2445,8 +2451,10 @@ async fn a_revoked_host_is_told_with_its_runs_and_its_usage_reports() {
         busy,
         format!(
             "revoked h1 as event 17: ended with it: J-4/1, J-5/2. Their jobs start again on another \
-             host\n{}\nh1 alone reported the usage of claude/a. Without a report nothing is \
-             launched on it, so enrol a host with --usage-probe claude/a\n",
+             host. If nobody wants the task of one any more, as when its goal was withdrawn or its \
+             option replaced, the core drops that task instead\n{}\nh1 alone reported the usage of \
+             claude/a. Without a report nothing is launched on it, so enrol a host with \
+             --usage-probe claude/a\n",
             out_of_reach("h1")
         )
     );
