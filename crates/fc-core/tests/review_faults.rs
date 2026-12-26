@@ -54,19 +54,6 @@ fn is_alive(pid: &str) -> bool {
     std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|env| !env.is_empty())
 }
 
-/// The processes of any attempt of this daemon.
-fn processes_of(work_root: &Path) -> Vec<String> {
-    let marker = format!("FC_ATTEMPT={}:", work_root.display());
-    let is_of_one = |pid: &String| {
-        let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-        env.split(|b| *b == 0)
-            .any(|var| var.starts_with(marker.as_bytes()))
-    };
-    let all = std::fs::read_dir("/proc").unwrap().flatten();
-    let pids = all.map(|entry| entry.file_name().to_string_lossy().into_owned());
-    pids.filter(is_of_one).collect()
-}
-
 fn reviews(state: &State) -> Vec<&Job> {
     let jobs = state.jobs.values();
     jobs.filter(|job| job.kind() == JobKind::Review).collect()

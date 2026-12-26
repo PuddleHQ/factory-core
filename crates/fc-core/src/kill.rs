@@ -46,11 +46,13 @@ const PR_POINTS: &[&str] = &[
 pub fn known() -> Vec<String> {
     let kinds = [
         JobKind::Worker,
+        JobKind::Fixer,
         JobKind::Research,
         JobKind::Review,
         JobKind::DecisionDrafter,
         JobKind::Judge,
         JobKind::Investigator,
+        JobKind::RedInvestigator,
     ];
     let of_jobs = kinds.into_iter().flat_map(|kind| {
         JOB_POINTS

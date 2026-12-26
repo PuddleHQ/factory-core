@@ -226,8 +226,8 @@ when the log names no failed test.
    on the first and fail on the second within 30 s, which is sooner than a test
    gives up a wait. A later failure proves it when the first took at most half
    that time. A mutant that makes a loop endless is proven this way. Both times
-   leave out the build of the workspace, which `daemon_e2e` and `review_faults` of
-   `fc-core` otherwise do in their own time. The first build in a target folder is never in a
+   leave out the build of the workspace, which `daemon_e2e`, `review_faults` and
+   `decision_faults` of `fc-core` otherwise do in their own time. The first build in a target folder is never in a
    test's time (`.config/nextest.toml`): on a slow CI runner it ran past the 300 s of a test, on the
    unmutated tree (2026-12-26).
 2. A mutant that passes them alone was caught by the load. It runs once more
@@ -271,7 +271,7 @@ runner, `prlimit --data`, with `mutants_memory_mib` of `scripts/check.sh`.
 - `ulimit -v` does not fit. It counts reserved address space, of which the
   same tests take up to 1.3 GiB.
 - The compiler is outside the limit, because it needs more (1.5 GiB for `rustc`).
-  The build that `daemon_e2e` and `review_faults` start themselves lifts it.
+  The build that `daemon_e2e`, `review_faults` and `decision_faults` start themselves lifts it.
 - The limit holds for one process. It does not count files in a `/tmp` that is
   memory, and it does not stop a mutant that starts processes without end.
 - A local run has more tests at once: one per core for each of `MUTANTS_JOBS`

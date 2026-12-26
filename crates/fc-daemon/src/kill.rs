@@ -10,14 +10,18 @@ pub const ENV: &str = "FC_KILL_AT";
 /// The kind of a job that judges a head, as `Assign.kind` names it.
 pub const REVIEW: &str = "review";
 
-/// Every value of `FC_KILL_AT`, so a typo in a test is caught. The runs of a
-/// worker pass the same places and are not hit.
+/// Every value of `FC_KILL_AT`, so a typo in a test is caught. A run of another
+/// kind passes the same places and is not hit.
 pub const POINTS: &[&str] = &[
     "review:placement-after-fetch",
     "review:accept-before-spawn",
     "review:turn-after-spool",
     "review:result-after-spool",
     "review:cleanup-half-done",
+    "worker:placed-before-accept",
+    "worker:accept-before-spawn",
+    "decision-drafter:placed-before-accept",
+    "decision-drafter:accept-before-spawn",
 ];
 
 fn armed_point() -> Option<&'static str> {

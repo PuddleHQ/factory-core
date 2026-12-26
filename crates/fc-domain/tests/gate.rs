@@ -12,6 +12,7 @@
 mod common;
 use common::decisions::*;
 use common::drafts::*;
+use common::gate_model::{Seen, decision_of};
 use common::{
     Dice, Sim, config_with_complex, decide_with_defaults, names, step_with_defaults, task,
 };
@@ -814,130 +815,7 @@ fn a_new_draft_is_tried_again_after_one_that_was_too_large() {
     assert_eq!(d1(&sim.state).state, DecisionState::Defaulted);
 }
 
-// ---------- a second model beside the gate ----------
-
-/// What the log says of one decision, by the words of flow 2 §5 and not by those
-/// of the code.
-#[derive(Debug, Default)]
-struct Seen {
-    ordered: u32,
-    entries: BTreeMap<u32, Value>,
-    verdicts: BTreeMap<u32, (JudgmentId, String, Option<String>)>,
-    /// A judge found an option that no later work can undo.
-    has_irreversible: bool,
-    /// What stands in the way whatever the drafts say: a mark, a hold, the end of
-    /// the decision, and the end of the row that a redesign replaces.
-    in_the_way: BTreeSet<&'static str>,
-}
-
-impl Seen {
-    fn see(&mut self, body: &EventBody) {
-        let stored = body.to_envelope();
-        let payload = &stored.payload;
-        let draft_no = || u32::try_from(payload["draft_no"].as_u64().unwrap()).unwrap();
-        match body.type_name() {
-            "decision.raised" => self.ordered = 1,
-            "decision.redraft_requested" => self.ordered += 1,
-            "decision.posted" => {
-                self.entries.insert(draft_no(), payload["entry"].clone());
-            }
-            "decision.marked_fundamental" | "decision.marked_irreversible" => {
-                self.in_the_way.insert("mark");
-            }
-            "decision.defaulted" | "decision.answered" | "decision.withdrawn"
-            | "decision.closed" => {
-                self.in_the_way.insert("end");
-            }
-            "decision.held" => {
-                self.in_the_way.insert("hold");
-            }
-            "decision.released" => {
-                self.in_the_way.remove("hold");
-                // The task did its work, and a new draft is made from that.
-                self.ordered += u32::from(payload["outcome"] == "done");
-            }
-            "decision.carried" | "decision.deferred" => {}
-            other => panic!("the model does not know {other}"),
-        }
-    }
-
-    fn judge(&mut self, judgment: &JudgmentRecorded) {
-        if let Judged::DecisionDefault {
-            subject,
-            verdict,
-            rated,
-            irreversible_options,
-            ..
-        } = &judgment.judged
-        {
-            self.has_irreversible |= !irreversible_options.is_empty();
-            let word = |value: Value| value.as_str().map(str::to_owned);
-            let said = word(json!(verdict)).unwrap();
-            let verdict = (judgment.judgment_id, said, word(json!(rated)));
-            self.verdicts.insert(subject.draft_no, verdict);
-        }
-    }
-
-    /// Whether the id of an option is all that stands in the way of a default.
-    fn waits_for_an_id(&mut self) -> bool {
-        let has_one = std::mem::take(&mut self.has_irreversible);
-        let is_allowed = self.allowed().is_some();
-        self.has_irreversible = has_one;
-        has_one && is_allowed
-    }
-
-    /// The draft, the option and the judgment of the default that the flow allows.
-    fn allowed(&self) -> Option<(u32, String, Option<JudgmentId>)> {
-        if !self.in_the_way.is_empty() || self.has_irreversible {
-            return None;
-        }
-        let newest = self.entries.get(&self.ordered)?;
-        let recommended = |entry: &Value| {
-            let options = entry["options"].as_array().unwrap().iter();
-            let mut options = options.filter(|option| option["id"] == entry["recommended"]);
-            options.next().unwrap().clone()
-        };
-        let mut was_fundamental = BTreeSet::new();
-        for (draft_no, entry) in &self.entries {
-            for option in entry["options"].as_array().unwrap() {
-                if !option["irreversible_class"].is_null() {
-                    return None;
-                }
-                if option["reversibility"] == "fundamental" {
-                    was_fundamental.insert(option["id"].to_string());
-                }
-            }
-            let chosen = recommended(entry);
-            if was_fundamental.contains(&chosen["id"].to_string()) {
-                return None;
-            }
-            let needs_a_judge = chosen["reversibility"] == "moderate";
-            let rated = self.verdicts.get(draft_no).map(|(_, _, rated)| rated);
-            let is_the_users = matches!(
-                rated,
-                Some(Some(rated)) if ["fundamental", "irreversible"].contains(&rated.as_str())
-            );
-            if is_the_users || (needs_a_judge && rated.is_none()) {
-                return None;
-            }
-        }
-        let chosen = recommended(newest);
-        let id = chosen["id"].as_str().unwrap().to_owned();
-        if chosen["reversibility"] == "easy" {
-            return Some((self.ordered, id, None));
-        }
-        let (judgment, verdict, _) = &self.verdicts[&self.ordered];
-        (verdict == "agree").then_some((self.ordered, id, Some(*judgment)))
-    }
-}
-
-/// The decision that an event is about.
-fn decision_of(body: &EventBody) -> Option<String> {
-    let payload = body.to_envelope().payload;
-    let is_of_one = body.type_name().starts_with("decision.");
-    let id = payload["decision_id"].as_str()?;
-    is_of_one.then(|| id.to_owned())
-}
+// ---------- the gate beside a second model ----------
 
 struct Walk {
     sim: Sim,

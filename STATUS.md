@@ -2,11 +2,11 @@
 
 This is the handoff file. A fresh session with no other context takes over the driver's work from it.
 
-**Written 2026-12-26, 03:30 (UTC+1), at `master` 68f4159.** Every "now" below means that moment. Pull
+**Written 2026-12-26, 07:30 (UTC+1), at `master` 8fbe18e with the proof of unit 10 on it.** Every "now" below means that moment. Pull
 requests land by the hour, so ask GitHub and `git log` first:
 
 ```
-git fetch && git log --oneline 68f4159..origin/master
+git fetch && git log --oneline 8fbe18e..origin/master
 gh pr list && gh issue list
 git worktree list
 ```
@@ -15,8 +15,8 @@ git worktree list
 flows 2, 4, 8 and 11. Build step 1, the walking skeleton, ran live on 2026-12-20
 ([record](docs/skeleton-run-2026-12-20.md)). The MWE has 24 units:
 
-- **done, 14:** 1 to 9 and 20 to 24;
-- **in work, 3:** 10 (only its proof is left), 11 and 16;
+- **done, 15:** 1 to 10 and 20 to 24;
+- **in work, 2:** 11 and 16;
 - **open, 7:** 12 to 15 and 17 to 19.
 
 **To take over:**
@@ -54,6 +54,7 @@ A unit is done when its pull requests have merged. "Done" says nothing about a l
 | 7 `scheduling` | the whole of flow 4 that needs no later unit: edges, drop, every STOP, overlap, the area cap, pacing, the total order, `core task set-priority` and `core queue` | #37, #38, #46, #50, #52, #60, #87, #111, #115, #120, #122, #125, #130 |
 | 8 `review-job` | the core reviews each head by itself, lands on its own verdict, and closes the pull requests of a task that ended. A fault suite proves it. Issue 13 stays open for a repo that does not require `review` | [the list](#unit-8-in-order) |
 | 9 `fixer-ladder` | the core repairs a pull request that is blocked, red, in conflict or taken out by the merge queue: up to 3 rounds, then an investigator, then a question to a person how the work goes on. Another investigator looks into the deaths of a task at its relaunch cap | #131, #135 to #138, #147, #151, #155, #161, #168 |
+| 10 `decisions` | a worker can ask a question. It is drafted, judged and shown to a person, or to the driver, and the answer starts its tasks. A person can mark, steer or defer it. A proof with deaths of the core and the daemon goes with it. Its [live run](#live-checks-that-nobody-made) needs the user's yes | #139 to #141, #144 to #146, #149, #150, #154, #158, #160, #164 and the proof |
 | 20 `directives` | a worker at its budget (75 turns or 250,000 context tokens) is told once to hand over, instead of dying at its ceiling. The resume-readiness check is not built, because it needs `mechanical` jobs | #134 |
 | 21 `landing-gaps` | the core knows whether auto-merge is on | #39 |
 | 22 `run-end` | a run ends when its runtime exits | #28, #65 |
@@ -64,9 +65,9 @@ Outside the units, the live trial and the reviews led to fixes in landing (#90, 
 #106, #108, #110, #114, #123, #159, #163, #165), in the daemon and the usage probe (#68, #103, #107, #117,
 #118, #133), in the core (#128, #152) and in the gates (#119, #127, #156).
 
-### The pull requests from #147 to #168
+### The pull requests from #147 to #175
 
-The numbers 148, 157 and 162 are issues. #153 was this file.
+The numbers 148, 157 and 162 are issues. #153 and #171 were this file.
 
 | PR | what it did |
 |---|---|
@@ -88,40 +89,41 @@ The numbers 148, 157 and 162 are issues. #153 was this file.
 | #166 | unit 23 |
 | #167 | the boot waits for Postgres, and a gap in the clock of over 2 min restarts the core. The first part of unit 16 |
 | #168 | a task that no repair can save becomes a decision, and the rows of the chosen option take its place. Unit 9 is complete |
+| #169 | `factory-core dump` makes a dump, checks it, and removes only old dumps that the new one contains |
+| #170 | only one core runs on a database, and a core refuses a schema that is newer than its own |
+| #172 | the nightly run tests one part of the mutants each night. Issue 71 stays open until such a run is green |
+| #173 | the workspace is built before the time of a daemon test starts. Four of them had stood still on master for that |
+| #174 | a shard of a pull request's mutants has one crate, and fits in 35 min. The slowest of #175 took 22 |
+| #175 | the first part of unit 11: a task of a replaced option never starts again |
 
 ### In work
 
-`master` has `RULES_VERSION` 38, `STATE_VERSION` 56 and `PROTOCOL_MINOR` 4. The worktrees are in
-`~/repos/factory-core-wt/`. Of the branches below only that of #169 is on GitHub. The others exist on this
-machine alone.
+`master` has `RULES_VERSION` 38, `STATE_VERSION` 57 and `PROTOCOL_MINOR` 4. The worktrees are in
+`~/repos/factory-core-wt/`. The branches below exist on this machine alone.
 
 Heads and verdicts change by the hour. `git log -1 <branch>` gives the head, and the last lines of `progress.md` that name
 the part give the verdict.
 
 | part | worktree and branch | next step |
 |---|---|---|
-| R2 of unit 16, #169: `factory-core dump` makes a dump, checks it, and removes only old dumps that the new one contains | `mwe/recovery-r2-pr` | it lands. `land.sh` was started at 03:16 |
-| R2a and R2b of unit 16: a core refuses a schema that is newer than its own, and only one core runs on a database | `recovery`, `mwe/recovery-r2b` | its pull request, once #169 has a queue commit |
-| nightly run in five parts, one each night (issue 71) | `nightly-shards`, `mwe/nightly-squash` | its pull request, after R2b |
-| U1 of unit 11: a row of a replaced option never starts again. STATE 57 | `mwe/replace-u1` | the review passes, then land |
-| D13 of unit 10, the proof: fault tests and a random walk | `decision-proof`, `mwe/decision-proof-2` | the review passes, then land |
-| U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk | `replace-ruling`, `mwe/replace-u2` | waits for U1, then the build goes on |
-| R3 of unit 16: `factory-core restore` into a new database | `recovery`, `mwe/recovery-4` | review |
-| mutants shards of a pull request that end in about 35 min | `pr-shards`, `mwe/pr-shards` | the build ends, then review |
+| R3 of unit 16: `factory-core restore` into a new database | `recovery`, `mwe/recovery-r3-2` | the fixes after its review, then land |
+| R3b of unit 16: a pass that Postgres leaves without an answer for 120 s ends the core | `recovery`, `mwe/recovery-r3b-2` | the same |
+| U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk. STATE 58 | `replace-ruling`, `mwe/replace-u2-next` | review |
+| U3a of unit 11 | `replace-ruling`, `mwe/replace-u3a` | the build goes on |
+| R4 of unit 16: the record of a surgery | `recovery`, `mwe/recovery-r4` | the build goes on after R3 |
 
 A worktree with `review` in its name belongs to a reviewer. `live-trial` holds the data of the trial of 2026-12-23.
 
 ### The order
 
-1. #169, then R2a with R2b, the nightly run in parts, U1, D13.
-2. Then U2 and the rest of unit 11, and R3 and the rest of unit 16, side by side. Parts that raise `STATE_VERSION` land one
-   after the other.
-3. Unit 10 is done when D13 has merged. Its live run comes after that, with the user's yes. Units 12 and 17 need only the merge. Unit 13 needs 11 and 12. Units 18 and 19
-   need nothing that is still open, so they can fill a free slot. Merged parts of unit 10: #139 to #141, #144 to #146, #149,
-   #150, #154, #158, #160 and #164.
+1. R3 with R3b, and U2.
+2. Then the rest of unit 11 and the rest of unit 16, side by side. Parts that raise `STATE_VERSION` land one after the other.
+3. The live run of unit 10, with the user's yes. Units 12 and 17 have what they need. Unit 13 needs 11 and 12. Units 18 and 19
+   need nothing that is still open, so they can fill a free slot.
+4. When U2 has landed: put the 88 test binaries of `fc-domain` into 5 groups. The build of a mutant then costs less than half.
 
-**Unit 11, `replace-ruling`** (`plan-replace.md`). Today nobody can swap an answer for another one. After it a person can. The way
-to the end is U1, U2, U3a, U3b, U5, U8. U4, U6 and U7 fit beside it.
+**Unit 11, `replace-ruling`** (`plan-replace.md`). Today nobody can swap an answer for another one. After it a person can. U1 has merged (#175). The way
+to the end is U2, U3a, U3b, U5, U8. U4, U6 and U7 fit beside it.
 
 | part | what it builds |
 |---|---|
@@ -138,11 +140,10 @@ driver recommends to ask for that yes only after U5, U6 and U8. The change is on
 `RULES_VERSION`, and a new recording of the replay log. On the first pass after it, each open decision of the driver that qualifies applies its
 recommendation at once. So show the user the list of those first.
 
-**Unit 16, `recovery`** (`plan-recovery.md`). R1 has merged (#167). After R3:
+**Unit 16, `recovery`** (`plan-recovery.md`). R1, R2, R2a and R2b have merged (#167, #169, #170). After R3:
 
 | part | what it builds |
 |---|---|
-| R3b | a limit on the time of a pass. The log names it, the plan does not describe it yet |
 | R4, R5 | the record of a surgery, and the commands that need one. R5 ends today's `core task unstick` without a surgery, on purpose |
 | R6, R7 | the marker of a crash loop, and the direct repair |
 | R8 | the first boot of a restored store. **A restored store cannot boot before R8**, and R8 holds every launch and all that was still to be sent to GitHub, except a `disarm` |
@@ -215,7 +216,7 @@ To run one: `tools/dev-live.sh` starts a local instance, and starts its core aga
 | 49 | after a restart with no REST budget left, a repo is not polled until the reset |
 | 51 | a refusal quotes what a run wrote, at any length |
 | 55 | two edge cases of the clocks of `idle` and `reservation-wait` |
-| 71 | the nightly mutants are too many (about 6,500) for their limit of 90 min. The last run, 51854138918, was cancelled by it. The run in five parts is [in work](#in-work). Close the issue when each part has had a green night |
+| 71 | the nightly mutants are too many (about 6,500) for their limit of 90 min. The last run, 51854138918, was cancelled by it. Since #172 each night tests one of five parts. Close the issue when each part has had a green night |
 | 129 | the size of a class with two runtimes in a tier, and with a lost host that has the only disk |
 | 157 | two leftovers of a pull request that the core gave up opening. #166 settled the third |
 
@@ -223,13 +224,10 @@ To run one: `tools/dev-live.sh` starts a local instance, and starts its core aga
 
 These have no issue yet.
 
-- **Until the run in parts lands, every nightly run is red** (03:17 UTC), and 1,173 mutants of the last one were not tested. The one
-  mutant that it missed is caught by a test on `mwe/nightly-squash`. Until the new plan is merged, cancel the scheduled nightly run
-  when it starts (`gh run cancel <id>`), or it holds up the merge queue.
-- **A shard of #168 took 58 of its 60 min.** A larger pull request can hit the limit. `mwe/pr-shards` is to end that.
-- **`a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other`** (`tests/hostlink.rs`) fails at times on a busy machine. The repair is in #169.
+- **1,173 mutants were not tested** by the last full run (2026-12-25). The parts of the next five nights reach them. GitHub started the
+  scheduled run about seven hours late on two days in a row.
 - **Coverage of regions has little room:** 98.21 % at the last count, and the floor is 98.2 %.
-- **There is no backup** until #169 has merged and somebody runs `factory-core dump` on a schedule.
+- **There is no backup** until somebody runs `factory-core dump` on a schedule.
 - A fix round does not wait for checks that still run (`to_repair` in `rules/repair_holds.rs`).
 - No alert names a required check that never reports.
 - Repairs that end `blocked` with an unmoved head do not slow the others down. 20 red pull requests can cost 60 runs.
@@ -379,7 +377,6 @@ needs have merged. The units that are done are in the table [above](#done).
 
 | # | unit | builds | needs |
 |---|---|---|---|
-| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: raise, draft, gate, judge, carry, the driver's commands and the two views; in flow 4 the filter on decisions in force and the `judge` gate. Only the proof, D13, is left | in work |
 | 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. What becomes of the tasks, edges and holds of an old option is built, and nothing can replace a ruling yet | in work |
 | 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22. An exit check that asks a question on every run needs a cap | 7, 10 |
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |

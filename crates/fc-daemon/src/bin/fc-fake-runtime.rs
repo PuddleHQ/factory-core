@@ -11,6 +11,7 @@
 //! the head that the job checks out.
 //!
 //! Steps: `{"emit": <stream-json event>}`, `{"replay": "<fixture.jsonl>"}`,
+//! `{"await": "/path"}` (replays the file once it is there),
 //! `{"commit_push": {"file": "f", "content": "c", "message": "m"}}`,
 //! `{"read_stdin": "/path"}` (waits for the next user message and appends its
 //! content to the file), `{"sleep_ms": n}`, `{"hang": true}`, `{"exit": code}`,
@@ -20,6 +21,9 @@
 //! after it emits a `result` it waits for stdin to close before exiting 0.
 //! With `"ends_in_ms": n` beside the steps, it ends that long after a SIGTERM.
 //! Run with `--resume <session>`, it plays `resume_steps` of the saved script.
+//! In the paths of `spawn_log` and `await`, `{run}` is the name of the attempt, as
+//! `J-4.a1`. So runs that play the same script each have files of their own.
+//! A `replay` from a pipe and an `await` end after 5 minutes: the test is gone.
 #![expect(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -71,6 +75,25 @@ fn end_slowly(wait: Duration) {
     is_ready.recv().expect("the handler is there");
 }
 
+/// Longer than any test takes. A run whose test was killed ends by itself then.
+const TEST_MAX: Duration = Duration::from_secs(300);
+
+/// What the file `path` holds, once it is there if it `comes_later`. The read of a
+/// pipe lasts until somebody wrote to it, so another thread does it.
+fn read_in_time(path: String, comes_later: bool) -> String {
+    let (send, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while comes_later && !Path::new(&path).exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        send.send(std::fs::read_to_string(path)).ok();
+    });
+    let said = said
+        .recv_timeout(TEST_MAX)
+        .expect("the test says something");
+    said.expect("fixture")
+}
+
 /// Appends `line` to the file `log`.
 fn append(log: &str, line: &str) {
     let mut options = std::fs::OpenOptions::new();
@@ -111,8 +134,13 @@ fn main() {
     if let Some(ms) = script["ends_in_ms"].as_u64() {
         end_slowly(Duration::from_millis(ms));
     }
+    let run = state_dir.file_name().expect("a name").to_string_lossy();
+    let of_this_run = |path: &str| path.replace("{run}", &run);
     if let Some(log) = script["spawn_log"].as_str() {
-        append(log, &format!("{} {steps_key}", std::process::id()));
+        append(
+            &of_this_run(log),
+            &format!("{} {steps_key}", std::process::id()),
+        );
     }
     let mut out = std::io::stdout().lock();
     let mut emitted_result = false;
@@ -128,35 +156,15 @@ fn main() {
         if let Some(ev) = step.get("emit") {
             emit(&ev.to_string(), &mut out);
         } else if let Some(path) = step["replay"].as_str() {
-            for line in std::fs::read_to_string(path).expect("fixture").lines() {
+            for line in read_in_time(path.to_owned(), false).lines() {
+                emit(line, &mut out);
+            }
+        } else if let Some(path) = step["await"].as_str() {
+            for line in read_in_time(of_this_run(path), true).lines() {
                 emit(line, &mut out);
             }
         } else if let Some(c) = step.get("commit_push") {
-            std::fs::write(
-                c["file"].as_str().expect("file"),
-                c["content"].as_str().unwrap_or(""),
-            )
-            .expect("write");
-            for git in [
-                vec!["add", "-A"],
-                vec![
-                    "-c",
-                    "user.name=fake",
-                    "-c",
-                    "user.email=fake@example.invalid",
-                    "commit",
-                    "-q",
-                    "-m",
-                    c["message"].as_str().unwrap_or("fake"),
-                ],
-                vec!["push", "-q"],
-            ] {
-                let ok = Command::new("git")
-                    .args(&git)
-                    .status()
-                    .is_ok_and(|s| s.success());
-                assert!(ok, "git {git:?} failed");
-            }
+            commit_push(c);
         } else if let Some(c) = step.get("mcp_call") {
             let text = mcp_call(&state_dir.join("mcp.json"), c);
             append(c["log"].as_str().expect("log"), &text);
@@ -180,6 +188,35 @@ fn main() {
         let mut rest = Vec::new();
         // Only the close matters, not what arrives or how the read ends.
         stdin.read_to_end(&mut rest).ok();
+    }
+}
+
+/// Commits the file that a step names in the worktree, and pushes the branch.
+fn commit_push(c: &Value) {
+    std::fs::write(
+        c["file"].as_str().expect("file"),
+        c["content"].as_str().unwrap_or(""),
+    )
+    .expect("write");
+    for git in [
+        vec!["add", "-A"],
+        vec![
+            "-c",
+            "user.name=fake",
+            "-c",
+            "user.email=fake@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            c["message"].as_str().unwrap_or("fake"),
+        ],
+        vec!["push", "-q"],
+    ] {
+        let ok = Command::new("git")
+            .args(&git)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "git {git:?} failed");
     }
 }
 
