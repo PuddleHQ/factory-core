@@ -36,6 +36,7 @@ pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
     let brief = brief_json(brief, BRIEF_SHOWN_MAX);
     let branch = task.branch();
     let merged = merged_elsewhere(state, task);
+    let later = goes_before(state, task);
     let unstick = task
         .unstuck_for
         .as_ref()
@@ -45,7 +46,7 @@ pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
          after each verified step with `git push`. Do not open a pull request: the factory opens \
          it from the pushed branch.\n\nWhen the work is pushed, return the structured result: \
          `outcome` is `finish`, `branch.name` is {branch} and `branch.head_sha` is what \
-         `git rev-parse HEAD` prints.\n\n{surgeries}{decisions}{findings}{merged}{left}{questions}## Brief\n\n{brief}\n{unstick}",
+         `git rev-parse HEAD` prints.\n\n{surgeries}{decisions}{findings}{merged}{later}{left}{questions}## Brief\n\n{brief}\n{unstick}",
         task.task_id, task.title, task.text,
     )
 }
@@ -72,6 +73,22 @@ fn merged_elsewhere(state: &State, task: &Task) -> String {
         ))
     });
     merged.collect()
+}
+
+/// The tasks that a task which undoes an option did not wait for, because they wait for it
+/// (flow 2 §7.2), or nothing.
+fn goes_before(state: &State, task: &Task) -> String {
+    let later = state.goes_before(task);
+    if later.is_empty() {
+        return String::new();
+    }
+    let ids: Vec<String> = later.iter().map(ToString::to_string).collect();
+    format!(
+        "## Tasks that come later\n\nEach of these tasks had to come before this one, but waits \
+         for it in its turn: {}. So this one goes first. What such a task builds is not on the \
+         integration branch yet, and what it takes back can still be there. Leave that to it.\n\n",
+        ids.join(", ")
+    )
 }
 
 /// What was decided on the questions that the row waited for, or nothing when it

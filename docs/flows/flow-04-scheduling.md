@@ -86,9 +86,8 @@ A row or job that fails a filter is *waiting*. It is not a candidate.
 **When the task behind a dep does not finish the work** (**judgment**, F4-J19). An
 edge in `deps` is `{task_id, until}`, and `until` is `done` unless the core sets it
 to `ended`. An `ended` edge is met when the task is terminal and none of its PRs is
-open, whatever the outcome. Only the core makes them: for the chain of a replaced
-ruling ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)), and for a planner row
-that matches a row outside its goal ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)).
+open, whatever the outcome. Only the core makes them, for a planner row
+that matches a row outside its goal ([flow 11 §4](flow-11-generators-goals.md#4-duplicates)). No code makes one yet.
 
 A task can become terminal without doing what the waiting row needs, or its work can be
 undone with the ruling that it followed. The core then acts on the edge in the same pass.
@@ -96,8 +95,9 @@ The first line that fits applies, and again if it fits the new task too:
 
 | the task | a `done` edge | an `ended` edge |
 |---|---|---|
-| closed `done` with `finished_by` | moves to the follow-up, or to all rows of the ruling after a redesign | the same |
-| dropped as `duplicate of T-n` | moves to T-n | the same |
+| was copied when a ruling was replaced ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row)) | moves to the copy | the next lines say it |
+| closed `done` with `finished_by` | moves to the follow-up, or to all rows of the ruling after a redesign | the same, but stays for a row of a replaced ruling |
+| dropped as `duplicate of T-n` | moves to T-n | the same, but stays for a row of a replaced ruling |
 | belongs to a replaced ruling, whether it was dropped for that, is `running` or is `done` | moves to its successor ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)). With no successor it stays and is **not met**, also when the task is `done`, with the alert `dep-dropped` | stays, and is met when the task ends |
 | dropped for any other reason | stays. The alert `dep-dropped` names the row and the dropped task | is met |
 
@@ -122,8 +122,12 @@ The first line that fits applies, and again if it fits the new task too:
   task whose work went to one of them, as a repair or a duplicate, follows that one alone.
 - **An edge to a row of a replaced ruling** (built 2026-12-26, **judgment**, F4-J102). The `done` edge moves to every row of the option that
   applies now, whatever the state of the old row. A row that names replaced rulings of two decisions gives the rows of both.
-  Its copy, and the row that it was split off from, come before that and are not built
-  ([flow 2 §7](flow-02-decisions.md#7-replacing-a-ruling)). A fix row belongs to no ruling, because it follows its pull request.
+  The copy of the row comes before that, and so does the copy of the row that it was split off from (**judgment**, F4-J103,
+  [flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)). A fix row belongs to no ruling, because it follows its pull request.
+- **The waits around the undo of an option** (built 2026-12-26, **judgment**, F2-J177). A row that needs a decision waits until the tasks that undo
+  an older option of it have ended, and those wait until the work for that option has ended. No edge says so. `State::waits_on` computes these waits with the
+  unmet deps ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)), and `core status` names them together. `core task remove-dep`
+  refuses such a wait, and says how a person ends it.
 - **A move that would close a cycle** removes the edge instead. The other task
   already waits for this row, so this row cannot wait for it.
   - Only a move can close a cycle. A new row cannot, because no row waits for it yet
@@ -158,7 +162,8 @@ The first line that fits applies, and again if it fits the new task too:
   head and no verdict on it ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe), F6-J34). A
   `running` fixer row with no live attempt is taken too (F6-J164), and so is a `running` row whose PR
   somebody merged into another branch than the integration branch (F6-J186), and one of a replaced ruling whose
-  PR the core gave up opening or can no longer read (F2-J164). Who may use it is
+  PR the core gave up opening or can no longer read (F2-J164), and one with the undo of an option whose PR the core can no
+  longer read (F2-J170). Who may use it is
   [open question 2](#open-questions). Built.
 - **What a drop meets on its way** (**judgment**, F4-J44).
   - A row whose PR the core still opens is refused until `core status` shows that PR. Then the
@@ -1486,6 +1491,14 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   after a duplicate, as the table has it. So an edge first goes to the row that went on with the work, and from there to the new
   option. The alert `dep-dropped` names the old option, because the row can still run or be `done`, and "it ended" would
   then be wrong. Rejected: to leave an edge to a `done` row met, because its work is undone (F4-J19).
+- **F4-J103** (2026-12-26, extends F4-J102): the copy of a row comes first, also before a `finished_by` or a duplicate that the row names, because the copy
+  has the work once the old place of it is undone. A row of a replaced ruling whose work went on in no copy of its own hands the edge to the copy of
+  the row that it was split off from, or to the rows of the option. It hands it also to the copy of each row whose work it had. An `ended` edge
+  never goes to a copy, because it waits for the end of a row and not for its work. So it follows a duplicate to the task that the duplicate names,
+  and stays on a row of a replaced ruling, whose pull request can still be open.
+  Rejected: to move an edge to all copies of the option, because most have nothing to do with what the row waited for.
+- **F4-J104** (2026-12-26, replaced by F2-J177): `core task remove-dep` took an `ended` edge to a task that ended, when no poll could read any open PR of that
+  task. Only the undo of an option had such edges. It does not wait for such a PR now, so F4-J23 holds without an exception.
 - **F4-J105** (2026-12-26, builds F4-J3 and F4-J22): a fix row waits for no milestone. A row with a fix row in front of it
   waits for work that can start, so it raises no `dep-later-milestone`. The milestone waits for the owner of the pull request,
   which is a row of the same goal. The refusal of a command follows an edge to where the core would move it, and the

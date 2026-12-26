@@ -4,8 +4,8 @@
 //! it.
 
 use super::investigator::in_quotes;
-use super::{Batch, cancelled_jobs, landing, redesign};
-use crate::decision::{Decision, Ruling, listed, quoted};
+use super::{ADD_A_TASK, Batch, cancelled_jobs, landing, redesign};
+use crate::decision::{Replaced, listed, quoted};
 use crate::event::EventBody;
 use crate::goal::GoalState;
 use crate::ids::{GoalId, PrRef, TaskId};
@@ -18,24 +18,22 @@ use crate::state::{LandingRecord, State, Task};
 /// Why no run of a row ever starts again.
 pub(crate) enum Unwanted<'s> {
     /// Another option replaced the one that the row was made for or ran with.
-    Option(&'s Decision, &'s Ruling),
+    Option(&'s Replaced),
     Goal(GoalId),
 }
 
 impl Unwanted<'_> {
     fn in_words(&self, task_id: TaskId) -> String {
         match self {
-            Self::Option(decision, old) => {
-                format!("{task_id} worked for {}", in_words((decision, old)))
-            }
+            Self::Option(old) => format!("{task_id} worked for {}", in_words(old)),
             Self::Goal(goal_id) => format!("{task_id} is of {goal_id}, which was withdrawn"),
         }
     }
 
     fn drop_reason(&self) -> (DropReason, TransitionCause) {
         match self {
-            Self::Option(decision, _) => {
-                let decision_id = decision.asked.decision_id.clone();
+            Self::Option(old) => {
+                let decision_id = old.decision_id.clone();
                 let reason = DropReason::RulingReplaced { decision_id };
                 (reason, TransitionCause::RulingReplaced)
             }
@@ -51,8 +49,8 @@ impl State {
     /// `None` for a row that can start. A fix row can always, because it follows its pull
     /// request, which can still merge.
     pub(crate) fn unwanted<'s>(&'s self, row: &'s Task) -> Option<Unwanted<'s>> {
-        if let Some((decision, old)) = self.replaced_rulings(row).next() {
-            return Some(Unwanted::Option(decision, old));
+        if let Some(old) = self.replaced_rulings(row).next() {
+            return Some(Unwanted::Option(old));
         }
         self.withdrawn_goal(row).map(Unwanted::Goal)
     }
@@ -65,20 +63,20 @@ impl State {
         is_withdrawn.then_some(goal.goal_id)
     }
 
-    /// Each replaced ruling that the row was made for or ran with, with its decision. A
-    /// fix row has none, because it follows its pull request.
+    /// Each replaced ruling that the row was made for or ran with. A fix row has none,
+    /// because it follows its pull request.
     pub(crate) fn replaced_rulings<'s>(
         &'s self,
         row: &'s Task,
-    ) -> impl Iterator<Item = (&'s Decision, &'s Ruling)> {
+    ) -> impl Iterator<Item = &'s Replaced> {
         let named = row.rulings.iter().chain(&row.ran_with);
         let named = named.filter(|_| row.fix_of.is_none());
         named.filter_map(|named| self.replaced_ruling(named))
     }
 
-    fn replaced_ruling(&self, named: &RulingRef) -> Option<(&Decision, &Ruling)> {
+    pub(super) fn replaced_ruling(&self, named: &RulingRef) -> Option<&Replaced> {
         let decision = self.decisions.get(&named.decision_id)?;
-        Some((decision, decision.replaced(named.ruling_no)?))
+        decision.replaced(named.ruling_no)
     }
 
     pub(crate) fn is_of_a_replaced_ruling(&self, row: &Task) -> bool {
@@ -126,8 +124,8 @@ impl State {
     }
 }
 
-fn in_words((decision, old): (&Decision, &Ruling)) -> String {
-    let (id, option) = (&decision.asked.decision_id, quoted(&old.option_id));
+pub(super) fn in_words(old: &Replaced) -> String {
+    let (id, option) = (&old.decision_id, quoted(&old.ruling.option_id));
     format!("option {option} of {id}, which another option replaced")
 }
 
@@ -203,7 +201,7 @@ fn told(state: &State, row: &Task) -> Option<EventBody> {
         detail: format!(
             "{parent} asked for {task_id}, {title}, while it worked on {work}. So the core \
              dropped {task_id}, and it cannot tell whether {task_id} is about something else. If \
-             it still matters, add it again with `core task add`"
+             it still matters, add it again: {ADD_A_TASK}"
         ),
     }))
 }

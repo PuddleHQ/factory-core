@@ -1,6 +1,7 @@
 //! Flow 2 §7: another option replaces a default. What becomes of the rows of the old
 //! option, of the edges to them and of the decisions that wait for them. No command and no
-//! default can replace an option yet, so these tests give the raw answer.
+//! default can replace an option yet, so these tests give the raw answer. What undoes the
+//! old option and copies what ran with it is in `replace.rs`.
 #![expect(
     clippy::indexing_slicing,
     clippy::panic,
@@ -132,7 +133,8 @@ fn finish(sim: &mut Sim, n: u64) -> Vec<EventBody> {
 
 // ---------- the rows ----------
 
-/// T-1 runs and T-2 waits for it. The option that replaces theirs makes T-3.
+/// T-1 runs and T-2 waits for it. T-3 undoes their option, and the one that replaces it
+/// makes T-4.
 #[test]
 fn the_unstarted_rows_of_the_old_option_end_once_the_new_one_has_its_rows() {
     let mut sim = with_default(&[row("r1"), entry_row("r2", &["r1"])], &[row("b1")]);
@@ -141,24 +143,29 @@ fn the_unstarted_rows_of_the_old_option_end_once_the_new_one_has_its_rows() {
     let decisions = answer_b(&mut sim, "D-1");
 
     let carried_by = CarriedBy::Tasks {
-        tasks: vec![TaskId(3)],
+        tasks: vec![TaskId(4)],
     };
     let by = TransitionCause::RulingReplaced;
+    let two_rows = ["task.created"; 2];
+    assert_eq!(names(&decisions)[..2], two_rows);
     assert_eq!(
-        names(&decisions)[..3],
-        ["task.created", "decision.carried", "task.state_changed"]
-    );
-    assert_eq!(
-        decisions[1..3],
+        decisions[2..4],
         [
-            carried("D-1", 2, "B", carried_by.clone()),
+            EventBody::DecisionCarried(DecisionCarried {
+                decision_id: "D-1".into(),
+                ruling_no: 2,
+                option_id: "B".into(),
+                carried_by: carried_by.clone(),
+                revert_tasks: vec![TaskId(3)],
+                copies: vec![],
+            }),
             changed(2, queued(None), replaced("D-1"), by),
         ]
     );
     assert_eq!(sim.task_state(1), TaskState::Running);
     assert_eq!(sim.task_state(2), replaced("D-1"));
-    assert_eq!(sim.task_state(3), TaskState::Running);
-    assert_eq!(of_type(&decisions, "attempt.created").len(), 1);
+    assert_eq!(sim.task_state(4), queued(None));
+    assert_eq!(of_type(&decisions, "attempt.created"), []);
     assert_eq!(sim.state.alerts, []);
 
     let ruling = |ruling_no, option_id: &str, source, carried_by| Ruling {
@@ -178,7 +185,12 @@ fn the_unstarted_rows_of_the_old_option_end_once_the_new_one_has_its_rows() {
         note: Some(words("keep it small")),
     };
     let decision = decision(&sim, "D-1");
-    assert_eq!(decision.replaced, [ruling(1, "A", default, of_a)]);
+    let old = Replaced {
+        decision_id: "D-1".into(),
+        ruling: ruling(1, "A", default, of_a),
+        undone_by: vec![TaskId(3)],
+    };
+    assert_eq!(decision.replaced, [old]);
     assert_eq!(decision.ruling, Some(ruling(2, "B", answer, carried_by)));
 }
 
@@ -215,7 +227,7 @@ fn how_a_row_would_start_again() -> Vec<(&'static str, End)> {
 }
 
 /// The new option has the work, so nobody relaunches the row, looks into it or waits for
-/// what it names.
+/// what it names. Only T-10 starts, which undoes the old option.
 #[test]
 fn a_running_row_of_the_old_option_ends_when_it_would_start_again() {
     for (how, end) in how_a_row_would_start_again() {
@@ -228,7 +240,12 @@ fn a_running_row_of_the_old_option_ends_when_it_would_start_again() {
         let decisions = end(&mut sim);
 
         assert_eq!(sim.task_state(1), replaced("D-1"), "{how}");
-        assert_eq!(of_type(&decisions, "attempt.created"), [], "{how}");
+        let started = of_type(&decisions, "attempt.created").len();
+        assert_eq!(
+            (started, sim.task_state(10)),
+            (1, TaskState::Running),
+            "{how}"
+        );
         let jobs = sim.state.jobs.values();
         let row = |job| sim.state.task_of(job).map(|row| row.task_id.0);
         let mut of_the_row = jobs.filter(|job| row(job) == Some(1));
@@ -236,7 +253,7 @@ fn a_running_row_of_the_old_option_ends_when_it_would_start_again() {
     }
 }
 
-/// Its work lands like any other, and what undoes it is not built.
+/// Its work lands like any other, and T-2 undoes it after that.
 #[test]
 fn a_running_row_of_the_old_option_can_still_land_its_work() {
     let mut sim = with_default(&[row("r1")], &[]);
@@ -244,6 +261,7 @@ fn a_running_row_of_the_old_option_can_still_land_its_work() {
     open_pr(&mut sim, 1, 7, HEAD);
     answer_b(&mut sim, "D-1");
     assert_eq!(sim.task_state(1), TaskState::Running);
+    assert_eq!(sim.task_state(2), queued(None));
 
     sim.input(observed(PrObserved {
         state: PrState::Merged,
@@ -252,6 +270,7 @@ fn a_running_row_of_the_old_option_can_still_land_its_work() {
     }));
 
     assert_eq!(sim.task_state(1), DONE);
+    assert_eq!(sim.task_state(2), TaskState::Running);
 }
 
 /// T-1 is at its cap, and an investigator looks into its deaths.
@@ -278,7 +297,8 @@ fn a_blocked_row_of_the_old_option_ends_with_its_investigator() {
     assert_eq!(relaunch_cap, []);
 }
 
-/// T-1 needed D-1 and ran with its default. T-2 needs it too and never ran.
+/// T-1 needed D-1 and ran with its default. T-2 needs it too and never ran. T-4 undoes the
+/// old option.
 #[test]
 fn a_row_that_ran_with_the_old_option_ends_and_one_that_waited_follows_the_new_one() {
     let mut sim = Sim::ready();
@@ -297,8 +317,11 @@ fn a_row_that_ran_with_the_old_option_ends_and_one_that_waited_follows_the_new_o
     answer_b(&mut sim, "D-1");
 
     sim.input(death(sim.current(1), Cause::InvalidResult));
-    sim.start(sim.current(3));
-    finish(&mut sim, 3);
+    for n in [3, 4] {
+        assert_eq!(sim.task_state(2), queued(None));
+        sim.start(sim.current(n));
+        finish(&mut sim, n);
+    }
 
     assert_eq!(sim.task_state(1), replaced("D-1"));
     assert_eq!(sim.task_state(2), TaskState::Running);
@@ -326,18 +349,18 @@ fn a_follow_up_of_the_old_option_is_dropped_and_the_driver_is_told() {
     sim.input(result(at, payload, None));
 
     assert_eq!(sim.task_state(1), DONE);
-    assert_eq!(sim.task_state(2), replaced("D-1"));
     assert_eq!(sim.task_state(3), replaced("D-1"));
+    assert_eq!(sim.task_state(4), replaced("D-1"));
     let told = |n: u64, title: &str| {
         format!(
             "T-1 asked for T-{n}, {title}, while it worked on option \"A\" of D-1, which another \
              option replaced. So the core dropped T-{n}, and it cannot tell whether T-{n} is about \
-             something else. If it still matters, add it again with `core task add`"
+             something else. If it still matters, add it again: {ADD_A_TASK}"
         )
     };
     let expected = [
-        (on(2), told(2, "\"one\"")),
-        (on(3), told(3, "\"see \\u{60}two\\u{60}\"")),
+        (on(3), told(3, "\"one\"")),
+        (on(4), told(4, "\"see \\u{60}two\\u{60}\"")),
     ];
     assert_eq!(alerts_of(&sim, AlertKind::FollowUpsDropped), expected);
     sim.wait(Span::hours(2));
@@ -376,37 +399,37 @@ fn default_b(sim: &mut Sim, a: &[Value], b: &[Value]) {
     sim.input(defaulted("D-1", 2, "B"));
 }
 
-/// D-1 goes from A to B and back to A.
+/// D-1 goes from A to B and back to A. T-1 ran for the first A, and T-2 undoes it. T-3 was
+/// for B and never ran, so nothing undoes that. T-4 is for the second A.
 #[test]
 fn an_option_that_comes_back_gets_rows_of_its_own() {
     let (a, b) = ([row("r1")], [row("b1")]);
     let mut sim = with_default(&a, &b);
     default_b(&mut sim, &a, &b);
-    assert_eq!(sim.task_state(1), TaskState::Running);
-    assert_eq!(sim.task_state(2), TaskState::Running);
+    assert_eq!(sim.task_state(3), queued(None));
 
     sim.input(answered("D-1", 1, "A", Person::User));
 
-    let decision = decision(&sim, "D-1");
-    let numbers = |rulings: &[Ruling]| -> Vec<(u32, String)> {
-        let rulings = rulings.iter();
-        rulings
-            .map(|ruling| (ruling.ruling_no, ruling.option_id.0.clone()))
-            .collect()
-    };
+    let of_d1 = decision(&sim, "D-1");
+    let old = of_d1.replaced.iter().map(|old| {
+        let ruling = (old.ruling.ruling_no, old.ruling.option_id.0.as_str());
+        (ruling, old.undone_by.clone())
+    });
     assert_eq!(
-        numbers(&decision.replaced),
-        [(1, "A".to_owned()), (2, "B".to_owned())]
+        old.collect::<Vec<_>>(),
+        [((1, "A"), vec![TaskId(2)]), ((2, "B"), vec![])]
     );
-    assert_eq!(decision.ruling.as_ref().unwrap().ruling_no, 3);
-    for old in [1, 2] {
-        sim.input(death(sim.current(old), Cause::InvalidResult));
-        assert_eq!(sim.task_state(old), replaced("D-1"));
-    }
-    sim.input(death(sim.current(3), Cause::InvalidResult));
-    assert!(!sim.task_state(3).is_terminal());
-    let rulings = &sim.state.tasks[&TaskId(3)].rulings;
+    assert_eq!(of_d1.ruling.as_ref().unwrap().ruling_no, 3);
+    assert_eq!(sim.task_state(3), replaced("D-1"));
+    let rulings = &sim.state.tasks[&TaskId(4)].rulings;
     assert_eq!(*rulings, [ruling_ref("D-1", 3)]);
+
+    sim.input(death(sim.current(1), Cause::InvalidResult));
+    assert_eq!(sim.task_state(1), replaced("D-1"));
+    sim.start(sim.current(2));
+    finish(&mut sim, 2);
+    sim.input(death(sim.current(4), Cause::InvalidResult));
+    assert!(!sim.task_state(4).is_terminal());
 }
 
 /// The rows of a ruling stay old when the decision closes with no option.
@@ -1010,7 +1033,7 @@ fn no_alert_tells_of_a_closed_pull_request_with_the_head_of_a_run() {
 // ---------- the edges ----------
 
 /// T-1 is done, T-2 runs and T-3 waits, all of the old option. T-11 to T-13 wait for one
-/// each. The new option makes T-14 and T-15.
+/// each. T-14 undoes the old option, and the new one makes T-15 and T-16.
 #[test]
 fn an_edge_to_an_old_row_moves_to_every_row_of_the_new_option_whatever_its_state() {
     let a = [row("r1"), row("r2"), entry_row("r3", &["r2"])];
@@ -1029,13 +1052,13 @@ fn an_edge_to_an_old_row_moves_to_every_row_of_the_new_option_whatever_its_state
     assert_eq!(
         of_type(&decisions, "task.dep_changed"),
         [
-            moved(11, 1, &[14, 15], by),
-            moved(12, 2, &[14, 15], by),
-            moved(13, 3, &[14, 15], by),
+            moved(11, 1, &[15, 16], by),
+            moved(12, 2, &[15, 16], by),
+            moved(13, 3, &[15, 16], by),
         ]
     );
     let until = Until::Done;
-    assert_eq!(edges_of(&sim, 11), [(10, until), (14, until), (15, until)]);
+    assert_eq!(edges_of(&sim, 11), [(10, until), (15, until), (16, until)]);
     assert_eq!(alerts_of(&sim, AlertKind::DepDropped), []);
 }
 
@@ -1049,7 +1072,7 @@ fn a_new_edge_to_an_old_row_moves_at_once() {
 
     sim.input(waiting_for(9, vec![done(1)]));
 
-    assert_eq!(edges_of(&sim, 9), [(2, Until::Done)]);
+    assert_eq!(edges_of(&sim, 9), [(3, Until::Done)]);
 }
 
 /// The new option makes nothing, so no task does the work of T-1, though it is done.
@@ -1062,7 +1085,7 @@ fn an_edge_with_no_row_of_the_new_option_is_lost_also_when_the_old_row_is_done()
     sim.input(waiting_for(8, vec![done(2)]));
     answer_b(&mut sim, "D-1");
 
-    sim.input(waiting_for(9, vec![done(1)]));
+    sim.input(waiting_for(19, vec![done(1)]));
 
     let told = |n: u64| {
         format!(
@@ -1071,17 +1094,17 @@ fn an_edge_with_no_row_of_the_new_option_is_lost_also_when_the_old_row_is_done()
         )
     };
     let lost = alerts_of(&sim, AlertKind::DepDropped);
-    assert_eq!(lost, [(on(8), told(2)), (on(9), told(1))]);
-    assert_eq!(sim.task_state(9), queued(None));
+    assert_eq!(lost, [(on(8), told(2)), (on(19), told(1))]);
+    assert_eq!(sim.task_state(19), queued(None));
 
     sim.input(EventBody::TaskDepChanged(TaskDepChanged {
-        task_id: TaskId(9),
+        task_id: TaskId(19),
         dep: TaskId(1),
         to: vec![],
         cause: DepCause::Removed,
     }));
 
-    assert_eq!(sim.task_state(9), TaskState::Running);
+    assert_eq!(sim.task_state(19), TaskState::Running);
 }
 
 /// It waits for the end of the row, and not for its work.
@@ -1118,7 +1141,7 @@ fn an_edge_follows_the_work_of_an_old_row_first_and_then_the_new_option() {
         of_type(&decisions, "task.dep_changed"),
         [
             moved(9, 1, &[2], DepCause::FinishedBy),
-            moved(9, 2, &[3], DepCause::RulingReplaced),
+            moved(9, 2, &[4], DepCause::RulingReplaced),
         ]
     );
 }
@@ -1141,7 +1164,8 @@ fn an_edge_that_would_close_a_cycle_with_the_new_option_is_removed() {
     );
 }
 
-/// T-3 was for D-1 and for D-2, and both have another option now.
+/// T-3 was for D-1 and for D-2, and both have another option now. T-6 is for the one of D-1
+/// and T-8 for the one of D-2.
 #[test]
 fn an_edge_to_a_row_of_two_old_options_moves_to_the_rows_of_both() {
     let mut sim = with_default(&[row("r1")], &[row("b1")]);
@@ -1155,11 +1179,11 @@ fn an_edge_to_a_row_of_two_old_options_moves_to_the_rows_of_both() {
     sim.input(waiting_for(4, vec![done(3)]));
 
     answer_b(&mut sim, "D-1");
-    assert_eq!(edges_of(&sim, 4), [(5, Until::Done)]);
+    assert_eq!(edges_of(&sim, 4), [(6, Until::Done)]);
     answer_b(&mut sim, "D-2");
     sim.input(waiting_for(9, vec![done(3)]));
 
-    assert_eq!(edges_of(&sim, 9), [(5, Until::Done), (6, Until::Done)]);
+    assert_eq!(edges_of(&sim, 9), [(6, Until::Done), (8, Until::Done)]);
 }
 
 // ---------- the holds ----------
@@ -1212,11 +1236,11 @@ fn a_hold_on_an_old_row_goes_on_with_the_one_row_of_the_new_option() {
 
     let moved = EventBody::DecisionHeld(DecisionHeld {
         decision_id: "D-2".into(),
-        until: TaskId(2),
+        until: TaskId(3),
         cause: HoldCause::TriggerMoved,
     });
     assert_eq!(decisions, [moved]);
-    assert_eq!(decision(&sim, "D-2").state, held_on(2));
+    assert_eq!(decision(&sim, "D-2").state, held_on(3));
 }
 
 /// No single task has the work of T-1, so nothing can say when to go on. No draft is
@@ -1312,7 +1336,7 @@ fn a_decision_cannot_be_put_off_until_an_old_row() {
         ),
         (
             vec![row("b1")],
-            "T-2 goes on with the work of T-1. Name that one. ",
+            "T-3 goes on with the work of T-1. Name that one. ",
         ),
     ] {
         let mut sim = with_default(&[row("r1")], &b);
@@ -1345,14 +1369,17 @@ fn why_refused(decisions: &[EventBody]) -> String {
     refused.reason.clone()
 }
 
-/// T-2 has the work of T-1 now. If T-1 took it, nobody would do it.
+/// T-3 has the work of T-1 now, and T-2 undid it. If T-1 took it, nobody would do it.
 #[test]
 fn a_row_of_the_new_option_is_no_duplicate_of_an_old_one() {
     let mut sim = with_default(&[row("r1")], &[row("b1")]);
     sim.start(sim.current(1));
     answer_b(&mut sim, "D-1");
+    finish(&mut sim, 1);
+    sim.start(sim.current(2));
+    finish(&mut sim, 2);
 
-    let decisions = names_a_duplicate(&mut sim, 2, 1);
+    let decisions = names_a_duplicate(&mut sim, 3, 1);
 
     assert_eq!(
         why_refused(&decisions),
@@ -1361,24 +1388,33 @@ fn a_row_of_the_new_option_is_no_duplicate_of_an_old_one() {
     );
 }
 
-/// A person asked for T-9 and T-10. T-1 runs for the old option, and T-9 left its work to T-1
-/// before that option was replaced. Nobody would do T-10 if it ended as one of these.
+/// A person asked for T-9 and T-10. T-9 left its work to T-1 of the old option, and then a
+/// person dropped T-1. Nobody would do T-10 if it ended as one of these.
 #[test]
 fn no_task_ends_as_a_duplicate_of_work_for_an_old_option() {
-    let mut sim = with_default(&[row("r1")], &[]);
-    sim.start(sim.current(1));
+    let mut sim = with_default(&[row("r1"), row("r2")], &[]);
+    for n in [1, 2] {
+        sim.start(sim.current(n));
+    }
     for n in [9, 10] {
         sim.input(EventBody::TaskCreated(without_area(n)));
     }
     names_a_duplicate(&mut sim, 9, 1);
-    let of_t1 = DropReason::DuplicateOf { task_id: TaskId(1) };
-    assert_eq!(sim.task_state(9), TaskState::Dropped { reason: of_t1 });
+    sim.input(death(sim.current(1), Cause::HostLost));
+    sim.input(EventBody::TaskDropRequested(TaskDropRequested {
+        task_id: TaskId(1),
+        reason: "not needed".into(),
+    }));
+    let dropped = TaskState::Dropped {
+        reason: DropReason::User,
+    };
+    assert_eq!(sim.task_state(1), dropped);
     answer_b(&mut sim, "D-1");
 
-    let refused = [1, 9].map(|of| why_refused(&names_a_duplicate(&mut sim, 10, of)));
+    let refused = [2, 9].map(|of| why_refused(&names_a_duplicate(&mut sim, 10, of)));
 
     let gone = [
-        "T-1, which worked for an option that another one replaced",
+        "T-2, which worked for an option that another one replaced",
         "T-9, which left its work to a task of an option that another one replaced",
     ];
     let expected = gone.map(|of| format!("duplicate of {of}, so its work does not stay"));
@@ -1392,6 +1428,27 @@ fn no_task_ends_as_a_duplicate_of_work_for_an_old_option() {
     let why = "T-9 left its work to a task of an option that another one replaced, and no single \
                task has its work now, so D-2 cannot wait for it. ";
     assert!(told.starts_with(why), "{told}");
+}
+
+/// T-9 ended as a duplicate of T-1 before the option was replaced, so T-12 is its copy and
+/// does the work of both.
+#[test]
+fn a_task_can_end_as_a_duplicate_of_one_that_was_copied() {
+    let mut sim = with_default(&[row("r1")], &[]);
+    sim.start(sim.current(1));
+    for n in [9, 10] {
+        sim.input(EventBody::TaskCreated(without_area(n)));
+    }
+    names_a_duplicate(&mut sim, 9, 1);
+    answer_b(&mut sim, "D-1");
+    assert_eq!(sim.state.tasks[&TaskId(12)].copy_of, Some(TaskId(9)));
+
+    names_a_duplicate(&mut sim, 10, 9);
+
+    let of_t9 = DropReason::DuplicateOf { task_id: TaskId(9) };
+    assert_eq!(sim.task_state(10), TaskState::Dropped { reason: of_t9 });
+    sim.input(waiting_for(13, vec![done(10)]));
+    assert_eq!(edges_of(&sim, 13), [(12, Until::Done)]);
 }
 
 /// The names in a stored event are for ever.

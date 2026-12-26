@@ -885,11 +885,15 @@ option is there for the change that lifts both:
   ended so (F2-J162), and `pr-closed` of a PR that a person can want (F2-J166).
 - An edge to such a row moves to the rows of the option that applies now, which is step 3 of [§7.2](#72-who-waits-for-whom)
   (F4-J102). A hold moves to the one row, or ends with `ruling-replaced` (F2-J163).
+- The batch that carries the new option out has the revert rows first, then the rows of the option, then the copies
+  (`rules/replace.rs`, F2-J167, F2-J168). An edge to a row that was copied goes to the copy (F4-J103).
+- One function says who waits for whom, and reads it from the board on every pass ([§7.2](#72-who-waits-for-whom), `waits.rs`, F2-J177).
+- A person can end each wait for the undo, and an alert or a refusal says how. An alert names what stays of an old option
+  (`rules/undo.rs`, F2-J172, F2-J178).
 
-Not built: the revert rows, the copies with the steps 1 and 2 of the successor, the `ended` edges, the end of a decision about an old row that
-has a default or that no redesign raised, the replacement of a steered default, the list of the dropped follow-ups on the page of the
-decision, and the decay guard. The copies and the revert rows
-have to be there before anything can replace a ruling, or the work of a *ran* row is lost.
+Not built: the end of a decision about an old row that has a default or that no redesign raised, the redesign that goes on with a copy, the
+replacement of a steered default, what the prompts of a revert row and of a copy say about the old option, the list of the dropped follow-ups
+on the page of the decision, and the decay guard.
 
 ### 7.1 What happens to each row
 
@@ -917,12 +921,16 @@ The first relation that fits a row applies. "The ruling" is the one being replac
 its original stood:
 
 1. **Revert rows**, from the undo plan of the replaced ruling's draft (confirmed, J15),
-   if the `ran_with[]` of any row names the ruling. Otherwise there is nothing to undo.
+   if the `ran_with[]` of any row but a repair names the ruling. Otherwise there is nothing to undo.
    A plan without `rows[]` gives one row that carries its other lists. The prompt lists
    every task built on the old ruling with its PRs, computed from the graph when the row
    launches. A revert row has no `rulings[]` and no `needs` on the decision: it stays
-   needed if the ruling is replaced once more, and it must not wait for itself. For an
-   ingest item it is in the maintenance lane.
+   needed if the ruling is replaced once more, and it must not wait for itself. It has the
+   priority of the rows of the new option, which wait for it. It has no goal and is in the maintenance lane (**judgment**, F2-J179). A `dep` of the
+   plan on a row of the plan stays, and any other one is left out (**judgment**, F2-J167).
+   The text of each row ends with a paragraph of the core: if the undo brings back work for an option that was replaced before, it takes that back
+   too, until nothing of a replaced option is left. It names the options that the rows of the replaced ruling had to undo. The rows of a redesign of
+   such a row get the same paragraph (F2-J171).
 2. **The rows of the new option**, as in [§6](#6-carrying-a-ruling-out). There are none
    when the ruling ended.
 3. **One copy of each *ran* row** that the table marks. That row was not created by the
@@ -938,10 +946,20 @@ its original stood:
    answer redesigns the copy and closes it `done` with `finished_by`, and the work is
    built once. The copy has `copy_of`, and
    no PR, brief or attempts of its own. Its prompt
-   names the brief of the original and says which option that one followed. If the goal is
-   `closed` or `closing`, the copy goes to the maintenance lane. If it is `withdrawn`,
-   there is no copy. A row that already belonged to another replaced ruling gets no copy
-   either, since that replacement has provided for its work.
+   names the brief of the original and says which option that one followed. If the goal is no longer
+   `open`, the copy goes to the maintenance lane, also when it was `withdrawn` (F2-J179). A row that has a copy gets no second one, since that replacement has provided for its work.
+
+**The copy is for work, and not for a row** (**judgment**, F2-J168). The work of a row can have gone on elsewhere: in the row that
+continued it after a question, or in the one that it ended as a duplicate of. The core follows it from row to row. When the last one
+stays, the work stays with it, and there is no copy. When the last one is *made* or *ran*, the undo takes the work back, and the core copies
+the last row on the way that no old option made. So a row that a person added is copied when it ended as a duplicate of a row of the
+option, and two rows that ended in the same one have one copy, if the later of them was copied. Nothing is copied when the last row was
+`dropped`. A row that the core dropped with `ruling-replaced` is not the last one when it or a row before it has a copy: the work went to that copy. The copy needs the decision, also when its original did not. The copy of a bug is about the same surgeries ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)).
+
+A row that a redesign ended left its work to the option of that decision. The rows of the option that applies now have it, so the row
+gets no copy, whichever decision is replaced. One case is different: the row itself is *made*. Its option rows are then old like the row,
+and the core looks further back for the work. The core judges each of these option rows by itself. One that the undo takes back is copied, one
+that stays is not, and neither is one that a person dropped. When an old option made these rows, the row before them is copied, and that is the whole work. The copy of a row that waits for its redesign starts afresh, and does not need that decision.
 
 **The rows of an old ruling.** A row belongs to an old ruling when its `rulings[]` or
 `ran_with[]` names a `ruling_no` that is no longer the current one. **Such a row never
@@ -958,6 +976,10 @@ no run reported the head of such a PR, or somebody opened it again, the alert `p
 **No task ends as a duplicate of such a row**, or of a task that left its work to one (**judgment**, F2-J165). The
 work of the old row is undone, so nobody would do that of the duplicate. The core refuses the result, and the next run
 reads why.
+
+**A row that undoes an option is no duplicate of any task** (**judgment**, F2-J171). The core refuses its result in the same way, also
+for a row to which a revert row left its work. The reason says to take back what is left, and to finish also when nothing is left. The work
+of the other task could be undone by a later replacement. The work for the old option would then be there again, with nobody to undo it.
 
 **Dropped follow-ups are shown to the driver.** A follow-up may report something that
 has nothing to do with the option, such as a bug. The core cannot tell, because it reads
@@ -988,27 +1010,65 @@ be undone, and the rows elsewhere that needed it. The driver adds what still mat
 
 ### 7.2 Who waits for whom
 
-An `ended` edge ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters)) is met when the
-row is terminal and none of its PRs is open, whether it was `done` or `dropped`.
+**The undo of an option** is every task that has to take its work back: the revert rows, and each row that went on with the work of one
+of them, after a question, in a redesign or as a copy. The decision keeps them with the replaced ruling. A task has the undo of one option at
+most. Of two undos the one whose revert rows came later is the newer one. Nothing goes on from a row that ended with its own option, because that
+replacement has provided for its work. So the rows have no undo when a person answers an older question about such a row.
 
-| waiting row | waits for | edge | set |
-|---|---|---|---|
-| a revert row | each *made* or *ran* row that is `running`, and each one that is terminal with an open PR | `ended` | only when the revert row is created |
-| a revert row | each unfinished *revert* row of the decision | `ended` | only when the revert row is created |
-| an unstarted row that needs the decision, or a copy | each unfinished revert row of the decision | `ended` | at the replacement, or when the row is created later |
-| any unstarted row that stays or is new, with a `done` edge to a row of an old ruling | that row's successor, instead of the row | `done` | on every pass |
-| a `held` decision whose trigger is a row of an old ruling | that row's successor, if it is one row ([§2](#2-states-and-transitions)) | the hold | on every pass |
-| a redesign decision that stays open, whose row is copied | the copy, as its subject ([§2](#2-states-and-transitions)) | the redesign block of the copy | at the replacement |
+**The waits** (**judgment**, F2-J177). On every pass the core reads from the board which tasks a row waits for:
+
+1. **Its deps.** A row waits for each task of `deps[]` whose edge is not met ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters)).
+2. **The undo, before the new option.** A row that needs a decision waits for each unfinished task with the undo of a replaced option of that
+   decision. Three rows do not: a repair, a row with the same undo, and a row that never starts again because its ruling is old or its goal
+   was withdrawn.
+3. **The old work, before its undo.** A task with the undo of an option waits for each *made* or *ran* row of that option that is at work. Such a
+   row has not ended, or a PR of it is open, also one that it lost by a close and that somebody opened again. A PR that no poll can read
+   does not count, because no poll would show its close.
+4. **A ring opens at its newest undo.** Where these waits lead from a task with an undo back to that task, and no newer undo is on the way, it does
+   not wait for the next task of the ring. A wait that an older undo lost in this way closes no other ring.
+
+**So no ring is left, whatever its length.** Deps alone make none, because the core removes an edge that would close one. A row that rule 3 waits
+for never starts again, so it waits for none of these. Its repair waits for no undo either. Each ring therefore passes through a task with an undo by rule 2, and
+one of the undos in it is the newest. That one leaves the ring somewhere, because the rows of one undo wait for each other only by deps. Rule 4 takes away that wait.
+
+**The newest undo goes first**, and the other tasks of the ring follow in turn. Two undos wait for each other when a row of each needs what the other
+one undoes. Three can do so in a ring, and a plain task can stand between two of them. In each case one has to start while work of an old
+option is still there. The rows of an option can have undone only what was replaced before them. So the newest undo can bring back what an older
+one took away, and the older one can bring back nothing of the newer one. The older one comes after it and finds everything. Nobody is told,
+because nobody has to act. A task with no undo never starts on work of an old option.
+
+**It can go before one of its deps.** Then it starts without work that somebody said it builds on. In each ring some row waits by rule 2 for this undo. The
+other way to open the ring takes that wait away. That row can be a task with no undo, and it would start on the work of the old option. The
+dep could not have ended before the undo in any other way. The prompt of the run names each task that it did not wait for, and says that what
+this one builds is not there yet, and that what it takes back can still be there.
+
+`core task unstick` passes these waits, as it passes every filter (F4-J33). Then a task can start on old work, and a person asked for that.
+
+Not built: a replacement that also ends the defaults about its rows ([§7.1](#71-what-happens-to-each-row)) makes several undos at once. Rule 3 then
+says too that a task with an undo waits for each unfinished task of an undo that the same replacement made before it. Such a wait leads to an older
+undo, so rule 4 opens each ring that it closes.
+
+Two more things follow the work to its new place on every pass:
+
+| what | goes to | event |
+|---|---|---|
+| a `done` edge of an unstarted row to a row of an old ruling | that row's successor | `task.dep_changed` |
+| a hold whose trigger is a row of an old ruling | that row's successor, if it is one row ([§2](#2-states-and-transitions)) | `decision.held` |
+
+A redesign decision that stays open, and whose row is copied, is about the copy ([§2](#2-states-and-transitions)). The replacement sets that.
 
 **The successor** of a row is found in this order (**judgment**, F2-J12):
 
 1. its copy;
 2. the successor of the row that it was split off from, through `follow_ups[]` or
-   `finished_by`, as far up as that chain goes;
+   `finished_by`, as far up as that chain goes. Only a copy of such a row counts;
 3. for each replaced ruling that the row names in `rulings[]` or `ran_with[]`: all rows
    of the option that is current now for that ruling's decision, if that decision still
    has a ruling. A row that names replaced rulings of two decisions gets the rows of
    both.
+
+Beside the rows of step 2 or 3 the edge also goes to the copy of each row whose work went to the old one. An edge to that row was moved
+here when it ended, and its work is in the copy now (**judgment**, F4-J103).
 
 The rule is applied again to each row of its result that belongs to an old ruling itself,
 so an edge ends on the newest copy and on the newest option. The walk ends: a row of step
@@ -1019,11 +1079,25 @@ names it. **Such an edge is not met**, also when the old row is `done`: its work
 undone, so nothing may build on it
 ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters)).
 
-**No cycle can form.** A revert row waits only for earlier revert rows and for rows that
-were running or terminal at the replacement. Those rows never become unstarted again,
-because the core drops them instead. So they never wait for a revert row. A requeued row
-is the case that used to deadlock, and its work is now in its copy. A successor edge that
-would close a cycle is removed, as flow 4 says.
+**How a person ends such a wait** (**judgment**, F2-J170, F2-J177).
+
+| what holds the wait up | what ends it | what names it |
+|---|---|---|
+| the open PR of an old row that ended, which somebody opened again | a merge or a close on GitHub. When no poll can read the PR any more, the wait ends by itself | the alert `pr-still-open`, and the refusal of `core task remove-dep` |
+| a `running` old row, also when its repair waits or can start no more | its own way out ([§7.1](#71-what-happens-to-each-row), F2-J164) | the alerts on its PR, and the refusal of `core task remove-dep` |
+| a `running` row with the undo, whose PR was deleted | `core task drop`, which gives the undo up | the alert `pr-unreadable`, and the refusal of `core task remove-dep` |
+| any other unfinished row with the undo | `core task drop`, once the row takes it | the refusal of `core task remove-dep`, with what stands in the way |
+
+**What stays of an old option** (**judgment**, F2-J172, F2-J178). The alert `option-not-undone` comes when nobody takes work of an old option back
+any more. It stays, and names the option and what a person can do. There is one for each of these:
+
+- **A dropped task with an undo**, whoever dropped it. When other tasks have or did a part of that undo, the alert names them. No alert comes when a
+  PR of the task was merged, or when the task itself is a row of an old ruling: that replacement has provided for its work.
+- **A PR of an old row that merges too late.** Somebody opened it again, or no poll could read it for a while. The undo that
+  finds its work has to start after the merge. So the core looks at the tasks with the undo when it sees the merge. If one of them has started or is
+  done, or none is left, the alert comes. Until the merge `pr-still-open` says what a person can do. A row can have worked for two replaced options. Then
+  the undo of one of them is enough, and no alert comes while that one is still to start. A task that needs the other decision does not wait for it, so it
+  can start on this work.
 
 **A decision about an ingest item** has no rows of its own to carry out. The goal that
 rests on it has rows, and the tables apply to them. The core then takes back what the
@@ -1358,7 +1432,7 @@ events, appended in the same transaction.
 | `decision.posted` | decision | core | `decision_id`, `draft_no`, `job_id`, `entry` |
 | `decision.defaulted` | decision | core | `decision_id`, `draft_no`, `option_id`, `judgment_id?` (the pass that agreed) |
 | `decision.answered` | input | driver / user | `decision_id`, `draft_no`, `option_id`, `note?`, `by`: `user` or `driver` |
-| `decision.carried` | decision | core | `decision_id`, `ruling_no`, `option_id`, `carried_by`, `revert_tasks[]`, `dropped_tasks[]`, `copies[]` of `{task_id, copy_of, state}`, `ended[]` of `{decision_id, ruling_no}`: the defaults that ended with the replaced ruling ([§7.1](#71-what-happens-to-each-row)) |
+| `decision.carried` (v2) | decision | core | `decision_id`, `ruling_no`, `option_id`, `carried_by`, `revert_tasks[]`, `copies[]` of `{task_id, copy_of, state}`. Not built: `ended[]` of `{decision_id, ruling_no}`, the defaults that ended with the replaced ruling ([§7.1](#71-what-happens-to-each-row)) |
 | `decision.steered` | input | driver / user | `decision_id`, `proposal`, `by`: `user` or `driver` |
 | `decision.deferred` | input | driver / user | `decision_id`, `until`, `by`: `user` or `driver` |
 | `decision.held` | decision | core | `decision_id`, `until`, `cause`: `posted`, `steered`, `deferred` or `trigger-moved` |
@@ -1369,12 +1443,12 @@ events, appended in the same transaction.
 | `decision.closed` | decision | core | `decision_id`, `reason`: `superseded`, `original-dropped`, `original-done` (F2-J154), `ruling-replaced`, `goal-withdrawn`, `item-returned` or `item-reread`, `by?`. For a ruling that ended also `revert_tasks[]`, `dropped_tasks[]`, `copies[]` and `ended[]` |
 | `judgment.recorded` (v2) | decision | core | the record of [§1.4](#14-judgment-record), in the transaction of its `result.applied` |
 | `judgment.flagged` | input | driver / user | `judgment_id`, `reason`, `by`: `user` or `driver` |
-| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). Cleared and raised in one step when a hold changes what it says (F2-J148). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `question-cap`: the work of a task has asked all its questions. It names the first task and the ids, and is cleared when no row of that work is left to run (F2-J132). `follow-ups-dropped`, `pr-closed` (F2-J166) and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
+| `alert.raised` / `alert.cleared` | decision | core | new kinds. `decision-draft-failed`: cleared by the next `decision.posted`, by a close, or by the order of a new draft (F2-J42). Cleared and raised in one step when a hold changes what it says (F2-J148). `decision-judge-failed`: the newest draft has the verdict `failed`. Cleared by a close or by the order of a new draft (F2-J96). `decision-default-too-large`: a default was taken back. Cleared when it would apply no more (F2-J94). `irreversible-in-force`: a row is running that ran with a suspended default of an irreversible decision. One alert for each row, cleared when the row runs no more, or by the answer (F2-J82). `question-cap`: the work of a task has asked all its questions. It names the first task and the ids, and is cleared when no row of that work is left to run (F2-J132). `pr-still-open`: a PR of an ended row of a replaced option is open again. It names the undo that waits for it, or says that none does. Cleared when it is closed or merged (F2-J177). `follow-ups-dropped`, `pr-closed` (F2-J166), `option-not-undone` (F2-J172, F2-J178) and `decision-rows-dropped`: one occurrence each, stay until acknowledged (J109) |
 
-`decision.carried` and `decision.closed` have no `revert_tasks[]`, `dropped_tasks[]`,
-`copies[]` and `ended[]` until [§7](#7-replacing-a-ruling) is built: only the replacement
-of a ruling fills them. The state keeps each ruling that another one replaced (F2-J160). A ruling that ends with no other in its place
-still leaves the state.
+`decision.carried` is v2 since 2026-12-26. A v1 event replaced nothing, so it reads as one with no `revert_tasks[]` and no
+`copies[]`. The event has no `dropped_tasks[]`: each drop is a `task.state_changed` with the reason `ruling-replaced` and the decision.
+`decision.closed` has no `revert_tasks[]`, `copies[]` and `ended[]` until a default can end without a new option ([§7](#7-replacing-a-ruling)).
+The state keeps each ruling that another one replaced (F2-J160). A ruling that ends with no other in its place still leaves the state.
 
 **Built so far**: the sources `result` and `redesign`, a task as the subject, the reasons
 `superseded`, `original-dropped`, `original-done` and `ruling-replaced` of a close, and `tasks` and `work-only`
@@ -1575,7 +1649,7 @@ user can open the same page to answer the decisions that wait for them.
   `covers` of its subject; the maintenance lane when its goal is no longer `open`.
 - **F2-J12**: how a ruling is replaced: the tables of [§7](#7-replacing-a-ruling). Drop
   unstarted rows, let running ones finish, revert only if something ran, then build the
-  new option. The `ended` edges of a revert row are fixed when it is created. The
+  new option. The `ended` edges of a revert row are gone since F2-J177. The
   successor of a row is its copy, else that of the row it was split off from, else the
   current option's rows for each replaced ruling that it names, and an edge with no
   successor is not met.
@@ -2122,7 +2196,7 @@ Five of 2026-12-25, for the redesign of a task. All are reversible defaults.
   and the files of the deaths as they are, because a task can have several pull requests, and a checkout takes 16
   files of 4 MiB in all.
 
-Six of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-ruling)). All are reversible defaults.
+Fourteen of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-ruling)). All are reversible defaults.
 
 - **F2-J160**: a decision keeps each ruling that another one replaced, with its draft and its option, and the next number follows from the
   last of them. A row is one of an old ruling only once the ruling after it is carried out, in the same pass. Before that the rows
@@ -2159,6 +2233,61 @@ Six of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-rulin
   somebody opened it again after a close. The core raises the alert `pr-closed` on that pull request, with the task, the option and the branch, which
   stays. It is one report, which nothing clears. Whoever wants the pull request opens it again, and the core leaves it open. Rejected: `pr-pushed` (F6-J196), because it stands only while
   a question or the tasks of an answer are there. Also rejected: to leave the pull request open, because the core would neither review nor land it.
+- **F2-J167** (builds J15 and F2-J12): the revert rows come in the batch of `decision.carried`, before the rows of the new option, with the
+  source `revert` that names the decision and the ruling. What they wait for is F2-J177. A `dep` of the plan on a
+  task outside of the plan is left out. That task could need the decision, and then neither would ever start. A revert row has the
+  priority that a row of the new option gets, because those rows wait for it. It had the goal of these rows too, which F2-J179 replaces.
+- **F2-J168** (changes F2-J17): a copy is for work that the undo takes back and that no option asked for, wherever that work ended (§7.1). F2-J17 copied
+  each *ran* row. So a task that a person asked for was lost when it had ended as a duplicate of a row of the option, and one that had gone on in
+  another *ran* row was built twice. A copy of a `blocked` row is `queued` until a redesign can go on with a copy, and does not need that
+  decision: it would wait for an answer about its original, whose option would then do the same work. A row that a redesign ended gets no copy while the option rows of that
+  decision stand, or the work would come twice. Rejected: to copy every row on the way, because their work is the same.
+- **F2-J169** (replaced by F2-J177): the wait for the revert rows is no edge, and the core computes it from `needs` on every pass. That stays. A row that
+  a revert row waited for did not wait for that revert row. That is gone: a plain task then started on the work of the old option, and of two undos
+  that waited for each other both started. The reason for repairs stays too. A repair has the needs of the row that it repairs (F2-J136), and the undo can wait
+  for the pull request of that row. A repair that ran with a ruling is also no reason to undo it, because it works on the pull request of another row.
+- **F2-J170** (narrowed by F2-J177): `core task drop` takes a `running` row with the undo when no poll can read any PR that it has open. Such a PR was
+  most often deleted. No poll shows its close, and everything that needs the decision would wait for ever. Before, a row with the undo that ended held
+  the wait as long as a PR of it was open. It ends the wait now, because a merge of that PR only takes more of the old option back.
+- **F2-J171** (adds to F2-J165): the core refuses every result by which a row with the undo of an option ends as a duplicate. The next run reads the reason in
+  its brief, as after each refused result (flow 5 §7.1). A first version refused only some of them: a named task that waits for the row, one that a person
+  dropped, and a repair. The undo then came again when the option of the named task was replaced, and it had to wait until that option was undone. Each review found one
+  more chain of duplicates, redesigns and replacements that left an old option in the integration branch, with no alert. The cost: a run does an undo that
+  another task does too, or finds nothing left to do. A later undo can still bring back work that such a run found gone. So the core ends the text of each revert
+  row, also of one from the undo plan, with the paragraph of §7.1. A redesign writes a new text for the same work, so its rows get the paragraph again. Rejected: to follow
+  each chain, because a row can also find the undo done without a word about who did it.
+- **F2-J172** (widened with F2-J177): `option-not-undone` tells of every dropped task that had to undo an option, whoever dropped it. Before, the
+  drop of a revert row raised none, because its title says what it undoes. The title of a row from an undo plan is the drafter's, and can say anything. Nor did a
+  row that something else than `core task drop` ended. No alert comes for a row of an old ruling, whose work a copy or a later option has, or for one whose pull request was merged. A person who
+  followed it would add the same undo twice. When other rows have or did a part of that work, the alert names them, so that a person adds only what is missing.
+- **F2-J173** (replaced by F2-J177): the waits for the end of a row read all PRs of the row, by the row that the core recorded for the PR. That stays. The edges of
+  a revert row were fixed when it came, so a PR that somebody opened again before the undo started was not waited for. Now it is. The rest stays too: the core does not
+  close such a PR, because whoever opened it wants it. The undo does not wait for a pull request that GitHub made for a row that has ended and that no
+  read-back has shown yet. The core orders no other one for such a row, so a wait for it could last for ever. The core closes the pull request when it turns up.
+- **F2-J177** (2026-12-26, replaces F2-J169, F2-J173 and F4-J104, narrows F2-J170): one statement says who a row waits for (§7.2), and the core reads it from
+  the board on every pass. Before there were `ended` edges fixed at the replacement, a wait by `needs`, and an exemption for a task that the undo waited for. Three
+  reviews found nine cases in which two of these did not fit together. The decision keeps every task with the undo, because each later
+  row takes the work over from exactly one before it. A walk over successors also met rows that only had other work of the same task.
+  In a ring the newest undo can lose a wait for one of its deps. In the same ring some row waits for the undo because it needs the decision. Rejected: to take that wait away
+  and to keep the dep, because the row can be a task with no undo, which would then start on the work of the old option. An older undo that lost a wait closes no other ring with
+  it. Otherwise a newer undo would go before a task for which nothing waits any more.
+  Rejected: to order two undos by a rule for each pair, because a ring of three passes every pair. Rejected: that every task of a ring is
+  let through, because then each of them starts on old work and not only one. Rejected: that the oldest undo goes first, because a newer one can bring the work of
+  the older option back when nobody looks for it any more. Two undos of one decision do not wait for each other unless a row of one needs the decision. The second option
+  has rows that ran only after a person passed a wait or a ring opened there, and neither undo can bring back work of the other's option.
+- **F2-J178** (2026-12-26): the core judges at a merge whether the work of an old row comes too late, and keeps that with the pull request. The alert has to come
+  once, and later the undo has started in each case. It can come for work that the undo found all the same, when the undo started between the merge and the poll
+  that showed it. So it says what can be there, and asks a person to look. Rejected: a new undo by the core, because it does not know what the first one took back.
+  Rejected: that a task waits for the undo of an option of another decision when late work is of both. The tasks that started before the merge did not wait
+  either, and the work goes away in both cases.
+  **What stays open:** a poll reads the open pull requests, and those that the core last saw open. When somebody opens a closed pull request again and
+  merges it between two polls, the core never sees that. This holds for every closed pull request and not only for those of an old option.
+- **F2-J179** (2026-12-26, changes F2-J167 and a sentence of §7.1): what a withdrawn goal does to a replacement. A row that undoes an option has no goal, and so
+  has each one that goes on with its work. The work of the old option is in the product, whatever becomes of the goal. With the goal of a redesigned row, the revert
+  row was dropped with it (F11-J40) and the old option stayed. Rejected: an alert at that drop, because a person would then add the same task by hand. The copy of
+  a row whose goal was withdrawn is maintenance. §7.1 had no copy there. But that work was done before the withdrawal, or by a run that the withdrawal left alone, and it
+  stays in the product (F11-J28). Without a copy the undo would take it away, and nobody would be told. A row that was dropped with its goal gets no copy, as
+  after `core task drop`. **For the part that closes goals:** the revert rows do not keep a goal or a milestone open, so an exit check can read a branch that still has the old option.
 
 ## 14. Open questions
 

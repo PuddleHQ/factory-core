@@ -324,6 +324,15 @@ const UPCASTERS: &[Upcaster] = &[
         from_version: 2,
         apply: |old| old,
     },
+    // Flow 2 §7: no v1 ruling replaced another one.
+    Upcaster {
+        event_type: "decision.carried",
+        from_version: 1,
+        apply: |old| {
+            let old = with_field(old, "revert_tasks", Value::Array(Vec::new()));
+            with_field(old, "copies", Value::Array(Vec::new()))
+        },
+    },
 ];
 
 fn with_field(mut payload: Value, name: &str, value: Value) -> Value {
@@ -464,7 +473,7 @@ catalogue! {
     Decision "decision.posted"         v 1 => DecisionPosted(DecisionPosted),
     Decision "decision.defaulted"      v 1 => DecisionDefaulted(DecisionDefaulted),
     Input    "decision.answered"       v 1 => DecisionAnswered(DecisionAnswered),
-    Decision "decision.carried"        v 1 => DecisionCarried(DecisionCarried),
+    Decision "decision.carried"        v 2 => DecisionCarried(DecisionCarried),
     Input    "decision.steered"        v 1 => DecisionSteered(DecisionSteered),
     Input    "decision.deferred"       v 1 => DecisionDeferred(DecisionDeferred),
     Decision "decision.held"           v 1 => DecisionHeld(DecisionHeld),
@@ -666,6 +675,25 @@ mod tests {
         for silent in ["never", "unknown"] {
             assert_eq!(shown(json!(silent)), json!(silent));
         }
+    }
+
+    #[test]
+    fn a_v1_ruling_replaced_no_other_one() {
+        let stored = Envelope {
+            event_type: "decision.carried".into(),
+            version: 1,
+            payload: json!({"decision_id": "D-1", "ruling_no": 1, "option_id": "A",
+                "carried_by": {"kind": "work-only"}}),
+        };
+
+        let now = upcast(stored);
+
+        assert_eq!(now["version"], json!(2));
+        assert_eq!(
+            now["payload"],
+            json!({"decision_id": "D-1", "ruling_no": 1, "option_id": "A",
+                "carried_by": {"kind": "work-only"}, "revert_tasks": [], "copies": []})
+        );
     }
 
     /// The core took each removal after a disarm for its own then.

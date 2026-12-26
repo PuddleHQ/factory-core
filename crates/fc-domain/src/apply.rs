@@ -1327,6 +1327,7 @@ impl State {
         if let TaskSource::Surgery { surgery_id } = e.source {
             self.surgery_filed(surgery_id, e.task_id);
         }
+        self.hands_the_undo_on(e);
         let mut deps = BTreeMap::new();
         for edge in &e.deps {
             add_edge(&mut deps, *edge);
@@ -1346,6 +1347,7 @@ impl State {
             source: e.source.clone(),
             evidence: Vec::new(),
             fix_of: e.fix_of.clone(),
+            copy_of: None,
             rulings: e.rulings.clone(),
             ran_with: Vec::new(),
             state: TaskState::QUEUED,
@@ -1771,6 +1773,7 @@ impl State {
             unqueued: None,
             unqueued_arms: 0,
             merged_unreviewed: None,
+            merged_after_the_undo: None,
             runs_at_merge: BTreeMap::new(),
             attested: None,
             refusal: None,

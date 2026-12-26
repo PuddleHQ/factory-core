@@ -98,7 +98,7 @@ The numbers 148, 157 and 162 are issues. #153 and #171 were this file.
 
 ### In work
 
-`master` has `RULES_VERSION` 39, `STATE_VERSION` 62 and `PROTOCOL_MINOR` 4. The worktrees are in
+`master` has `RULES_VERSION` 39, `STATE_VERSION` 66 and `PROTOCOL_MINOR` 4. The worktrees are in
 `~/repos/factory-core-wt/`. The branches below exist on this machine alone.
 
 Heads and verdicts change by the hour. `git log -1 <branch>` gives the head, and the last lines of `progress.md` that name
@@ -378,7 +378,7 @@ needs have merged. The units that are done are in the table [above](#done).
 
 | # | unit | builds | needs |
 |---|---|---|---|
-| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. What becomes of the tasks, edges and holds of an old option is built, and nothing can replace a ruling yet | in work |
+| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. What becomes of the tasks, edges and holds of an old option is built, with its undo and the copies of its work. Nothing can replace a ruling yet | in work |
 | 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22. An exit check that asks a question on every run needs a cap. The state has goals, and no command makes one yet | in work |
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |

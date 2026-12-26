@@ -566,6 +566,8 @@ withdrawal does. No command records either yet. Nothing makes a goal `closing` o
   GitHub can merge it before the core closes it, and `dep-dropped` then names the merge to what waits for the row.
 - **A follow-up that goes with the goal** can report something that has nothing to do with the goal, such as a bug. The
   alert `follow-ups-dropped` names it with its title, as for a replaced option ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row)).
+- **A replaced option** is undone also when the goal of its work is withdrawn, and work of the goal that was done comes back as maintenance
+  ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row), F2-J179).
 - **What waits for a dropped row** over a `done` edge raises `dep-dropped`, which names the goal, until a
   person removes the edge. An `ended` edge is met.
 - **A question about a dropped row** follows [flow 2 §8.1](flow-02-decisions.md#81-every-path-that-could-settle-a-decision):

@@ -9,6 +9,7 @@
 use super::reviews::{self, NoReview};
 use super::rounds::{self, NoRound};
 use super::{Batch, drafts, edges, fill, gate, investigator, judges, name, raise, redesign};
+use crate::decision::listed;
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
@@ -254,6 +255,44 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 pr: record.pr.clone(),
             },
             detail: with_the_way_out(state, record.task_id, record.unreadable.as_ref()?),
+        })
+    })
+}
+
+/// An open pull request of an ended task of a replaced option. Somebody opened it again, or
+/// the core would have asked for its close (F6-J141).
+fn prs_still_open(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let open = state.landings.iter().filter(|record| record.is_open());
+    let open = open.filter(|record| record.unreadable.is_none());
+    let open = open.filter(|record| record.close_requested().is_none());
+    open.filter_map(|record| {
+        let task = state.tasks.get(&record.task_id)?;
+        let task_id = task.state.is_terminal().then_some(task.task_id)?;
+        let option = state.replaced_in_words(task_id)?;
+        let undo = state.replaced_rulings(task).flat_map(|old| &old.undone_by);
+        let undo = undo.filter_map(|id| state.tasks.get(id));
+        let undo = undo.filter(|it| it.state.is_unstarted());
+        let undo = undo.filter(|it| state.waits_on(it).contains(&task_id));
+        let undo: BTreeSet<&TaskId> = undo.map(|it| &it.task_id).collect();
+        let what = if undo.is_empty() {
+            format!(
+                "{task_id} worked for {option}. The undo of that option does not wait for this \
+                 pull request, so close it on GitHub, or add a task that takes its work back once \
+                 it has merged"
+            )
+        } else {
+            let undo = listed(undo.into_iter());
+            format!("No run starts of {undo} before somebody merges or closes it on GitHub")
+        };
+        Some(Alert {
+            kind: AlertKind::PrStillOpen,
+            subject: Subject::Pr {
+                pr: record.pr.clone(),
+            },
+            detail: format!(
+                "{task_id} has ended, so the core neither lands this pull request nor closes it. \
+                 {what}"
+            ),
         })
     })
 }
@@ -590,12 +629,16 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
 }
 
 /// Why the core cannot open or read a pull request, and how a person ends its row when
-/// that is of a replaced ruling. While a run works on the branch the reason stands alone,
-/// because no drop is taken before that ends.
+/// that is of a replaced ruling or undoes one. While a run works on the branch the reason
+/// stands alone, because no drop is taken before that ends.
 fn with_the_way_out(state: &State, task_id: TaskId, reason: &str) -> String {
     let row = state.tasks.get(&task_id);
     let at_rest = row.filter(|row| !row.state.is_terminal() && state.writer_of(row).is_none());
-    let way_out = at_rest.and_then(|row| state.starts_no_new_run(row));
+    let undo = |row| {
+        let waits_for_a_drop = state.has_only_unreadable_prs(row);
+        waits_for_a_drop.then(|| state.gives_the_undo_up(task_id))?
+    };
+    let way_out = at_rest.and_then(|row| state.starts_no_new_run(row).or_else(|| undo(row)));
     way_out.map_or_else(
         || reason.to_owned(),
         |way_out| format!("{}. {way_out}", reason.trim_end_matches('.')),
@@ -809,6 +852,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(unqueued_prs(state));
     out.extend(prs_merged_elsewhere(state));
     out.extend(unreadable_prs(state));
+    out.extend(prs_still_open(state));
     out.extend(unlisted_prs(state));
     out.extend(unjudged_prs(state));
     out.extend(repos_without_a_reviewer(state));

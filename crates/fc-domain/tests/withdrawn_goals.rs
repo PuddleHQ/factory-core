@@ -723,12 +723,14 @@ fn a_follow_up_that_goes_with_the_goal_is_told() {
     sim.input(goal_withdrawn(1));
 
     assert_eq!((sim.task_state(2), sim.task_state(3)), (GONE, GONE));
-    let told = "T-1 asked for T-3, \"a bug in the parser\", while it worked on GL-1, which was \
-                withdrawn. So the core dropped T-3, and it cannot tell whether T-3 is about \
-                something else. If it still matters, add it again with `core task add`";
+    let told = format!(
+        "T-1 asked for T-3, \"a bug in the parser\", while it worked on GL-1, which was withdrawn. \
+         So the core dropped T-3, and it cannot tell whether T-3 is about something else. If it \
+         still matters, add it again: {ADD_A_TASK}"
+    );
     assert_eq!(
         alerts_of(&sim, AlertKind::FollowUpsDropped),
-        [(on(3), told)]
+        [(on(3), told.as_str())]
     );
 }
 

@@ -14,6 +14,7 @@ pub mod drafts;
 pub mod gate_model;
 pub mod goals;
 pub mod red;
+pub mod replaced;
 
 use fc_domain::binding::*;
 use fc_domain::model::*;
@@ -1070,6 +1071,10 @@ pub fn admitted(state: &State, command: &EventBody) -> Result<(), state::Refused
     }
     state.admit(command)
 }
+
+/// The command that alerts give to a person who wants the work after all.
+pub const ADD_A_TASK: &str = "`core task add --repo <repo> --title <title> --maintenance \
+                              --priority <priority> --footprint-area <area> --text-file <file>`";
 
 pub fn unstick(task: u64, reason: &str) -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {

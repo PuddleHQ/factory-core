@@ -676,9 +676,18 @@ impl<'s> Check<'s> {
         // Where the edge of the row ends once the option is carried out: at each row of
         // the option when a redesign replaced the task.
         let ends_at = self.state.followed_by(task_id);
+        let ahead = |task_id: &TaskId| {
+            self.state.all_from(*task_id, |row| {
+                let mut next = self.state.must_follow(row);
+                next.extend(row.deps.keys());
+                next
+            })
+        };
         if self.decision.redesign_of().is_some_and(|replaced| {
+            // An option before this draft can have carried the work on.
+            let have_it = self.state.followed_by(replaced);
             let mut ends_at = ends_at.iter();
-            ends_at.any(|task_id| self.state.waits_for(*task_id).contains(&replaced))
+            ends_at.any(|task_id| have_it.iter().any(|it| ahead(task_id).contains(it)))
         }) {
             return Some(
                 "is the task that this redesign replaces, or waits for it: that task closes once \

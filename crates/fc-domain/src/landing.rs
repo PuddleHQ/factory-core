@@ -145,6 +145,9 @@ pub(crate) fn closed(state: &State, record: &mut LandingRecord, seq: u64, e: &Pr
 fn note_merge(state: &State, record: &mut LandingRecord, merge_commit: Option<&str>) {
     let own = own_verdict(state, &record.pr, &record.head_sha);
     record.merged_unreviewed = (!own.lets_land()).then(|| record.head_sha.clone());
+    let task = state.tasks.get(&record.task_id);
+    let is_late = task.is_some_and(|task| state.comes_after_the_undo(task));
+    record.merged_after_the_undo = is_late.then(|| record.head_sha.clone());
     let runs = state.repos.get(&record.pr.repo).map(|r| &r.branch_runs);
     record.runs_at_merge = runs
         .into_iter()

@@ -1,7 +1,7 @@
 //! What the core does with the edge of a row whose task ended without doing
 //! the work (flow 4 §2): it moves, it is removed, or it is an alert.
 
-use super::{Batch, redesign};
+use super::Batch;
 use crate::edges::EdgeState;
 use crate::event::EventBody;
 use crate::ids::{GoalId, TaskId};
@@ -80,7 +80,7 @@ fn why_lost(state: &State, row: TaskId, dep: TaskId) -> String {
     };
     let gone = format!("{dep} was dropped with its goal {goal_id}, which was withdrawn");
     // GitHub can merge a pull request before it hears of the close.
-    let mut prs = redesign::prs(state, task);
+    let mut prs = state.prs_of(task);
     let merged = prs.find(|record| record.state == LandingState::Merged);
     match merged {
         Some(LandingRecord { pr, .. }) => format!(

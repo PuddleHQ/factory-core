@@ -45,6 +45,7 @@ mod rules;
 pub mod state;
 pub mod surgery;
 mod views;
+mod waits;
 
 pub use decide::{Unsettled, decide, decide_with, step, step_with};
 pub use event::{DecodeError, Envelope, Event, EventBody, Kind};

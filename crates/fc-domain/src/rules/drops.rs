@@ -8,6 +8,13 @@ use crate::model::{CloseReason, DropReason, Effect, TaskState, TransitionCause};
 use crate::payload::TaskStateChanged;
 use crate::state::{LandingRecord, Refused, State, Task};
 
+fn close_first(pr: &PrRef, task_id: TaskId) -> String {
+    format!(
+        "{pr}, which {task_id} lost when it was closed, is open again, and `core status` does not \
+         show it: close it on GitHub, and drop the task after the next poll"
+    )
+}
+
 impl State {
     /// The checks of a drop: a row that is not running, one whose pull request
     /// somebody merged into another branch (F6-J186), or one that waits for
@@ -16,8 +23,9 @@ impl State {
     /// live attempt, no pull request that the core still opens, and none that it
     /// lost at a close and that somebody opened again (F4-J45): the core closes
     /// neither. For a row of a replaced ruling or a withdrawn goal it closes both, so that row
-    /// is taken once there is no pull request that a person can close. A refusal says what to do
-    /// first.
+    /// is taken once there is no pull request that a person can close. One that undoes an
+    /// option is taken when no poll can read what it has open, because others wait for its
+    /// end. A refusal says what to do first.
     pub(crate) fn can_drop(&self, task_id: TaskId) -> Result<(), Refused> {
         let Some(task) = self.tasks.get(&task_id) else {
             return Err(Refused(format!("{task_id} is not a task")));
@@ -36,6 +44,12 @@ impl State {
             // Nobody needs its work, so no retry has to come first (F2-J164).
             _ if self.unwanted(task).is_some() && self.has_no_pr_to_close(task) => {
                 return Ok(());
+            }
+            _ if self.has_only_unreadable_prs(task) && self.undoes(task_id).is_some() => {
+                match self.reopened_pr(task, |record| record.unreadable.is_none()) {
+                    Some(pr) => close_first(pr, task_id),
+                    None => return Ok(()),
+                }
             }
             _ if self.is_to_open(task) && self.gave_up_opening(task_id) => format!(
                 "the core gave up opening the pull request of {task_id}: `core effect retry \
@@ -80,12 +94,8 @@ impl State {
                 | TaskState::Blocked { .. }
                 | TaskState::Running,
                 _,
-            ) => match self.reopened_pr(task) {
-                Some(pr) => format!(
-                    "{pr}, which {task_id} lost when it was closed, is open again, and \
-                     `core status` does not show it: close it on GitHub, and drop the task after \
-                     the next poll"
-                ),
+            ) => match self.reopened_pr(task, |_| true) {
+                Some(pr) => close_first(pr, task_id),
                 None => return Ok(()),
             },
         };
@@ -94,11 +104,14 @@ impl State {
 
     /// An open pull request of the row that is not in its `prs`: a close ended
     /// that link, and no rule links it again.
-    fn reopened_pr(&self, task: &Task) -> Option<&PrRef> {
-        let is_lost = |record: &&LandingRecord| {
-            record.task_id == task.task_id && record.is_open() && !task.prs.contains(&record.pr)
-        };
-        self.landings.iter().find(is_lost).map(|record| &record.pr)
+    fn reopened_pr<'a>(
+        &'a self,
+        task: &'a Task,
+        is_one: impl Fn(&LandingRecord) -> bool,
+    ) -> Option<&'a PrRef> {
+        let mut open = self.prs_of(task).filter(|record| record.is_open());
+        let found = open.find(|record| !task.prs.contains(&record.pr) && is_one(record));
+        found.map(|record| &record.pr)
     }
 
     /// Whether the row waits for a pull request that the core is to open. One that the
@@ -112,12 +125,17 @@ impl State {
     }
 
     /// Whether no close on GitHub can end the row: the core gave up opening its pull
-    /// request, or no poll can read any that is open, as when it was deleted.
+    /// request, or cannot read any that is open.
     pub(crate) fn has_no_pr_to_close(&self, row: &Task) -> bool {
+        self.gave_up_opening(row.task_id) || self.has_only_unreadable_prs(row)
+    }
+
+    /// Whether pull requests of the row are open and no poll can read one of them, as when
+    /// they were deleted.
+    pub(crate) fn has_only_unreadable_prs(&self, row: &Task) -> bool {
         let linked = row.prs.iter().filter_map(|pr| self.landing(pr));
         let mut open = linked.filter(|record| record.is_open()).peekable();
-        self.gave_up_opening(row.task_id)
-            || open.peek().is_some() && open.all(|record| record.unreadable.is_some())
+        open.peek().is_some() && open.all(|record| record.unreadable.is_some())
     }
 
     pub(crate) fn gave_up_opening(&self, task_id: TaskId) -> bool {

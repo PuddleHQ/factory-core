@@ -627,6 +627,10 @@ fn apply_worker(
                     format!("duplicate of {of_task}, which is not another task"),
                 );
             }
+            if let Some(why) = state.keeps_the_undo(task.task_id) {
+                let what = format!("duplicate of {of_task}: {why}");
+                return refuse(ResultRefusal::UnknownTask, what);
+            }
             // Nobody would do the work of the row once that of the old option is undone.
             let followed_by = state.followed_by(*of_task);
             let is_old = |task_id: &TaskId| state.replaced_in_words(*task_id).is_some();
@@ -777,7 +781,9 @@ pub(super) fn follow_up_rows(
 }
 
 /// The items in their order, each of them once.
-fn once_each<'a, T: Clone + PartialEq + 'a>(items: impl Iterator<Item = &'a T>) -> Vec<T> {
+pub(super) fn once_each<'a, T: Clone + PartialEq + 'a>(
+    items: impl Iterator<Item = &'a T>,
+) -> Vec<T> {
     items.fold(Vec::new(), |mut kept, item| {
         if !kept.contains(item) {
             kept.push(item.clone());
