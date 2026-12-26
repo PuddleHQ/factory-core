@@ -935,6 +935,38 @@ async fn a_drop_that_is_cancelled_behind_the_rename_leaves_the_end_unknown() {
     assert_eq!(row.get::<_, &str>(0), site.dump.file_name().unwrap());
 }
 
+/// Somebody else renames it too, and that waits behind the rename of the restore. The
+/// session of the restore ends, so its drop waits behind that one and finds no such name.
+#[tokio::test]
+async fn a_database_that_somebody_renamed_while_its_end_was_unknown_is_named_as_it_is_now() {
+    let mut site = Site::new().await;
+    let url = site.url_of("postgres");
+
+    let renames = async |_: &Cut, watcher: &Client| {
+        let somebody = connect(&url).await;
+        let rename = format!("alter database {AT_0} rename to other");
+        tokio::spawn(async move { somebody.batch_execute(&rename).await.unwrap() });
+        let waits = "select from pg_stat_activity
+                     where query like 'alter database%other' and wait_event_type = 'Lock'";
+        let waits = async || !watcher.query(waits, &[]).await.unwrap().is_empty();
+        until("rename of somebody", waits).await;
+        let end = "select pg_terminate_backend(pid) from pg_stat_activity
+                   where query like 'alter database%\"new\"'";
+        assert_eq!(watcher.query(end, &[]).await.unwrap().len(), 1);
+    };
+    let (end, there) = cut_while_postgres_is_at(&mut site, "alter database", renames).await;
+
+    assert_eq!(
+        end,
+        format!(
+            "postgres: db error: FATAL: terminating connection due to administrator command. \
+             Nothing is restored, and the database other is left: postgres: db error: ERROR: \
+             database \"{AT_0}\" does not exist. This drops it: drop database \"other\";"
+        )
+    );
+    assert_eq!(there, [site.rig.db.name.as_str(), "other"]);
+}
+
 /// Before the rename the end is known, also when Postgres is gone for good.
 #[tokio::test]
 async fn a_restore_that_fails_and_cannot_clean_up_names_what_is_left() {
