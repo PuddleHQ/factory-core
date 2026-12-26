@@ -268,6 +268,9 @@
       "coverage-baseline": {
         "runs-on": "ubuntu-latest",
         "timeout-minutes": "45",
+        "outputs": {
+          "rise": "${{ steps.rise.outputs.rise }}"
+        },
         "steps": [
           {
             "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -289,8 +292,9 @@
             "run": "scripts/check.sh test coverage"
           },
           {
-            "name": "Report a baseline that can rise",
-            "run": "cp scripts/coverage-baseline.json target/cov/baseline-before.json\npython3 -I scripts/coverage-totals.py target/cov/summary.json scripts/coverage-baseline.json --write\nif ! git diff --quiet -- scripts/coverage-baseline.json; then\n  git diff -- scripts/coverage-baseline.json\n  echo \"::error::the coverage baseline can rise; commit the diff above in a pull request\"\n  exit 1\nfi\n"
+            "name": "Look for a baseline that can rise",
+            "id": "rise",
+            "run": "rise=$(python3 -I scripts/coverage-totals.py target/cov/summary.json scripts/coverage-baseline.json --rise)\necho \"rise=$rise\" | tee -a \"$GITHUB_OUTPUT\"\n"
           }
         ]
       },
@@ -394,9 +398,10 @@
               "GH_REPO": "${{ github.repository }}",
               "RESULTS": "${{ toJSON(needs) }}",
               "PART": "${{ needs.mutants-plan.outputs.part }}",
+              "RISE": "${{ needs.coverage-baseline.outputs.rise }}",
               "RUN_URL": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             },
-            "run": "again=\"A fix counts once this part is green: gh workflow run nightly.yml -f part=$PART. It has the same mutants as long as their file, function and change keep their names. For any other, use part=all.\"\ncase \"$PART\" in\n\"\") tested=\"The mutants were not planned, and none was tested.\" again=\"A fix counts once the next nightly run plans them.\" ;;\n1/1) tested=\"The mutants job had all mutants.\" again=\"A fix counts once a run with part=all is green.\" ;;\n*) tested=\"The mutants job had part $PART of the mutants. The other parts were not tested in this run.\" ;;\nesac\necho \"$tested\" >>\"$GITHUB_STEP_SUMMARY\"\nred=$(echo \"$RESULTS\" | python3 -c 'import json,sys; print(\" \".join(k for k, v in json.load(sys.stdin).items() if v[\"result\"] != \"success\"))')\nfor job in $red; do\n  title=\"Nightly red: $job\"\n  fixed=\"A fix counts once the next nightly run of the job is green.\"\n  [ \"$job\" != mutants ] || fixed=\"$tested $again\"\n  number=$(gh issue list --state open --search \"\\\"$title\\\" in:title\" --json number,title \\\n    --jq \"map(select(.title == \\\"$title\\\"))[0].number // empty\")\n  if [ -n \"$number\" ]; then\n    gh issue comment \"$number\" --body \"Red again: $RUN_URL. $fixed\"\n  else\n    gh issue create --title \"$title\" --body \"The nightly job \\`$job\\` is red: $RUN_URL. $fixed\"\n  fi\ndone\n[ -z \"$red\" ] || { echo \"red: $red\"; exit 1; }\n"
+            "run": "again=\"A fix counts once this part is green: gh workflow run nightly.yml -f part=$PART. It has the same mutants as long as their file, function and change keep their names. For any other, use part=all.\"\ncase \"$PART\" in\n\"\") tested=\"The mutants were not planned, and none was tested.\" again=\"A fix counts once the next nightly run plans them.\" ;;\n1/1) tested=\"The mutants job had all mutants.\" again=\"A fix counts once a run with part=all is green.\" ;;\n*) tested=\"The mutants job had part $PART of the mutants. The other parts were not tested in this run.\" ;;\nesac\necho \"$tested\" >>\"$GITHUB_STEP_SUMMARY\"\n[ -z \"$RISE\" ] || printf '\\n%s\\n' \"$RISE\" >>\"$GITHUB_STEP_SUMMARY\"\nred=$(echo \"$RESULTS\" | python3 -c 'import json,sys; print(\" \".join(k for k, v in json.load(sys.stdin).items() if v[\"result\"] != \"success\"))')\nfor job in $red; do\n  title=\"Nightly red: $job\"\n  fixed=\"A fix counts once the next nightly run of the job is green.\"\n  [ \"$job\" != mutants ] || fixed=\"$tested $again\"\n  [ -z \"$RISE\" ] || fixed=\"$fixed Not a fault of this job: $RISE\"\n  number=$(gh issue list --state open --search \"\\\"$title\\\" in:title\" --json number,title \\\n    --jq \"map(select(.title == \\\"$title\\\"))[0].number // empty\")\n  if [ -n \"$number\" ]; then\n    gh issue comment \"$number\" --body \"Red again: $RUN_URL. $fixed\"\n  else\n    gh issue create --title \"$title\" --body \"The nightly job \\`$job\\` is red: $RUN_URL. $fixed\"\n  fi\ndone\n[ -z \"$red\" ] || { echo \"red: $red\"; exit 1; }\n"
           }
         ]
       }

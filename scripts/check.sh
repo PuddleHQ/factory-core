@@ -25,7 +25,8 @@
 # MUTANTS_PACKAGE keeps to the mutants of one crate. MUTANTS_PART=k/n keeps to
 # a part of the nightly run, and MUTANTS_SHARD then deals that part.
 # MUTANTS_OUT names the folder for its results, target/mutants without it.
-# Its copies of the tree go to TMPDIR, or to ~/.cache/factory-core-tmp when
+# A local run builds in MUTANTS_JOBS copies of the tree, 2 without it.
+# The copies go to TMPDIR, or to ~/.cache/factory-core-tmp when
 # that is memory.
 # Each process that its tests start may hold `mutants_memory_mib` of data
 # memory; one that asks for more dies alone, and its test fails.
@@ -339,6 +340,18 @@ tmpdir_on_disk() {
     mkdir -p "$TMPDIR"
 }
 
+# Fails when the disk of TMPDIR has too little room for $1 copies. A copy with its
+# build took 8 GB without debug information and 33 GB with it (2026-12-26). The
+# numbers here leave some room for the rest of the machine.
+room_for_copies() {
+    local each=10 need free where=${TMPDIR:-/tmp}
+    [ "$CARGO_PROFILE_DEV_DEBUG" = 0 ] || each=40
+    need=$(($1 * each))
+    free=$(($(df --output=avail -k "$where" | tail -n 1) / 1024 / 1024))
+    [ "$free" -ge "$need" ] ||
+        die "mutants: $1 copies of the tree need $need GB in $where, and $free GB are free. Make room, lower MUTANTS_JOBS, or set TMPDIR to a folder on another disk"
+}
+
 # Has cargo, nextest and cargo-mutants start each test under the memory limit,
 # through cargo's target runner. The compiler and the linker are no tests and
 # need more (rustc took 1.5 GiB). RLIMIT_DATA counts the memory a process can
@@ -411,12 +424,17 @@ gate_mutants() {
         if [ "${MUTANTS_IN_PLACE:-}" = 1 ]; then
             common+=(--in-place)
         else
-            args+=(--jobs "${MUTANTS_JOBS:-4}")
+            local jobs=${MUTANTS_JOBS:-2}
+            args+=(--jobs "$jobs")
+            # No verdict reads the debug information, and it takes most of the
+            # room. The CI jobs set this too.
+            export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
         fi
         # Without a mutant in scope cargo-mutants writes nothing, and the verdict
         # below must not read the run before this one.
         rm -f "$out/mutants.out/outcomes.json"
         tmpdir_on_disk
+        [ "${MUTANTS_IN_PLACE:-}" = 1 ] || room_for_copies "$jobs"
         limit_test_memory
         local rc=0
         # shellcheck disable=SC2086 # scope is two words on purpose
@@ -820,6 +838,13 @@ run_gates() {
     echo "check: all ${#gates[@]} gates passed"
 }
 
+# Puts a `df` in the folder $1 that finds $2 GB free. The self-tests of the mutants
+# gate make no copies, and a full disk must not end them.
+disk_with() {
+    printf '#!/bin/sh\necho Avail\necho %s\n' $(($2 * 1024 * 1024)) >"$1/df"
+    chmod +x "$1/df"
+}
+
 self_test() {
     local out rc fixture shim decoy left leaked
     fail() {
@@ -895,6 +920,7 @@ esac
 exec $(command -v cargo) "\$@"
 SHIM
     chmod +x "$shim/cargo"
+    disk_with "$shim" 999
     out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_OUT=$shim/out PATH=$shim:$PATH \
         bash "$self" mutants 2>&1 | sed '/the copies are made/q') || true
     left=there
@@ -945,27 +971,43 @@ SHIM
     # The mutants gate hands its run to the verdict. This cargo tests no mutant,
     # though many are in scope, and only the verdict can tell. It refuses a run
     # without the memory limit, which the verdict would not reach. It prints
-    # where the copies of the tree go: to a disk, though TMPDIR is memory.
+    # where the copies of the tree go: to a disk, though TMPDIR is memory. The
+    # disk has just enough room for the two copies of a run that sets nothing.
     shim=$(mktemp -d)
     cat >"$shim/cargo" <<SHIM
 #!/usr/bin/env bash
 case " \$* " in
-" mutants "*" --output "*) env | grep -q '^CARGO_TARGET_.*_RUNNER=prlimit --data=' || exit 9; echo "copies go to \$TMPDIR"; echo "asked:\$*"; echo "left out:\$(cat "$shim"/out/mutants.out/{caught,unviable,previously_caught}.txt | wc -l)"; exit 0 ;;
+" mutants "*" --output "*) env | grep -q '^CARGO_TARGET_.*_RUNNER=prlimit --data=' || exit 9; echo "copies go to \$TMPDIR"; echo "asked:\$*"; echo "debug:\$CARGO_PROFILE_DEV_DEBUG"; echo "left out:\$(cat "$shim"/out/mutants.out/{caught,unviable,previously_caught}.txt | wc -l)"; exit 0 ;;
 esac
 exec $(command -v cargo) "\$@"
 SHIM
     chmod +x "$shim/cargo"
+    disk_with "$shim" 20
     rc=0
     n=$(cargo mutants --list --package fc-proto | wc -l)
     # What an earlier run left in the folder must not leave out a mutant.
     mkdir -p "$shim/out/mutants.out"
     cargo mutants --list --package fc-proto | tee "$shim"/out/mutants.out/{caught,unviable,previously_caught}.txt >/dev/null
     out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_PACKAGE=fc-proto MUTANTS_PART=1/1 MUTANTS_SHARD="0/$n" \
-        MUTANTS_OUT=$shim/out PATH=$shim:$PATH \
+        MUTANTS_IN_PLACE='' MUTANTS_JOBS='' CARGO_PROFILE_DEV_DEBUG='' MUTANTS_OUT=$shim/out PATH=$shim:$PATH \
         TMPDIR=/dev/shm XDG_CACHE_HOME=$shim/cache bash "$self" mutants 2>&1) || rc=$?
     { [ -d "$shim/cache/factory-core-tmp" ] && grep -qxF "copies go to $shim/cache/factory-core-tmp" <<<"$out"; } ||
         { rm -rf "$shim"; fail "the mutants gate copies the tree into memory: $out"; }
+    # A disk that lacks room is refused before a copy is made: 19 GB for the same
+    # run, and 39 GB for one copy with debug information.
+    local full=""
+    disk_with "$shim" 19
+    full+=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_PACKAGE=fc-proto MUTANTS_IN_PLACE='' MUTANTS_JOBS='' \
+        CARGO_PROFILE_DEV_DEBUG='' MUTANTS_OUT=$shim/out PATH=$shim:$PATH TMPDIR=$shim bash "$self" mutants 2>&1) || true
+    disk_with "$shim" 39
+    full+=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_PACKAGE=fc-proto MUTANTS_IN_PLACE='' MUTANTS_JOBS=1 \
+        CARGO_PROFILE_DEV_DEBUG=2 MUTANTS_OUT=$shim/out PATH=$shim:$PATH TMPDIR=$shim bash "$self" mutants 2>&1) || true
     rm -rf "$shim"
+    { grep -q '2 copies of the tree need 20 GB in .*, and 19 GB are free' <<<"$full" &&
+        grep -q '1 copies of the tree need 40 GB in .*, and 39 GB are free' <<<"$full" && ! grep -q '^asked:' <<<"$full"; } ||
+        fail "the mutants gate does not refuse a disk without room for its copies: $full"
+    { grep -q '^asked:.* --jobs 2' <<<"$out" && grep -qx 'debug:0' <<<"$out"; } ||
+        fail "a local mutants gate does not build in two copies without debug information: $out"
     { [ "$rc" -eq 1 ] && grep -q 'mutants-verdict: cargo-mutants tested nothing' <<<"$out"; } ||
         fail "the mutants gate passed a run that its verdict refuses (exit $rc): $out"
     { grep -q '^asked:.* --package fc-proto ' <<<"$out" && ! grep -q '^asked:.* --workspace' <<<"$out"; } ||
@@ -984,6 +1026,7 @@ case " \$* " in " mutants "*" --output "*) echo "asked:\$*"; exit 0 ;; esac
 exec $(command -v cargo) "\$@"
 SHIM
     chmod +x "$shim/cargo"
+    disk_with "$shim" 999
     out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_PART='' MUTANTS_PACKAGE=fc-proto MUTANTS_SHARD=3/7 \
         MUTANTS_OUT=$shim/out PATH=$shim:$PATH bash "$self" mutants 2>&1) || true
     rm -rf "$shim"
