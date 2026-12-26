@@ -225,7 +225,14 @@
           "cron": "\"17 3 * * *\""
         }
       ],
-      "workflow_dispatch": null
+      "workflow_dispatch": {
+        "inputs": {
+          "part": {
+            "description": "The part of the mutants to test, such as 2/5, or all. Empty takes the part of today.",
+            "default": "\"\""
+          }
+        }
+      }
     },
     "permissions": {
       "contents": "read"
@@ -289,8 +296,8 @@
         "runs-on": "ubuntu-latest",
         "timeout-minutes": "15",
         "outputs": {
-          "shards": "${{ steps.plan.outputs.shards }}",
-          "count": "${{ steps.plan.outputs.count }}"
+          "part": "${{ steps.plan.outputs.part }}",
+          "shards": "${{ steps.plan.outputs.shards }}"
         },
         "steps": [
           {
@@ -308,23 +315,27 @@
           {
             "id": "plan",
             "env": {
-              "MUTANTS_FULL": "\"1\""
+              "PART": "${{ inputs.part }}"
             },
-            "run": "shards=$(scripts/check.sh --mutants-plan)\necho \"shards=$shards\" >>\"$GITHUB_OUTPUT\"\necho \"count=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' \"$shards\")\" >>\"$GITHUB_OUTPUT\"\n"
+            "run": "plan=$(scripts/check.sh --nightly-plan \"$PART\")\necho \"part=$(jq -r .part <<<\"$plan\")\" >>\"$GITHUB_OUTPUT\"\necho \"shards=$(jq -c .shards <<<\"$plan\")\" >>\"$GITHUB_OUTPUT\"\n"
           }
         ]
       },
       "mutants": {
         "needs": "mutants-plan",
         "runs-on": "ubuntu-latest",
-        "timeout-minutes": "90",
+        "timeout-minutes": "75",
         "strategy": {
           "fail-fast": "false",
+          "max-parallel": "40",
           "matrix": {
             "shard": "${{ fromJSON(needs.mutants-plan.outputs.shards) }}"
           }
         },
-        "name": "mutants (${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }})",
+        "name": "mutants part ${{ needs.mutants-plan.outputs.part }} (${{ matrix.shard.package }} ${{ matrix.shard.shard }})",
+        "env": {
+          "CARGO_PROFILE_DEV_DEBUG": "\"0\""
+        },
         "steps": [
           {
             "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -335,14 +346,16 @@
           {
             "uses": "./.github/actions/setup",
             "with": {
-              "cache-key": "mutants"
+              "cache-key": "nightly-mutants-${{ matrix.shard.package }}"
             }
           },
           {
             "env": {
               "GITHUB_TOKEN": "${{ github.token }}",
               "MUTANTS_FULL": "\"1\"",
-              "MUTANTS_SHARD": "${{ matrix.shard }}/${{ needs.mutants-plan.outputs.count }}",
+              "MUTANTS_PACKAGE": "${{ matrix.shard.package }}",
+              "MUTANTS_PART": "${{ needs.mutants-plan.outputs.part }}",
+              "MUTANTS_SHARD": "${{ matrix.shard.shard }}",
               "MUTANTS_IN_PLACE": "\"1\""
             },
             "run": "scripts/check.sh mutants"
@@ -351,7 +364,7 @@
             "if": "always()",
             "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
             "with": {
-              "name": "nightly-mutants-${{ matrix.shard }}",
+              "name": "nightly-mutants-${{ matrix.shard.id }}",
               "path": "target/mutants/mutants.out",
               "if-no-files-found": "ignore"
             }
@@ -378,9 +391,10 @@
               "GH_TOKEN": "${{ github.token }}",
               "GH_REPO": "${{ github.repository }}",
               "RESULTS": "${{ toJSON(needs) }}",
+              "PART": "${{ needs.mutants-plan.outputs.part }}",
               "RUN_URL": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             },
-            "run": "red=$(echo \"$RESULTS\" | python3 -c 'import json,sys; print(\" \".join(k for k, v in json.load(sys.stdin).items() if v[\"result\"] != \"success\"))')\nfor job in $red; do\n  title=\"Nightly red: $job\"\n  number=$(gh issue list --state open --search \"\\\"$title\\\" in:title\" --json number,title \\\n    --jq \"map(select(.title == \\\"$title\\\"))[0].number // empty\")\n  if [ -n \"$number\" ]; then\n    gh issue comment \"$number\" --body \"Red again: $RUN_URL\"\n  else\n    gh issue create --title \"$title\" --body \"The nightly job \\`$job\\` is red: $RUN_URL. A fix counts once the next nightly run of the job is green.\"\n  fi\ndone\n[ -z \"$red\" ] || { echo \"red: $red\"; exit 1; }\n"
+            "run": "again=\"A fix counts once this part is green: gh workflow run nightly.yml -f part=$PART. It has the same mutants as long as their file, function and change keep their names. For any other, use part=all.\"\ncase \"$PART\" in\n\"\") tested=\"The mutants were not planned, and none was tested.\" again=\"A fix counts once the next nightly run plans them.\" ;;\n1/1) tested=\"The mutants job had all mutants.\" again=\"A fix counts once a run with part=all is green.\" ;;\n*) tested=\"The mutants job had part $PART of the mutants. The other parts were not tested in this run.\" ;;\nesac\necho \"$tested\" >>\"$GITHUB_STEP_SUMMARY\"\nred=$(echo \"$RESULTS\" | python3 -c 'import json,sys; print(\" \".join(k for k, v in json.load(sys.stdin).items() if v[\"result\"] != \"success\"))')\nfor job in $red; do\n  title=\"Nightly red: $job\"\n  fixed=\"A fix counts once the next nightly run of the job is green.\"\n  [ \"$job\" != mutants ] || fixed=\"$tested $again\"\n  number=$(gh issue list --state open --search \"\\\"$title\\\" in:title\" --json number,title \\\n    --jq \"map(select(.title == \\\"$title\\\"))[0].number // empty\")\n  if [ -n \"$number\" ]; then\n    gh issue comment \"$number\" --body \"Red again: $RUN_URL. $fixed\"\n  else\n    gh issue create --title \"$title\" --body \"The nightly job \\`$job\\` is red: $RUN_URL. $fixed\"\n  fi\ndone\n[ -z \"$red\" ] || { echo \"red: $red\"; exit 1; }\n"
           }
         ]
       }

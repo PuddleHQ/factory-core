@@ -7,6 +7,7 @@
 #   scripts/check.sh --list [set]    print a set's gates, run nothing
 #   scripts/check.sh --self-test     prove that a failing gate fails the run
 #   scripts/check.sh --mutants-plan  print CI's mutants shard list (JSON)
+#   scripts/check.sh --nightly-plan [part]  print the nightly mutants shards (JSON)
 #
 # Each gate runs in its own bash process with `set -euo pipefail`, after the
 # gates before it whatever their verdict, and prints its own verdict. The run
@@ -21,6 +22,8 @@
 # mutants, secrets, advisories on a lock-file change) use it.
 # MUTANTS_SHARD=k/n runs one shard of the mutants gate (CI runs n of them);
 # MUTANTS_FULL=1 tests every mutant, not only the changed lines (nightly).
+# MUTANTS_PACKAGE keeps to the mutants of one crate. MUTANTS_PART=k/n keeps to
+# a part of the nightly run, and MUTANTS_SHARD then deals that part.
 # MUTANTS_OUT names the folder for its results, target/mutants without it.
 # Its copies of the tree go to TMPDIR, or to ~/.cache/factory-core-tmp when
 # that is memory.
@@ -154,6 +157,7 @@ gate_selftest() {
     python3 -I scripts/diff-coverage.py --self-test
     python3 -I scripts/mutants-exclusions.py --self-test
     python3 -I scripts/mutants-verdict.py --self-test
+    python3 -I scripts/nightly-mutants.py --self-test
     python3 -I scripts/coverage-totals.py --self-test
     python3 -I scripts/ci-workflow.py --self-test
     bash scripts/post-review-status.sh --self-test
@@ -376,8 +380,31 @@ gate_mutants() {
         # Round-robin spreads each crate over every shard: an fc-core mutant runs
         # the core's end-to-end tests (about 75 s on a CI runner), an fc-domain
         # one about 10 s, and a slice of fc-core alone outran the job's hour.
-        local -a args=(--output "$out" --shard "${MUTANTS_SHARD:-0/1}" --sharding round-robin)
-        local -a common=(--workspace --no-shuffle)
+        local -a args=(--output "$out")
+        local -a common=(--no-shuffle)
+        if [ -n "${MUTANTS_PACKAGE:-}" ]; then
+            common+=(--package "$MUTANTS_PACKAGE")
+        else
+            common+=(--workspace)
+        fi
+        local listed
+        listed=$(CARGO_TERM_COLOR=never cargo mutants --list "${common[@]}")
+        # cargo-mutants only warns of a crate that it does not find.
+        [ -n "$listed" ] || die "no mutant is in ${MUTANTS_PACKAGE:-the workspace}: is that the name of a crate?"
+        if [ -n "${MUTANTS_PART:-}" ]; then
+            # No option selects a list of mutants. `--iterate` leaves out those
+            # that an earlier run caught, so the others are written as caught.
+            # It reads caught, unviable and previously_caught (27.1.0), and
+            # what another run left there would leave out mutants of this shard.
+            mkdir -p "$out/mutants.out"
+            local result
+            for result in missed timeout unviable previously_caught; do : >"$out/mutants.out/$result.txt"; done
+            python3 -I scripts/nightly-mutants.py --others "$MUTANTS_PART" "${MUTANTS_SHARD:-0/1}" \
+                <<<"$listed" >"$out/mutants.out/caught.txt"
+            args+=(--iterate)
+        else
+            args+=(--shard "${MUTANTS_SHARD:-0/1}" --sharding round-robin)
+        fi
         # CI checks out a throwaway tree, so it mutates in place and reuses the
         # cached build; a local run builds copies, MUTANTS_JOBS at a time.
         if [ "${MUTANTS_IN_PLACE:-}" = 1 ]; then
@@ -406,9 +433,8 @@ gate_mutants() {
 # MUTANTS_PER_SHARD mutants in scope, at least one, at most MUTANTS_MAX_SHARDS.
 # At 15 the mutants of a shard that hang can run again within the 20 minutes of
 # scripts/mutants-verdict.py: 7 of 19 did in hostlink.rs, and one takes about 3
-# minutes on a CI runner (an estimate, 2026-12-24). The nightly sweep has more
-# in a shard, and it deals them round-robin: 148 in 80 shards ran so late on
-# 2026-12-23. More shards would keep the runners from the pull requests.
+# minutes on a CI runner (an estimate, 2026-12-24). More shards would keep the
+# runners from the other pull requests. The nightly run has a plan of its own.
 mutants_plan() {
     local scope count n
     mkdir -p "$root/target/mutants"
@@ -423,6 +449,11 @@ mutants_plan() {
     [ "$n" -le "${MUTANTS_MAX_SHARDS:-80}" ] || n=${MUTANTS_MAX_SHARDS:-80}
     echo "mutants: $count in scope, $n shard(s)" >&2
     python3 -c "import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))" "$n"
+}
+
+# Prints the shards of a part of the nightly mutants run (scripts/nightly-mutants.py).
+nightly_plan() {
+    CARGO_TERM_COLOR=never cargo mutants --list --workspace | python3 -I scripts/nightly-mutants.py "$@"
 }
 
 # Fixture gates of the self-test; they exist only while it runs.
@@ -884,19 +915,41 @@ SHIM
     cat >"$shim/cargo" <<SHIM
 #!/usr/bin/env bash
 case " \$* " in
-" mutants "*" --output "*) env | grep -q '^CARGO_TARGET_.*_RUNNER=prlimit --data=' || exit 9; echo "copies go to \$TMPDIR"; exit 0 ;;
+" mutants "*" --output "*) env | grep -q '^CARGO_TARGET_.*_RUNNER=prlimit --data=' || exit 9; echo "copies go to \$TMPDIR"; echo "asked:\$*"; echo "left out:\$(cat "$shim"/out/mutants.out/{caught,unviable,previously_caught}.txt | wc -l)"; exit 0 ;;
 esac
 exec $(command -v cargo) "\$@"
 SHIM
     chmod +x "$shim/cargo"
     rc=0
-    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_OUT=$shim/out PATH=$shim:$PATH \
+    n=$(cargo mutants --list --package fc-proto | wc -l)
+    # What an earlier run left in the folder must not leave out a mutant.
+    mkdir -p "$shim/out/mutants.out"
+    cargo mutants --list --package fc-proto | tee "$shim"/out/mutants.out/{caught,unviable,previously_caught}.txt >/dev/null
+    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_PACKAGE=fc-proto MUTANTS_PART=1/1 MUTANTS_SHARD="0/$n" \
+        MUTANTS_OUT=$shim/out PATH=$shim:$PATH \
         TMPDIR=/dev/shm XDG_CACHE_HOME=$shim/cache bash "$self" mutants 2>&1) || rc=$?
     { [ -d "$shim/cache/factory-core-tmp" ] && grep -qxF "copies go to $shim/cache/factory-core-tmp" <<<"$out"; } ||
         { rm -rf "$shim"; fail "the mutants gate copies the tree into memory: $out"; }
     rm -rf "$shim"
     { [ "$rc" -eq 1 ] && grep -q 'mutants-verdict: cargo-mutants tested nothing' <<<"$out"; } ||
         fail "the mutants gate passed a run that its verdict refuses (exit $rc): $out"
+    { grep -q '^asked:.* --package fc-proto ' <<<"$out" && ! grep -q '^asked:.* --workspace' <<<"$out"; } ||
+        fail "the mutants gate does not keep to the crate that MUTANTS_PACKAGE names: $out"
+    { grep -q '^asked:.* --iterate' <<<"$out" && grep -qx "left out:$((n - 1))" <<<"$out"; } ||
+        fail "the mutants gate does not keep to the one mutant of its shard of a part: $out"
+    rc=0
+    out=$(CHECK_SELF_TEST=0 MUTANTS_FULL=1 MUTANTS_PACKAGE=fc-nope bash "$self" mutants 2>&1) || rc=$?
+    { [ "$rc" -eq 1 ] && grep -q 'no mutant is in fc-nope' <<<"$out"; } ||
+        fail "the mutants gate passed a crate that is not there (exit $rc): $out"
+    # A list of the mutants that broke off plans no night.
+    shim=$(mktemp -d)
+    printf '#!/bin/sh\necho "crates/fc-proto/src/lib.rs:1:1: replace f with ()"\nexit 1\n' >"$shim/cargo"
+    chmod +x "$shim/cargo"
+    rc=0
+    out=$(PATH=$shim:$PATH bash "$self" --nightly-plan 2>&1) || rc=$?
+    rm -rf "$shim"
+    { [ "$rc" -ne 0 ] && grep -q '1 mutants; part 1/1' <<<"$out"; } ||
+        fail "--nightly-plan passed a list that broke off (exit $rc): $out"
     out=$(bash "$self" fixture-committed 2>&1) || fail "the committed tree fixture failed: $out"
     # The coverage gate itself asks it, before it looks for a test run.
     shim=$(mktemp -d)
@@ -953,6 +1006,10 @@ case "${1:-}" in
     ;;
 --mutants-plan)
     mutants_plan
+    ;;
+--nightly-plan)
+    shift
+    nightly_plan "$@"
     ;;
 "")
     run_gates all

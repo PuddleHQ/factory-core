@@ -849,6 +849,22 @@ mod tests {
         assert_eq!(waits_for("J-0", 1, 100).await, 0, "another job");
     }
 
+    /// Runs the test above by itself and reads its stderr, which is the log.
+    #[test]
+    fn only_an_attempt_that_outlasts_the_wait_is_in_the_log() {
+        let test =
+            "link::tests::an_attempt_waits_for_an_earlier_one_of_its_job_and_40_seconds_at_most";
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .output()
+            .unwrap();
+
+        let log = String::from_utf8(ran.stderr).unwrap();
+        let placed = "is placed while an earlier attempt has not ended";
+        let told = log.lines().filter(|l| l.ends_with(placed)).count();
+        assert_eq!(told, 1, "{log}");
+    }
+
     fn sent(ctx: &Ctx) -> Vec<Body> {
         let sent = ctx.outbox.spool().after(&|_| 0);
         sent.into_iter().filter_map(|m| m.body).collect()
