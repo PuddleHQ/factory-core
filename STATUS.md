@@ -2,19 +2,22 @@
 
 This is the handoff file. A fresh session with no other context takes over the driver's work from it.
 
-**Written 2026-12-25, 07:00 (UTC+1), at `master` f9c3ee4.** Every "now" below means that moment. Pull
+**Written 2026-12-26, 03:30 (UTC+1), at `master` 68f4159.** Every "now" below means that moment. Pull
 requests land by the hour, so ask GitHub and `git log` first:
 
 ```
-git fetch && git log --oneline f9c3ee4..origin/master
+git fetch && git log --oneline 68f4159..origin/master
 gh pr list && gh issue list
 git worktree list
 ```
 
 **Current phase: build step 2, the cut-down MWE.** It started 2026-12-22, when the user signed off
 flows 2, 4, 8 and 11. Build step 1, the walking skeleton, ran live on 2026-12-20
-([record](docs/skeleton-run-2026-12-20.md)). 12 of the 24 units of the MWE are done, and units 9
-and 10 are in work.
+([record](docs/skeleton-run-2026-12-20.md)). The MWE has 24 units:
+
+- **done, 14:** 1 to 9 and 20 to 24;
+- **in work, 3:** 10 (only its proof is left), 11 and 16;
+- **open, 7:** 12 to 15 and 17 to 19.
 
 **To take over:**
 
@@ -22,18 +25,23 @@ and 10 are in work.
 2. Read `DESIGN.md` (the index), `ARCHITECTURE.md` (the code contract) and the
    [Driver section](docs/06-building-blocks.md#driver-bootstrap-operator) of the building blocks.
 3. Read [how the driver works](#how-the-driver-works) before you start an agent or land anything.
-4. Go on with [what is in work](#in-work).
+4. Go on with [what is in work](#in-work), in [this order](#the-order).
 
 The driver's own notes are on the machine of the user and not in the repo, in
-`~/.claude/orchestrate/factory-core-mwe/`: `progress.md` (a log by the minute), `plan-decisions.md`
-(units 9 and 10, with the tests of each part), `standing-orders.md`, `review-brief.md` and the scripts
-`land.sh`, `restack.sh` and `end-leftovers.sh`. What a successor needs from them is in this file.
+`~/.claude/orchestrate/factory-core-mwe/`:
+
+- `progress.md`, a log by the minute. Its last lines are newer than this file;
+- `plan-replace.md` (unit 11), `plan-recovery.md` (unit 16) and `plan-decisions.md` (units 9 and 10), with the
+  tests of each part;
+- `standing-orders.md` and `review-brief.md`, for the agents;
+- the scripts `land.sh`, `restack.sh`, `end-leftovers.sh`, `openpr.sh` and `waitq.sh`.
 
 ## Where the work stands
 
 ### Done
 
-A unit is done when its pull requests have merged. What is left of an issue is named here.
+A unit is done when its pull requests have merged. "Done" says nothing about a live run: see
+[the live checks](#live-checks-that-nobody-made).
 
 | unit | what it means | pull requests |
 |---|---|---|
@@ -45,145 +53,138 @@ A unit is done when its pull requests have merged. What is left of an issue is n
 | 6 `failed-effects` | a call to GitHub that fails for good is recorded and raises an alert | #54 |
 | 7 `scheduling` | the whole of flow 4 that needs no later unit: edges, drop, every STOP, overlap, the area cap, pacing, the total order, `core task set-priority` and `core queue` | #37, #38, #46, #50, #52, #60, #87, #111, #115, #120, #122, #125, #130 |
 | 8 `review-job` | the core reviews each head by itself, lands on its own verdict, and closes the pull requests of a task that ended. A fault suite proves it. Issue 13 stays open for a repo that does not require `review` | [the list](#unit-8-in-order) |
+| 9 `fixer-ladder` | the core repairs a pull request that is blocked, red, in conflict or taken out by the merge queue: up to 3 rounds, then an investigator, then a question to a person how the work goes on. Another investigator looks into the deaths of a task at its relaunch cap | #131, #135 to #138, #147, #151, #155, #161, #168 |
 | 20 `directives` | a worker at its budget (75 turns or 250,000 context tokens) is told once to hand over, instead of dying at its ceiling. The resume-readiness check is not built, because it needs `mechanical` jobs | #134 |
 | 21 `landing-gaps` | the core knows whether auto-merge is on | #39 |
 | 22 `run-end` | a run ends when its runtime exits | #28, #65 |
-| 23 `gate-leftovers` | a gate that ignores SIGTERM ends with its run, the mutants gate copies the tree to a disk, a slow reader fails no run, and the CI check refuses tabs | closes issue 33 |
+| 23 `gate-leftovers` | a gate that ignores SIGTERM ends with its run, the mutants gate copies the tree to a disk, a slow reader fails no run, and the CI check refuses tabs | #166 |
 | 24 `kill-deadline` | a kill that an online host never answers ends at a deadline, with an alert | #78 |
 
 Outside the units, the live trial and the reviews led to fixes in landing (#90, #91, #93, #94, #102,
-#106, #108, #110, #114, #123), in the daemon and the usage probe (#68, #103, #107, #117, #118) and
-in the gates (#119).
+#106, #108, #110, #114, #123, #159, #163, #165), in the daemon and the usage probe (#68, #103, #107, #117,
+#118, #133), in the core (#128, #152) and in the gates (#119, #127, #156).
 
-### The pull requests from #125 to #152
+### The pull requests from #147 to #168
 
-The numbers 129, 143 and 148 are issues. #142 was closed, and #147 replaced it. "Dark" means that the
-rules are on `master`, and that nothing can create the rows or decisions that they are about.
+The numbers 148, 157 and 162 are issues. #153 was this file.
 
 | PR | what it did |
 |---|---|
-| #125 | unit 7: the total order of the queue, and `core task set-priority` |
-| #126 | unit 8: the core closes the open pull requests of a task that ended |
-| #127 | the nightly run: one process at a time installs the test Postgres, and two smaller causes of red |
-| #128 | one bad input of a daemon or an operator no longer ends the core (issues 59 and 62) |
-| #130 | unit 7: `core queue`, what launches next and why each thing waits |
-| #131 | S1 and S2: the shapes of rows that repair a pull request, and one place to edit for a new kind of job |
-| #132 | unit 8: the fault suite, and a run waits for the one before it |
-| #133 | the usage probe no longer fails because the old tmux server is still exiting |
-| #134 | unit 20: the handover at the budget |
-| #135 | F1, dark: a fix row holds the pull request that it repairs, and ends with it |
-| #136 | S3: a repair run gets the branch of the row that it repairs, and a job can read a branch |
-| #137 | F3, dark: which gates let a repair pass |
-| #138 | F2, dark: the fixer job |
-| #139 | D1, dark: the shapes of decisions, and whose each one is |
-| #140 | D2: a task that needs a decision waits until it is in force |
-| #141 | D3, dark: the drafter job. It also blocks reads outside the working directories for every run that only reads, reviews included (F5-J131), and that part is live |
-| #144 | D7, dark: `core decision answer` and `core decision withdraw`. One part is live: the core does not start when the user and the driver have the same operator token |
-| #145 | D6, dark: the chosen option is carried out in the pass that chooses it |
-| #146 | D4, dark: a draft is checked, and posted in the pass of its result |
-| #147 | **F4, the switch of unit 9:** a pull request that is blocked, red or in conflict repairs itself, at most 3 times. A hard STOP holds repairs too |
-| #149 | D8, dark: marks, redrafts, and `core judgment flag` |
-| #150 | D10: a person sees which questions wait for them, and reads one in full. Approved, landing |
-| #151 | F5: a pull request that the merge queue takes out goes back once, and is repaired when that does not help. Approved, landing |
-| #152 | a tick that is due goes before the requests that wait (issues 143 and 148) |
+| #147 | **the switch of unit 9:** a pull request that is blocked, red or in conflict repairs itself, at most 3 times. A hard STOP holds repairs too |
+| #149 | a person can mark a decision, order a new draft, and flag a judgment |
+| #150 | `core decision list`, `next` and `show`: which questions wait for a person |
+| #151 | a pull request that the merge queue takes out goes back once, and is repaired when that does not help |
+| #152 | a tick that is due goes before the requests that wait |
+| #154 | a judge rates a `moderate` draft, and one gate says which recommendation applies by itself |
+| #155 | an investigator looks into the deaths of a task at its relaunch cap |
+| #156 | the mutants gate limits the memory of each test process |
+| #158 | the kind `research`, a task that only finds something out, and the gate `judge` |
+| #159 | a merge into another branch does not end a task, and four more gaps of landing |
+| #160 | **the switch of unit 10:** a worker can ask a person a question, and the rest of its work goes on |
+| #161 | an investigator looks into a pull request that three rounds left red |
+| #163 | an old removal from the merge queue is not taken for the newest one |
+| #164 | `core decision steer` and `core decision defer`: a decision waits for a task, and its next draft is written from what that task left |
+| #165 | a task at its relaunch cap is not done while its last pull request did not land |
+| #166 | unit 23 |
+| #167 | the boot waits for Postgres, and a gap in the clock of over 2 min restarts the core. The first part of unit 16 |
+| #168 | a task that no repair can save becomes a decision, and the rows of the chosen option take its place. Unit 9 is complete |
 
 ### In work
 
-`master` has `RULES_VERSION` 29, `STATE_VERSION` 51 and `PROTOCOL_MINOR` 4. The worktrees are in
-`~/repos/factory-core-wt/`. Only the branches of #150 and #151 are on GitHub. The others exist on this
+`master` has `RULES_VERSION` 38, `STATE_VERSION` 56 and `PROTOCOL_MINOR` 4. The worktrees are in
+`~/repos/factory-core-wt/`. Of the branches below only that of #169 is on GitHub. The others exist on this
 machine alone.
 
-| part | worktree | head | state | next step |
-|---|---|---|---|---|
-| D10 views, #150 | `decision-views` | bccdde6 | approved. The last commits after the review add a test and bound a loop. Its checks are green | into the queue |
-| F5 queue removals, #151 | none | 51fa291 on `mwe/queue-failed-pr`, on top of #150. RULES 30, STATE 52 | approved | land after #150 |
-| D5 judge and default gate | `decision-judge` | 81e2370, on 51fa291. No raise | third review. The second one blocked: taking back defaults that are too large cost exponential time | verdict, then onto `master`, pull request, land |
-| F7 investigator of deaths | `death-investigator` | 00ba911, on an older head of #150. RULES 31, STATE 53 | first review | verdict, then onto #151 |
-| D11 research kind | `research-kind` | started at 51fa291, nothing committed | building | review |
-| landing leftovers | `landing-leftovers` | started at 51fa291, nothing committed. RULES 32 | building, a small unit: item 1 of issue 121, `being_fixed` becomes `live` in `rules/landing.rs`, and `disarmed` always settles | review |
+Heads and verdicts change by the hour. `git log -1 <branch>` gives the head, and the last lines of `progress.md` that name
+the part give the verdict.
 
-### What is left of units 9 and 10
+| part | worktree and branch | next step |
+|---|---|---|
+| R2 of unit 16, #169: `factory-core dump` makes a dump, checks it, and removes only old dumps that the new one contains | `mwe/recovery-r2-pr` | it lands. `land.sh` was started at 03:16 |
+| R2a and R2b of unit 16: a core refuses a schema that is newer than its own, and only one core runs on a database | `recovery`, `mwe/recovery-r2b` | its pull request, once #169 has a queue commit |
+| nightly run in five parts, one each night (issue 71) | `nightly-shards`, `mwe/nightly-squash` | its pull request, after R2b |
+| U1 of unit 11: a row of a replaced option never starts again. STATE 57 | `mwe/replace-u1` | the review passes, then land |
+| D13 of unit 10, the proof: fault tests and a random walk | `decision-proof`, `mwe/decision-proof-2` | the review passes, then land |
+| U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk | `replace-ruling`, `mwe/replace-u2` | waits for U1, then the build goes on |
+| R3 of unit 16: `factory-core restore` into a new database | `recovery`, `mwe/recovery-4` | review |
+| mutants shards of a pull request that end in about 35 min | `pr-shards`, `mwe/pr-shards` | the build ends, then review |
+| the CI job that stood still, see [known gaps](#known-gaps) | `e2e-hang`, `mwe/e2e-hang` | review |
 
-Every rule about a repair or a decision lands dark first. One **switch** for each unit then creates
-the first row, and raises `RULES_VERSION`. F4 was the switch of unit 9. D9 is the switch of unit 10.
+A worktree with `review` in its name belongs to a reviewer. `live-trial` holds the data of the trial of 2026-12-23.
 
-**Unit 9, `fixer-ladder`.** Merged: F1 to F4. Left:
+### The order
 
-- **F5** (#151) and **F7** land, as above. F7 gives a task that reached its relaunch cap one
-  `investigator`. The verdict `infrastructure` sends the task back to the queue. The verdict `task`
-  leaves it blocked, with an alert.
-- **F6, the investigator of a red pull request**, is built on `mwe/investigate-red-3`, with RULES 34. After 3 rounds and a
-  red head the core creates a row of
-  kind `investigator` instead of the alert. Its result is `plan` or `needs-redesign`. A `plan` goes to
-  one more fix row, or the investigator pushes the repair itself. The count of rounds then starts again. The
-  second cycle ends when the pull request is still red after its investigator and the one round that
-  it handed over to.
-  Rounds for a queue removal count among the 3, so the investigator takes `pr-queue-failed` too. A head that a
-  person took out of the queue stays theirs.
-- **F8, the redesign**, is built on `mwe/redesign-4`, with RULES 38. `needs-redesign`, two cycles without a merge, and deaths
-  that the task caused each raise a decision, and the task is `blocked: redesign`. The rows of the answer replace the
-  task, and the core closes its pull requests. What waited for the task waits for all of those rows. For a fix row the
-  redesign is about the row that it repairs, and the fix row is dropped.
+1. #169, then R2a with R2b, the nightly run in parts, U1, D13.
+2. Then U2 and the rest of unit 11, and R3 and the rest of unit 16, side by side. Parts that raise `STATE_VERSION` land one
+   after the other.
+3. Unit 10 is done when D13 has merged. Its live run comes after that, with the user's yes. Units 12 and 17 need only the merge. Unit 13 needs 11 and 12. Units 18 and 19
+   need nothing that is still open, so they can fill a free slot. Merged parts of unit 10: #139 to #141, #144 to #146, #149,
+   #150, #154, #158, #160 and #164.
 
-**Unit 10, `decisions`.** Merged: D1 to D4 and D6 to D8. Left:
+**Unit 11, `replace-ruling`** (`plan-replace.md`). Today nobody can swap an answer for another one. After it a person can. The way
+to the end is U1, U2, U3a, U3b, U5, U8. U4, U6 and U7 fit beside it.
 
-- **D10** (#150) and **D5** land, as above. **D11** is in work: the kind `research`, which only reads, and the
-  gate `judge`, which holds work of the tier `frontier` when the pool says `judge`.
-- **D12, the holds**, is built: `core decision steer`, `core decision defer`, `held_until` in a question, and the end of a hold when
-  the task that it waits for ends. RULES 36, STATE 56. It replaces the notes for D12 that stood below.
-- **D13, the proof.** A fault run from question to launch and from `block` to merge, a random walk over the
-  commands, and one live run with a small question. The live run uses the user's subscription, so ask
-  when it is due.
+| part | what it builds |
+|---|---|
+| U3a | a default about a row of the old option ends too. It must also keep a default that ends without a successor on record, else its rows are never undone |
+| U3b | a redesign question moves to the copy of its row. The only part that raises `RULES_VERSION` |
+| U4 | `core decision steer` on a default, and `defer` on a decision whose ruling is suspended |
+| U5 | lifts the two locks, so that a person or a new draft can replace an option. Needs U2, U3a, U3b, U4 and U6 |
+| U6 | tells a run which option it follows and that another one replaced it |
+| U7 | the flag "getting expensive to undo" |
+| U8 | the proof, with a crash at each commit |
 
-**The order.** #150, #151, then D5. F7, D11 and the landing leftovers follow in the order in which their
-reviews end. F6 can start as soon as a slot is free, on the head of F7, whose investigator files it extends. D12 needs
-D11. F6 and D12 each raise `RULES_VERSION`, because they come after D9. Then F8, and D13 last. Unit 11 (replacing a
-ruling) goes directly after unit 10, because until then nobody can swap an answer for another one.
+**`DEFAULTS_APPLY` in `knobs.rs` is `false`, and stays so until the user says yes.** While it is `false`, no recommendation applies by itself. The
+driver recommends to ask for that yes only after U5, U6 and U8. The change is one small pull request: the constant, a raise of
+`RULES_VERSION`, and a new recording of the replay log. On the first pass after it, each open decision of the driver that qualifies applies its
+recommendation at once. So show the user the list of those first.
 
-### Questions of workers
+**Unit 16, `recovery`** (`plan-recovery.md`). R1 has merged (#167). After R3:
 
-Since D9 a worker's result can ask a person a question, and the rules for decisions are live.
+| part | what it builds |
+|---|---|
+| R3b | a limit on the time of a pass. The log names it, the plan does not describe it yet |
+| R4, R5 | the record of a surgery, and the commands that need one. R5 ends today's `core task unstick` without a surgery, on purpose |
+| R6, R7 | the marker of a crash loop, and the direct repair |
+| R8 | the first boot of a restored store. **A restored store cannot boot before R8**, and R8 holds every launch and all that was still to be sent to GitHub, except a `disarm` |
+| R9 | the alerts `core-was-down` and `backup-stale`. The only part that raises `RULES_VERSION` |
+| R10, R11 | the files of the services, which it does not install, and the proof |
+
+### Questions in a running instance
 
 - **Nothing notifies anybody.** `core status` has a line such as "2 questions wait for a person". `core decision
   next` prints the first one with its options, and `core decision answer` answers it. Look at it at each check.
-- **The config of an instance needs `[[tiers.complex]]`** for the drafter and the judge, **and
-  `[[tiers.frontier]]`** for a research row. A config from before has neither. The work then waits, and the
-  alert `unfittable` names the tier. `tools/dev-live.sh postgres` writes both into a new `core.toml` and prints them for an old one.
-
-**The start with the real `claude` is done** (2.1.355, 2026-12-25) with the schemas of now: it took those of the worker, the
-drafter and the judge with their patterns, and gave valid results over a whole made-up scene. That was repeated for
-D12, and the worker used its new field `held_until`. A
-schema that `claude` refuses ends every run at its start, so do it again when a schema gets a new
-word or pattern. The way out is to drop the patterns `LINE`, `NAME` and `TRIMMED` in `convert/drafter.rs`. The core checks
-the same things. This writes the schemas and the pages to `target/tmp/claude-start/`:
+- **The config needs `[[tiers.complex]]`** for reviews, drafters, judges and investigators, **and `[[tiers.frontier]]`** for a
+  research row. Without one the work waits, and the alert `unfittable` names the tier. `tools/dev-live.sh postgres` writes
+  both into a new `core.toml`, and prints them for an old one. The `core.toml` of the trial has no `frontier`.
+- **A schema that the real `claude` refuses ends every run at its start.** Version 2.1.355 took the schemas of the worker,
+  the drafter and the judge on 2026-12-25, `held_until` included. Do it again when one of them gets a new word or pattern. The
+  way out is to drop the patterns `LINE`, `NAME` and `TRIMMED` in `convert/drafter.rs`, because the core checks the same things. This
+  writes the schemas and the pages to `target/tmp/claude-start/`:
 
 ```sh
 cargo nextest run -p fc-core --test drafter --run-ignored only --no-capture
 ```
 
-What the parts beside D9 have to do:
-
-- **D13** runs a steer from the command to the new draft with a `kill -9` at each step.
-- **F8** makes `finished_by` name the first of several rows. A hold follows that one and no other.
-- **Unit 11** opens `core decision steer` on a default (`can_hold` in `decision/commands.rs`), adds the outcome
-  `ruling-replaced`, and drops the hold of a trigger that belongs to a replaced ruling (`rules/holds.rs`).
-
-An unrated decision whose task ended stays open today, and nothing closes it.
-
-### Live checks that are still needed
+### Live checks that nobody made
 
 The [live trial of 2026-12-23](docs/trial-run-2026-12-23.md) is done: the core reviewed and landed three tasks in
 the public scratch repo `PuddleHQ/factory-trial`. Its instance is stopped. The data is in `.local/live` of the
-worktree `live-trial`. **It ran the code of #94. Nothing that merged after that has run in a live instance.** What a next
-run has to look at:
+worktree `live-trial`. **It ran the code of #94. Nothing that merged after that has run in a live instance**, so repairs,
+investigators, questions and the redesign have only their tests as proof. What a next run has to look at:
 
+- **A question from end to end**, the five points of D13: a real worker asks one; a steer; a kill of the core while the
+  drafter runs and of the daemon while the research runs; a STOP before the answer; and from the answer to the merge.
+- **Repairs:** a real `block`, a red check, a conflict and a queue removal, each repaired by the real `claude`.
+- **The two investigators and the redesign.** Nobody has started the real `claude` with the schema `investigator/1`.
+- **`research` rows**, and a decision that waits for one.
+- **The boot:** a start with Postgres down, and a real sleep of the machine (`recovery.rs` in `fc-core` has an ignored test
+  that suspends a core).
 - **The fixes of the trial's own findings** (#102, #103, #106, #107, #108). A head that is armed before code
   scanning ends gets queued. A repaired head is read at once. A run has no memory notes of the user (the e-mail
   address of the login stays in its context, flow 5 says why). The probe ends with its daemon.
-- **The previous verdict as files** for the next review (#95).
-- **Reviews with the read block** (#141). In the first one, look for "Reads outside the working directories are blocked".
-- **Repairs** (#135 to #138, #147, then #151): a real `block`, a red check, a conflict and a queue removal, each
-  repaired by the real `claude`.
+- **Reviews:** the previous verdict as files (#95), and the read block (#141). In the first review, look for "Reads outside
+  the working directories are blocked".
 - **The handover** (#134): a message that is unread at the end of a turn starts a new turn, SIGTERM ends
   the run with code 143, and 75 turns are enough to hand over
   ([flow 5 §8.2](docs/flows/flow-05-jobs-and-runtimes.md#82-the-checkpoint-directive-mwe)).
@@ -192,8 +193,9 @@ run has to look at:
   pull request (#126).
 - **J110 and J112**: a run reads no `CLAUDE.md` from above its worktree, and `brief_update` works from a real run.
 - **More than one slot, and a host that is lost.**
-- **A question from end to end**, and the investigator (F7). The schemas have had their [start](#questions-of-workers).
 - The leftovers of the [skeleton setup](#leftovers-of-the-skeleton-setup). The usage-limit hit (J90) needs the user's yes.
+
+**Ask the user before each live run.** It uses the user's subscription, and the yes of 2026-12-23 was for that one trial.
 
 To run one: `tools/dev-live.sh` starts a local instance, and starts its core again when that ends. Give each its own worktree, and set `FC_PORT`,
 `FC_PG_PORT` and `XDG_STATE_HOME`. Never enrol factory-core in a trial.
@@ -214,13 +216,27 @@ To run one: `tools/dev-live.sh` starts a local instance, and starts its core aga
 | 49 | after a restart with no REST budget left, a repo is not polled until the reset |
 | 51 | a refusal quotes what a run wrote, at any length |
 | 55 | two edge cases of the clocks of `idle` and `reservation-wait` |
-| 70, 71 | the nightly jobs `coverage-baseline` and `mutants` were red on 2026-12-24. #127 fixed the causes that were found. Close both after the first green nightly run (03:17 UTC) |
-| 121 | three reads of GitHub that do not check the base or the head repo of a pull request. Item 1 is in work |
+| 71 | the nightly mutants are too many (about 6,500) for their limit of 90 min. The last run, 51854138918, was cancelled by it. The run in five parts is [in work](#in-work). Close the issue when each part has had a green night |
 | 129 | the size of a class with two runtimes in a tier, and with a lost host that has the only disk |
+| 157 | two leftovers of a pull request that the core gave up opening. #166 settled the third |
 
-Known, with no issue yet:
+### Known gaps
 
-- A fix round does not wait for checks that still run, and no alert names a required check that never reports.
+These have no issue yet.
+
+- **A CI job on `master` stood still once.** In run 51871424760 (7e6fd98), mutants shard 3/4, four `daemon_e2e` tests hung for 300 s
+  on the tree without a mutant. The second run was green. The commit on `mwe/e2e-hang` gives
+  this cause: the first of these tests builds the workspace, the others wait for cargo's lock, and on a slow runner that build is longer
+  than the time of a test. Take it as a proposal until its review has passed.
+- **Until the run in parts lands, every nightly run is red** (03:17 UTC), and 1,173 mutants of the last one were not tested. The one
+  mutant that it missed is caught by a test on `mwe/nightly-squash`. Until the new plan is merged, cancel the scheduled nightly run
+  when it starts (`gh run cancel <id>`), or it holds up the merge queue.
+- **A shard of #168 took 58 of its 60 min.** A larger pull request can hit the limit. `mwe/pr-shards` is to end that.
+- **`a_cleanup_owed_is_sent_once_to_its_host_and_to_no_other`** (`tests/hostlink.rs`) fails at times on a busy machine. The repair is in #169.
+- **Coverage of regions has little room:** 98.21 % at the last count, and the floor is 98.2 %.
+- **There is no backup** until #169 has merged and somebody runs `factory-core dump` on a schedule.
+- A fix round does not wait for checks that still run (`to_repair` in `rules/repair_holds.rs`).
+- No alert names a required check that never reports.
 - Repairs that end `blocked` with an unmoved head do not slow the others down. 20 red pull requests can cost 60 runs.
 
 ## How the driver works
@@ -242,7 +258,11 @@ Known, with no issue yet:
   2. Post the verdict as the status `review` on that head with `scripts/post-review-status.sh`.
   3. Wait for the check `gates`. Then run `gh pr merge <n> --auto --match-head-commit <sha>`.
   4. The queue tests a commit of its own. Post the verdict there too, with `--queue`. The script does it only when the
-     tree is the reviewed one. `land.sh <pr> <sha> <verdict>` does steps 2 to 4.
+     tree is the reviewed one. `land.sh <pr> <sha> <verdict>` does steps 2 to 4. If `land.sh` has ended without a merge,
+     start it again with the same head and verdict.
+- **To land a stacked branch:** a branch that stands on another part goes onto that part's queue commit. `waitq.sh <pr>`
+  prints the commit. Then `openpr.sh <queue commit> <approved parent> <approved head> <new branch>` pushes the branch and opens the
+  pull request. The scripts are in `~/.claude/orchestrate/factory-core-mwe/`.
 - **Versions.** Take the next free `RULES_VERSION` and `STATE_VERSION` when the branch is rebased to land. Raise
   `RULES_VERSION` only when an input that a log can already hold gives another decision. The comments at both
   constants have the full rule. A raise needs a new recording of the replay log. `tools/dev-live.sh replay-check` on a log of
@@ -269,32 +289,47 @@ Known, with no issue yet:
 - **Build the workspace before the `daemon_e2e` tests** (`cargo test --workspace --no-run`). With a cold build they time out.
 - **`/tmp` is memory here.** Set `TMPDIR=~/.cache/factory-core-tmp` for mutants, and keep clones and build trees out of `/tmp`.
 - **A new test takes less than 15 s**, else the mutants gate cannot prove its catches.
+- **One large push at a time while something is in the merge queue.** GitHub gives between 20 and 60 runners at once. On 2026-12-25 #151
+  left the queue with `checks_timed_out`, because the shards of other pull requests had them all.
+- **Start a nightly run by hand with `gh workflow run nightly.yml`.** A rerun of an old run tests its old commit.
+- **Build output fills the disk.** One worktree reached 113 GB, and the disk was 87 % full on 2026-12-26. Remove the `target`
+  of a worktree when its part has landed.
 
 ## Open
 
 ### Questions for the user
 
 Each has a default that is in use until the user answers. None blocks the build. Where the last column
-says "keep", the driver recommends the default.
+says "keep", the driver recommends the default. Ask 1 to 7 first.
 
 | # | question | the default in use | recommendation |
 |---|---|---|---|
-| 1 | May the factory act on its own decisions that are easy to undo, before an answer can be replaced (unit 11)? Until then a person can stop such a default, and the user can only keep it, not swap it | no. `DEFAULTS_APPLY` in `knobs.rs` is `false` since D9. Drafts and judges go on, and each decision waits for a person | **not until unit 11.** To allow it, set the constant to `true`, raise `RULES_VERSION` and record the log of the rules again |
-| 2 | Does a STOP on a host tag also hold repairs? A hard one does since 2026-12-25 | a repair avoids a stopped host while another can take it, and else runs there (F4-J80) | **yes, hold them.** The purpose of that STOP is to free the host |
-| 3 | May the factory repair a rejected pull request by itself, at most 3 times, ahead of other work and past the pacing? Asked on 2026-12-24. The driver's log has no answer | yes, since #147. `core stop set --scope repairs` stops it | keep |
-| 4 | Does a task stop by itself after many handovers? ([flow 5](docs/flows/flow-05-jobs-and-runtimes.md#12-open-questions)) | no. An alert comes at the fifth | keep |
-| 5 | May a brief over 256,000 bytes be refused? J13, which the user confirmed, says that an over-long brief is no refusal | it is refused, since #128 | keep. A daemon cannot read such a prompt |
-| 6 | How much of a fresh usage window may be spent at once? ([flow 4](docs/flows/flow-04-scheduling.md#open-questions), as are 7 to 9) | the pacing line starts at 40 % for 5 h and 20 % for the week | keep, and measure |
-| 7 | May the driver drop a task? | yes, and the user too | keep |
-| 8 | Must a STOP be able to end on a condition? | no, it ends at a time or when the user clears it | keep |
-| 9 | May a task that the driver marks P0 use the usage reserve? | yes | keep |
-| 10 | Which model reviews? ([flow 6](docs/flows/flow-06-landing.md#open-questions), as are 11 and 12) | `opus` | keep |
-| 11 | May anybody overrule a wrong `block`? | no | keep |
-| 12 | How does the user tell the core that a repo no longer requires `review`? | no command does it, and the core goes on asking for its verdict | keep |
-| 13 | After a kill that an online host never answers, does the core give the room up without the host's word? ([flow 5 §7.7](docs/flows/flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)) | no | keep |
-| 14 | Which push service and which outside check tell the user that the machine is off? ([flow 8](docs/flows/flow-08-recovery.md#open-questions), as is 15) | none. The user is looking into it | needs the user |
-| 15 | Who starts the driver when its session has ended? | the user | keep |
-| 16 | Three smaller ones in [flow 11](docs/flows/flow-11-generators-goals.md#open-questions): the time of the quality review, a goal that is built already, and known faults at the end of a milestone | as written there | keep |
+| 1 | May the factory act on its own recommendations that are easy to undo, and from when? | no. `DEFAULTS_APPLY` is `false`, and each decision waits for a person | **yes, after U5, U6 and U8 of unit 11.** Then each one can be taken back with one command |
+| 2 | May it also do so for a task that was redesigned once already? ([flow 2 §14](docs/flows/flow-02-decisions.md#14-open-questions)) The rule that the user confirmed says yes | nothing applies by itself, by question 1 | **no.** Two plans failed, so a person looks at it. Settle this before the yes to question 1 is built |
+| 3 | May a new recommendation of the factory close a pull request that has a person's own commit? | nothing applies by itself, by question 1 | **no.** The decision then waits for a person. A person's own answer still closes it |
+| 4 | Does a STOP on one machine (a host tag) also hold repairs? A hard one does since 2026-12-25 | a repair avoids a stopped host while another can take it, and else runs there (F4-J80) | **yes, hold them.** The purpose of that STOP is to free the machine |
+| 5 | After a restore, may the factory start work by itself? | not built. A restored store cannot boot before R8 | **no.** It holds every launch until the user confirms, because a STOP that was set after the dump is lost with it |
+| 6 | Where do the dumps go? | no folder is set. The command of #169 refuses to run without one | **a folder of its own inside the user's Windows profile that OneDrive does not sync.** Other folders on that drive can be read by every account of the machine |
+| 7 | May a `research` task read the web? | no (F5-J150) | keep. The other choice is a list of domains that only the user sets |
+| 8 | May the factory repair a rejected pull request by itself, at most 3 times, ahead of other work and past the pacing? Asked on 2026-12-24. The driver's log has no answer | yes, since #147. `core stop set --scope repairs` stops it | keep |
+| 9 | Does a task stop by itself after many handovers? ([flow 5](docs/flows/flow-05-jobs-and-runtimes.md#12-open-questions)) | no. An alert comes at the fifth | keep |
+| 10 | May a brief over 256,000 bytes be refused? J13, which the user confirmed, says that an over-long brief is no refusal | it is refused, since #128 | keep. A daemon cannot read such a prompt |
+| 11 | How much of a fresh usage window may be spent at once? ([flow 4](docs/flows/flow-04-scheduling.md#open-questions), as are 12 to 14) | the pacing line starts at 40 % for 5 h and 20 % for the week | keep, and measure |
+| 12 | May the driver drop a task? | yes, and the user too | keep |
+| 13 | Must a STOP be able to end on a condition? | no, it ends at a time or when the user clears it | keep |
+| 14 | May a task that the driver marks P0 use the usage reserve? | yes | keep |
+| 15 | Which model reviews? ([flow 6](docs/flows/flow-06-landing.md#open-questions), as are 16 and 17) | `opus` | keep |
+| 16 | May anybody overrule a wrong `block`? | no | keep |
+| 17 | How does the user tell the core that a repo no longer requires `review`? | no command does it, and the core goes on asking for its verdict | keep |
+| 18 | After a kill that an online host never answers, does the core give the room up without the host's word? ([flow 5 §7.7](docs/flows/flow-05-jobs-and-runtimes.md#77-a-kill-that-no-host-answers)) | no | keep |
+| 19 | Which push service and which outside check tell the user that the machine is off? ([flow 8](docs/flows/flow-08-recovery.md#open-questions), as is 20) | none. The user is looking into it | needs the user |
+| 20 | Who starts the driver when its session has ended? | the user | keep |
+| 21 | Three smaller ones in [flow 11](docs/flows/flow-11-generators-goals.md#open-questions): the time of the quality review, a goal that is built already, and known faults at the end of a milestone | as written there | keep |
+
+**Decided:** a hard STOP holds every launch, repairs too (2026-12-25, under [Decided](#decided)).
+
+**Two choices of `plan-recovery.md` come later,** with the parts that need them: a copy of `core.toml` beside the dump, without the
+database URL and without any key (recommended: yes), and a surgery while factory-core is not an enrolled repo (recommended: refuse it).
 
 **Five readings change something that the user confirmed, and wait for a yes** (2026-12-22,
 `docs/07-open-questions.md`, "The second review of pull request 23"):
@@ -304,9 +339,6 @@ says "keep", the driver recommends the default.
 - "Most blocking" puts the decisions that hold the current milestone before the count of waiting rows (F2-J14 on F2-Q6);
 - a goal whose exit check passes does not close while it waits for a decision (F11-J32 on round 7);
 - a dep on a `done` row of a replaced ruling is not met (F4-J19 on §1.9).
-
-**To tell the user when F7 lands:** F5-J141 and F5-J144 narrow two confirmed lines of flow 5. One death that the
-infrastructure caused sends the task back to the queue, and the backoff after such a verdict is not the one for its cause.
 
 **Only the user can do these:** create the GitHub App ("Tell me when you need the GitHub App, and give me the exact
 steps"), allow the usage-limit run J90 ("Ask me before running it"), set or clear a STOP, and take the root and
@@ -340,7 +372,7 @@ identity belongs to unit 16.
 
 ## Pending work
 
-1. **Build the MWE** by the plan below: units 9 and 10 as in [what is left](#what-is-left-of-units-9-and-10), then unit 11.
+1. **Build the MWE** by the plan below, in [this order](#the-order).
 2. **Take the leftovers of the skeleton setup**, above.
 3. **Operate the MWE** as its user until the handover
    ([Driver](docs/06-building-blocks.md#driver-bootstrap-operator)).
@@ -352,9 +384,8 @@ needs have merged. The units that are done are in the table [above](#done).
 
 | # | unit | builds | needs |
 |---|---|---|---|
-| 9 | `fixer-ladder` | flow 1 §4 and flow 5 §5.3: `fix_of` rows, the rounds, the investigators and the redesign; the first wait of issue 32 | in work |
-| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: raise, draft, gate, judge, carry, the driver's commands and the two views; in flow 4 the filter on decisions in force and the `judge` gate | in work |
-| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. It also lifts "a default never replaces another option", and adds a counter for `ruling_no` to the state | 10 |
+| 10 | `decisions` | flow 2 §1 to §6, §8 and §9: raise, draft, gate, judge, carry, the driver's commands and the two views; in flow 4 the filter on decisions in force and the `judge` gate. Only the proof, D13, is left | in work |
+| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2 | in work |
 | 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22. An exit check that asks a question on every run needs a cap | 7, 10 |
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
@@ -364,13 +395,13 @@ needs have merged. The units that are done are in the table [above](#done).
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
 
-Units 16, 18 and 19 need nothing that is still open, so they can fill a free slot. The first work after the MWE is a
+Units 18 and 19 need nothing that is still open, so they can fill a free slot. The first work after the MWE is a
 separate OS user for the workers (the user's answer to question 1 of
 [flow 6](docs/flows/flow-06-landing.md#open-questions)).
 
 **Milestones for the user's reports:** a task that the factory reviews and lands by itself (unit 8, done), a red pull
-request that it repairs by itself (9, on `master` and not seen live), a question that it answers or brings to the
-driver (10), a goal that it plans, builds and closes (12).
+request that it repairs by itself (9, done and not seen live), a question that it answers or brings to the
+driver (10, on `master` and not seen live), a goal that it plans, builds and closes (12).
 
 #### Unit 8, in order
 
