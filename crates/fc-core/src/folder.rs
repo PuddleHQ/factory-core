@@ -4,7 +4,10 @@
 //! file in it is swapped for a link meanwhile.
 
 use nix::dir::Dir;
-use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, OpenHow, ResolveFlag, openat, openat2, renameat};
+use nix::fcntl::{
+    AT_FDCWD, AtFlags, OFlag, OpenHow, RenameFlags, ResolveFlag, openat, openat2, renameat,
+    renameat2,
+};
 use nix::sys::stat::{FileStat, Mode, fstat, fstatat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use std::fs::File;
@@ -85,6 +88,17 @@ impl Folder {
 
     pub(crate) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         Ok(renameat(&self.handle, from, &self.handle, to)?)
+    }
+
+    /// As `rename`, and fails when the new name is taken.
+    pub(crate) fn rename_new(&self, from: &str, to: &str) -> io::Result<()> {
+        let flags = RenameFlags::RENAME_NOREPLACE;
+        Ok(renameat2(&self.handle, from, &self.handle, to, flags)?)
+    }
+
+    /// Whether anything has this name, a link too.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.seen(name).is_ok()
     }
 
     /// Removes the file of this name when it is still the one that was `seen`, and
@@ -170,6 +184,22 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         }
         assert_eq!(std::fs::read(at("file")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn a_new_name_that_is_taken_keeps_its_file() {
+        let (dir, folder) = folder();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("a"), "a").unwrap();
+        std::fs::write(at("b"), "b").unwrap();
+        let refused = folder.rename_new("a", "b").unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(at("b")).unwrap(), b"b");
+        folder.rename_new("a", "c").unwrap();
+        assert_eq!(
+            ["a", "b", "c"].map(|name| folder.has(name)),
+            [false, true, true]
+        );
     }
 
     #[test]

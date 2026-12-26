@@ -256,6 +256,8 @@ the end of the journal on stdin.
   `--state-dir` is for a config that cannot be read, which is itself a reason for a crash loop.
 - **Each marker has its own name.** A second crash loop before the repair, two commands at once
   and a clock that went back overwrite nothing. A name that is taken moves `failed_at` on by 1 ms.
+  A file `<name>.partial` keeps its time for one command, and the last step refuses a name that is
+  taken. Each boot names a partial file that a killed command left. A person removes it.
 - **The file** is written under another name and synced, and gets its own name last. Only its
   owner can read it. So the command runs as the user of the core.
 - **The command ends by itself.** It reads stdin for at most 10 s and 64 MiB. It needs no
@@ -270,22 +272,40 @@ the end of the journal on stdin.
 again, and the journal can go on into the prompt of a run. So the command leaves out each line
 that can hold a secret, and says how many. The boot does the same again with its own config.
 
-- **By value**: the password in `database_url` and in the URLs of `[remotes]`, a user name of 16
-  characters or more in such a URL, because a token can stand there, the credential of GitHub, and
-  the TLS key. A piece of 8 characters is enough.
-- **By form**, for what the core does not know or has only as a hash: tokens of GitHub, Claude,
-  hosts and operators, JSON web tokens, private keys, a password in any URL, a value after a name
-  such as `password` or `token`, and long random text.
+- **By value**: the password in `database_url` and in the URLs of `[remotes]`, a user name or a
+  setting of 16 characters or more in such a URL, because a token can stand there, the credential
+  of GitHub in a file, and the TLS key. A piece of 8 characters is enough.
+- **By form**, for what the core does not know or has only as a hash:
+  - tokens of GitHub, Claude, hosts and operators, JSON web tokens and private keys;
+  - a URL with a login;
+  - the value after a name with `pass`, `pwd`, `secret`, `token`, `api_key`, `private_key`,
+    `authorization` or `credential` in it, and after `Bearer` and `Basic`. The name can go on, as in
+    `secret_key=x` and `passwords: x`;
+  - 16 letters and digits or more with at least 4 changes between digits, small letters and
+    capitals.
 - **In each spelling**: in quotes, in JSON, in the debug form of Rust, percent-encoded, as a list
-  of bytes, and split over lines.
-- **At the ends.** The tail has at most 16 KiB of whole lines. The first line goes when something
-  was cut before it, because it can be the rest of a secret.
+  of bytes, with colours, and split over lines.
+- **A commit and a UUID stay**, because a person needs them: 40 small hex digits, and a UUID. No
+  secret of the core has the form of a UUID. Only a token of GitHub from before 2021 has that of a
+  commit. In a file it is known by its value. When the token comes from `gh auth token`, the
+  command does not know it, and a commit goes too.
+- **At the ends.** The tail has at most 16 KiB of whole lines, and at most 2,000 bytes of each. The
+  first line goes when something was cut before it, because it can be the rest of a secret.
+- **The exit status and the version** are looked at in the same way. One with a secret is
+  `left-out`.
 - **When in doubt, nothing.** When the config, or a secret that it names, cannot be read, the event
-  has no journal at all and says why.
-- **What it cannot find** is a secret that the config does not name, that has no known form and no
-  name before it, and that is under 16 characters or looks like words: it has few digits and
-  capitals between its small letters. A password that is a common word takes many
-  lines with it.
+  has no journal at all and says why. A relative `tls_dir` without a key in it counts as one: the
+  core can have been started in another folder.
+- **What it does not find** is a secret that the config does not name, that has none of these forms,
+  and that has no such name before it:
+  - one of under 16 letters and digits, or one that looks like words;
+  - a random password with other characters in it, such as `x7#Kp!2v`: they break it into pieces
+    that are too short;
+  - a value after another name (`key=x`), or with other words between the name and the value;
+  - a token in the path of a URL of `[remotes]`.
+
+  So a secret of the core belongs in its config, where the command sees it. A password that is a
+  common word takes many lines with it.
 
 **The update path** (confirmed, F8-Q4: "C planned for the update path (not
 immediately for the normal keepalive)"). When a new version fails under
@@ -820,7 +840,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J24**: the marker command, its limits, a file for each crash loop, and no secret in the
   event (§5). Rejected: one `crash-loop.json`, because a second crash loop before the repair would
   overwrite the first; to replace only the secret in its line, because the rest of the line shows
-  where a weak one stood; a boot that stops at a marker that it cannot read.
+  where a weak one stood; a boot that stops at a marker that it cannot read; to leave out every
+  commit, because the lines about a landing are of no use without it.
 
 ## 13. UI view
 

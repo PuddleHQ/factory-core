@@ -36,6 +36,11 @@ const READ_MAX: usize = 64 * 1024 * 1024;
 const MARKER_MAX: u64 = 64 * 1024;
 
 const START_OF_NAME: &str = "crash-loop-";
+/// What the name of a marker has after it: while the command writes it, and after a
+/// boot that recorded it, or could not read it.
+const PARTIAL: &str = ".partial";
+const RECORDED: &str = ".recorded";
+const UNREADABLE: &str = ".unreadable";
 
 /// `factory-core crash-marker`. Without a config that can be read, or a secret of it,
 /// the marker has no journal: nobody can tell then what to leave out.
@@ -59,23 +64,13 @@ pub fn mark(
         format!("no marker is written: {shown} does not open (no part may be a link): {e}")
     })?;
     let journal = Journal::read(journal, READ_WITHIN);
-    let (failed_at, partial) = claim(&folder, now)
-        .map_err(|e| format!("no marker is written: {shown} takes no new file: {e}"))?;
-    let marker = CoreCrashLooped {
+    let name = write(&folder, now, |failed_at| CoreCrashLooped {
         failed_at,
         core_version: VERSION.into(),
-        exit_status: word(exit_status),
+        exit_status: word(exit_status, &secrets),
         journal_tail: journal.tail(&secrets),
-    };
-    let name = pending(failed_at.0);
-    let written = serde_json::to_vec_pretty(&marker)
-        .map_err(io::Error::from)
-        .and_then(|json| (&partial.file).write_all(&json))
-        .and_then(|()| partial.file.sync_all())
-        .and_then(|()| folder.rename(&partial.name, &name));
-    written.map_err(|e| format!("no marker is written: {shown}/{name}: {e}"))?;
-    partial.keep();
-    folder.handle.sync_all()?;
+    });
+    let name = name.map_err(|e| format!("no marker is written: {shown} takes no new file: {e}"))?;
     #[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
     {
         println!("wrote {shown}/{name}");
@@ -93,26 +88,52 @@ fn time_of(name: &str) -> Option<i64> {
     time.parse().ok()
 }
 
-/// A new file for the marker, and the first time from `now` that no other marker has.
-fn claim(folder: &Folder, now: Timestamp) -> io::Result<(Timestamp, Unfinished<'_>)> {
-    let names = folder.names()?;
-    let is_taken = |at: i64| {
-        let start = format!("{START_OF_NAME}{at}.");
-        names.iter().any(|name| name.starts_with(&start))
-    };
+/// Writes the `marker` of the first time from `now` that no other marker has, and gives
+/// its name. The partial file comes first: while it is there, no other command takes
+/// that time, so what another one wrote before is seen, and nothing comes after.
+fn write(
+    folder: &Folder,
+    now: Timestamp,
+    marker: impl Fn(Timestamp) -> CoreCrashLooped,
+) -> io::Result<String> {
     let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
-    for at in (now.0..now.0.saturating_add(100)).filter(|at| !is_taken(*at)) {
-        match Unfinished::create(folder, format!("{}.partial", pending(at))) {
-            Ok(file) => return Ok((Timestamp(at), file)),
-            // Another command can have taken the name just now.
-            Err(error) => last = error,
+    for at in now.0..now.0.saturating_add(100) {
+        let name = pending(at);
+        let partial = match Unfinished::create(folder, format!("{name}{PARTIAL}")) {
+            Ok(partial) => partial,
+            Err(error) => {
+                last = error;
+                continue;
+            }
+        };
+        // In this order: a boot gives a marker one of the other names meanwhile.
+        if ["", RECORDED, UNREADABLE]
+            .iter()
+            .any(|end| folder.has(&format!("{name}{end}")))
+        {
+            continue;
         }
+        let json = serde_json::to_vec_pretty(&marker(Timestamp(at)))?;
+        (&partial.file).write_all(&json)?;
+        partial.file.sync_all()?;
+        if let Err(error) = folder.rename_new(&partial.name, &name) {
+            last = error;
+            continue;
+        }
+        partial.keep();
+        folder.handle.sync_all()?;
+        return Ok(name);
     }
     Err(last)
 }
 
 /// A short text of a supervisor or a file, as one word.
-fn word(text: &str) -> String {
+fn word(text: &str, secrets: &Result<Secrets, String>) -> String {
+    let by_form = Secrets::default();
+    let secrets = secrets.as_ref().unwrap_or(&by_form);
+    if secrets.found_in(&[text.to_owned()]).contains(&true) {
+        return "left-out".into();
+    }
     let is_in = |c: char| c.is_ascii_alphanumeric() || "-_.+/".contains(c);
     let word = text.chars().take(40);
     let word: String = word.map(|c| if is_in(c) { c } else { '-' }).collect();
@@ -121,6 +142,26 @@ fn word(text: &str) -> String {
     } else {
         word
     }
+}
+
+/// A line without the codes that colour it, which can stand in the middle of a name,
+/// and without other characters that nobody sees.
+fn plain(line: &str) -> String {
+    let mut parts = line.split("\x1b[");
+    let first = parts.next().unwrap_or_default();
+    let is_last = |c: char| ('@'..='~').contains(&c);
+    let others = parts.map(|part| part.split_once(is_last).map_or("", |(_, text)| text));
+    let is_shown = |c: &char| *c == '\t' || !c.is_control();
+    let text = std::iter::once(first).chain(others);
+    text.flat_map(str::chars).filter(is_shown).collect()
+}
+
+const NOTE: &str = " x left out: a line that can hold a secret]";
+
+/// How many lines `line` stands for: a note of an earlier look has a number.
+fn stands_for(line: &str) -> usize {
+    let number = line.strip_prefix('[').and_then(|l| l.strip_suffix(NOTE));
+    number.and_then(|n| n.parse().ok()).unwrap_or(1)
 }
 
 /// The end of a journal.
@@ -181,24 +222,20 @@ impl Journal {
             }
         };
         let text = String::from_utf8_lossy(&self.text);
-        let is_shown = |c: &char| *c == '\t' || !c.is_control();
-        let lines = text
-            .lines()
-            .map(|line| line.chars().filter(is_shown).collect());
-        let mut lines: Vec<String> = lines.skip(usize::from(self.is_cut)).collect();
+        let lines: Vec<String> = text.lines().map(plain).collect();
+        // The half lines at the two ends too: a secret can go on in the line beside one.
+        let found = secrets.found_in(&lines);
+        let lines = found.into_iter().zip(lines);
+        let mut lines: Vec<(bool, String)> = lines.skip(usize::from(self.is_cut)).collect();
         if !self.has_ended {
             lines.pop();
         }
 
         let mut shown: Vec<String> = Vec::new();
-        let found = secrets.found_in(&lines);
-        let lines: Vec<(bool, String)> = found.into_iter().zip(lines).collect();
         for part in lines.chunk_by(|(a, _), (b, _)| a == b) {
             if let [(true, _), ..] = part {
-                shown.push(format!(
-                    "[{} x left out: a line that can hold a secret]",
-                    part.len()
-                ));
+                let number: usize = part.iter().map(|(_, line)| stands_for(line)).sum();
+                shown.push(format!("[{number}{NOTE}"));
             } else {
                 shown.extend(part.iter().map(|(_, line)| {
                     let mut line = line.clone();
@@ -211,7 +248,12 @@ impl Journal {
             shown.push("[the journal went on, and its end is not here]".into());
         }
         if shown.is_empty() {
-            return "[the journal is empty]".into();
+            let why = if self.is_cut {
+                "has no whole line here"
+            } else {
+                "is empty"
+            };
+            return format!("[the journal {why}]");
         }
 
         let cut = "[the start is cut off]\n";
@@ -254,6 +296,12 @@ pub(crate) async fn record(writer: &Writer, config: &Config) -> Result<(), Write
             return Ok(());
         }
     };
+    for name in names.iter().filter(|name| name.ends_with(PARTIAL)) {
+        diag(format_args!(
+            "{shown}/{name} is a marker that is not whole, so its crash loop is not recorded: \
+             the command that writes it was ended, or is at work"
+        ));
+    }
     let mut markers: Vec<(i64, String)> = names
         .into_iter()
         .filter_map(|name| Some((time_of(&name)?, name)))
@@ -276,12 +324,12 @@ pub(crate) async fn record(writer: &Writer, config: &Config) -> Result<(), Write
                 NewEvent::new(Actor::Core, body).with_key(format!("crash-loop/{failed_at}"));
             writer.submit(input).await?;
             kill::at("crash-loop-before-rename");
-            format!("{name}.recorded")
+            format!("{name}{RECORDED}")
         } else {
             diag(format_args!(
                 "{shown}/{name} is no marker of a crash loop, so it is not recorded"
             ));
-            format!("{name}.unreadable")
+            format!("{name}{UNREADABLE}")
         };
         if let Err(error) = folder.rename(&name, &new_name) {
             diag(format_args!(
@@ -302,8 +350,8 @@ fn checked(marker: CoreCrashLooped, secrets: &Result<Secrets, String>) -> CoreCr
     };
     CoreCrashLooped {
         failed_at: marker.failed_at,
-        core_version: word(&marker.core_version),
-        exit_status: word(&marker.exit_status),
+        core_version: word(&marker.core_version, secrets),
+        exit_status: word(&marker.exit_status, secrets),
         journal_tail: journal.tail(secrets),
     }
 }
@@ -315,6 +363,15 @@ mod tests {
     fn read(input: impl Read + Send + 'static) -> String {
         let journal = Journal::read(input, Duration::from_millis(300));
         journal.tail(&Ok(Secrets::default()))
+    }
+
+    fn marker(failed_at: Timestamp) -> CoreCrashLooped {
+        CoreCrashLooped {
+            failed_at,
+            core_version: "0.1.0".into(),
+            exit_status: "70".into(),
+            journal_tail: "it ends".into(),
+        }
     }
 
     #[test]
@@ -358,8 +415,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_stays_and_the_start_of_an_escape_does_not() {
-        assert_eq!(read(io::Cursor::new("a\tb\x1b[0m\r\nc\0")), "a\tb[0m\nc");
+    fn a_tab_stays_and_a_code_for_a_colour_does_not() {
+        assert_eq!(read(io::Cursor::new("a\tb\x1b[0m\r\nc\0")), "a\tb\nc");
+        let coloured = "a\n\x1b[1;31mpass\x1b[0mword\x1b[2m=\x1b[0mhunter x\n\x1b[3mb\x1b[";
+        let left_out = "a\n[1 x left out: a line that can hold a secret]\nb";
+        assert_eq!(read(io::Cursor::new(coloured)), left_out);
     }
 
     /// Somebody cut it to that length, and nobody knows what stood before.
@@ -386,16 +446,90 @@ mod tests {
         for taken in ["7.json", "8.json.recorded", "9.json.partial", "100.json"] {
             std::fs::write(dir.path().join(format!("crash-loop-{taken}")), "").unwrap();
         }
-        let (at, file) = claim(&folder, Timestamp(7)).unwrap();
-        assert_eq!(
-            (at.0, file.name.as_str()),
-            (10, "crash-loop-10.json.partial")
-        );
+        let write = |now| write(&folder, Timestamp(now), marker);
+        assert_eq!(write(7).unwrap(), "crash-loop-10.json");
         for at in 200..300 {
             std::fs::write(dir.path().join(pending(at)), "").unwrap();
         }
-        let full = claim(&folder, Timestamp(200)).err().unwrap();
+        let full = write(200).unwrap_err();
         assert_eq!(full.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(claim(&folder, Timestamp(201)).unwrap().0, Timestamp(300));
+        assert_eq!(write(201).unwrap(), "crash-loop-300.json");
+    }
+
+    /// Another command, or a person, has a marker of that time ready just before the
+    /// rename.
+    #[test]
+    fn a_marker_that_comes_in_between_is_not_written_over() {
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let dir = tempfile::tempdir_in(parent).unwrap();
+        let folder = Folder::open(dir.path()).unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let name = write(&folder, Timestamp(7), |failed_at| {
+            if failed_at == Timestamp(7) {
+                std::fs::write(at("crash-loop-7.json"), "the first").unwrap();
+            }
+            marker(failed_at)
+        });
+        assert_eq!(name.unwrap(), "crash-loop-8.json");
+        let first = std::fs::read(at("crash-loop-7.json")).unwrap();
+        assert_eq!(first, b"the first");
+        let second = std::fs::read(at("crash-loop-8.json")).unwrap();
+        let second: CoreCrashLooped = serde_json::from_slice(&second).unwrap();
+        assert_eq!(second, marker(Timestamp(8)));
+        assert_eq!(
+            folder
+                .names()
+                .unwrap()
+                .iter()
+                .filter(|n| n.contains("crash"))
+                .count(),
+            2
+        );
+    }
+
+    /// The boot looks again at a tail that has notes of the command.
+    #[test]
+    fn a_note_that_is_left_out_keeps_its_number() {
+        let tail = "a\npwd=\n[7 x left out: a line that can hold a secret]\nb";
+        let expected = "a\n[8 x left out: a line that can hold a secret]\nb";
+        assert_eq!(read(io::Cursor::new(tail)), expected);
+    }
+
+    #[test]
+    fn a_secret_that_begins_in_the_first_half_line_takes_the_next_line() {
+        let journal = Journal {
+            text: b"at correct\n horse x\nb".to_vec(),
+            is_cut: true,
+            has_ended: true,
+        };
+        let secrets = Ok(Secrets::new(&["correct horse".to_owned()]));
+        let expected = "[the start is cut off]\n[1 x left out: a line that can hold a secret]\nb";
+        assert_eq!(journal.tail(&secrets), expected);
+    }
+
+    #[test]
+    fn a_last_line_that_is_too_long_is_not_an_empty_journal() {
+        let long = "a ".repeat(LOOKED_AT);
+        assert_eq!(
+            read(io::Cursor::new(long)),
+            "[the journal has no whole line here]"
+        );
+        assert_eq!(read(io::empty()), "[the journal is empty]");
+    }
+
+    #[test]
+    fn a_status_and_a_version_with_a_secret_are_left_out() {
+        let known = Ok(Secrets::new(&["orange".to_owned()]));
+        for (text, expected) in [
+            ("SIGKILL", "SIGKILL"),
+            ("", "unknown"),
+            ("an orange", "left-out"),
+            ("token=x", "left-out"),
+        ] {
+            assert_eq!(word(text, &known), expected);
+        }
+        let unread = Err("the config cannot be read".to_owned());
+        assert_eq!(word("70", &unread), "70");
+        assert_eq!(word("token=x", &unread), "left-out");
     }
 }

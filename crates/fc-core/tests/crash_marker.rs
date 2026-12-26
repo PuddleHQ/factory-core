@@ -145,7 +145,7 @@ fn the_marker_tells_of_the_crash_loop_and_only_its_owner_reads_it() {
         failed_at: marker.failed_at,
         core_version: fc_core::VERSION.into(),
         exit_status: "70".into(),
-        journal_tail: "it starts\n[1mit ends".into(),
+        journal_tail: "it starts\nit ends".into(),
     };
     assert_eq!(marker, &expected);
     assert!((before..=fc_core::writer::now()).contains(&marker.failed_at));
@@ -223,6 +223,11 @@ fn a_secret_that_cannot_be_read_leaves_the_journal_out() {
     std::fs::create_dir_all(place.at("tls/key.pem")).unwrap();
     left_out("the private key in `tls_dir` cannot be read");
     std::fs::remove_dir(place.at("tls/key.pem")).unwrap();
+    let config = std::fs::read_to_string(place.at("core.toml")).unwrap();
+    let relative = config.replace(&format!("{}/tls", place.dir.path().display()), "tls");
+    std::fs::write(place.at("core.toml"), relative).unwrap();
+    left_out("`tls_dir` is not an absolute path, and there is no private key");
+    std::fs::write(place.at("core.toml"), config).unwrap();
     std::fs::remove_file(place.at("gh.token")).unwrap();
     left_out("the file with the credential of GitHub cannot be read");
     std::fs::write(place.at("gh.token"), "x").unwrap();
@@ -230,6 +235,52 @@ fn a_secret_that_cannot_be_read_leaves_the_journal_out() {
     let config = config.replace("127.0.0.1:1/", "127.0.0.1:port/");
     std::fs::write(place.at("core.toml"), config).unwrap();
     left_out("`database_url` does not parse");
+}
+
+/// Nothing but the config tells that each of these is a secret.
+#[test]
+fn a_secret_of_the_config_is_known_whatever_it_looks_like() {
+    let place = Place::new();
+    let config = std::fs::read_to_string(place.at("core.toml")).unwrap();
+    std::fs::create_dir(place.at("tls")).unwrap();
+    std::fs::write(place.at("tls/key.pem"), "the words of a key\n").unwrap();
+    let with = |old: &str, new: &str, said: &str| {
+        std::fs::write(place.at("core.toml"), config.replace(old, new)).unwrap();
+        let expected = "a\n[1 x left out: a line that can hold a secret]\nb";
+        let tail = place.tail(&[], &format!("a\nno login with {said}, says the host\nb\n"));
+        assert_eq!(tail, expected, "{said}");
+    };
+    let dashes = "-----wolf-and-bear";
+    with(IN_THE_URL, dashes, dashes);
+    with(AT_THE_REMOTE, dashes, dashes);
+    with("acme", "acme", "words of a");
+}
+
+/// A token of `gh` can have the form of a commit, and nothing here knows its value.
+#[test]
+fn a_commit_stays_unless_the_token_comes_from_gh() {
+    let place = Place::new();
+    let journal = "a\nthe head is 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 now\nb\n";
+    assert_eq!(place.tail(&[], journal), journal.trim_end());
+    let config = std::fs::read_to_string(place.at("core.toml")).unwrap();
+    let token_file = format!("token_file = \"{}\"\n", place.at("gh.token").display());
+    let of_gh = config.replace(&token_file, "");
+    assert_ne!(of_gh, config);
+    std::fs::write(place.at("core.toml"), of_gh).unwrap();
+    let left_out = "a\n[1 x left out: a line that can hold a secret]\nb";
+    assert_eq!(place.tail(&[], journal), left_out);
+}
+
+#[test]
+fn the_folder_of_the_config_comes_before_the_other_one() {
+    let place = Place::new();
+    std::fs::create_dir(place.at("other")).unwrap();
+    let other = place.at("other");
+    assert_eq!(
+        place.tail(&["--state-dir", other.to_str().unwrap()], "x\n"),
+        "x"
+    );
+    assert_eq!(names(&other), [""; 0]);
 }
 
 #[test]
@@ -315,7 +366,11 @@ async fn core_with(state: &Path) -> Harness {
     let h = Harness::new().await;
     let config = h.dir.path().join("core.toml");
     let text = std::fs::read_to_string(&config).unwrap();
-    let text = format!("state_dir = \"{}\"\n{text}", state.display());
+    let text = format!(
+        "state_dir = \"{}\"\n{text}\n[remotes]\n\
+         \"acme/other\" = \"https://bot:{AT_THE_REMOTE}@example.com/a.git\"\n",
+        state.display()
+    );
     std::fs::write(config, text).unwrap();
     h
 }
@@ -417,7 +472,10 @@ async fn a_boot_goes_on_with_a_marker_that_it_cannot_record() {
         .to_string()
     };
     write("crash-loop-1.json", "{\"failed_at\": \"HUNTER2\"");
-    write("crash-loop-20.json", &marker(20, "later\0\ntoken: x"));
+    write(
+        "crash-loop-20.json",
+        &marker(20, &format!("later\0\ntoken: x y\nas {AT_THE_REMOTE}")),
+    );
     // The clock went back before the second.
     write("crash-loop-3.json", &marker(3, "earlier"));
     write("crash-loop-4.json.partial", "{");
@@ -438,7 +496,7 @@ async fn a_boot_goes_on_with_a_marker_that_it_cannot_record() {
         exit_status: "unknown".into(),
         journal_tail: tail.into(),
     };
-    let cleaned = "later\n[1 x left out: a line that can hold a secret]";
+    let cleaned = "later\n[2 x left out: a line that can hold a secret]";
     let expected = [
         of(3, "earlier"),
         of(20, cleaned),
@@ -462,6 +520,10 @@ async fn a_boot_goes_on_with_a_marker_that_it_cannot_record() {
     for line in [
         format!(
             "factory-core: {state}/crash-loop-1.json is no marker of a crash loop, so it is not recorded\n"
+        ),
+        format!(
+            "factory-core: {state}/crash-loop-4.json.partial is a marker that is not whole, so its \
+             crash loop is not recorded: the command that writes it was ended, or is at work\n"
         ),
         format!(
             "factory-core: {state}/crash-loop-5.json is no file that the core can read, so its crash loop is not recorded\n"

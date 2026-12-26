@@ -143,7 +143,7 @@ fn secrets(file: &File) -> Result<Secrets, String> {
         .map_err(|_| "`database_url` does not parse".to_owned())?;
     let password = of_database.iter().find(|(name, _)| *name == "PGPASSWORD");
     known.extend(password.map(|(_, value)| value.to_string_lossy().into_owned()));
-    known.extend(file.remotes.values().flat_map(|url| login_in(url)));
+    known.extend(file.remotes.values().flat_map(|url| secrets_in(url)));
 
     let key = match &file.credentials {
         Some(CredentialsFile::Dev { token_file }) => token_file.clone(),
@@ -158,28 +158,33 @@ fn secrets(file: &File) -> Result<Secrets, String> {
     // The first start makes this one, so a core that never got so far has none.
     match std::fs::read(TlsFiles::in_dir(&file.tls_dir).key) {
         Ok(text) => known.push(String::from_utf8_lossy(&text).into_owned()),
+        // The core can have been started in another folder.
+        Err(_) if !file.tls_dir.is_absolute() => {
+            return Err("`tls_dir` is not an absolute path, and there is no private key".into());
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("the private key in `tls_dir` cannot be read".into()),
     }
-    Ok(Secrets::new(&known))
+    let mut secrets = Secrets::new(&known);
+    // The token comes from `gh`, and an old one has the form of a commit.
+    secrets.has_unknown_token = matches!(
+        file.credentials,
+        Some(CredentialsFile::Dev { token_file: None })
+    );
+    Ok(secrets)
 }
 
-/// The secrets in a URL, as they stand there. A token can be in the place of the user
-/// name, and is longer than a name.
-fn login_in(url: &str) -> Vec<String> {
-    let login = url
-        .split_once("://")
-        .and_then(|(_, after)| after.rsplit_once('@'));
-    let Some((login, _)) = login else {
-        return Vec::new();
-    };
+/// The secrets in a URL, as they stand there: the password, and what is too long for a
+/// name in the place of the user name, or for a setting in the query.
+fn secrets_in(url: &str) -> Vec<String> {
+    let after = url.split_once("://").map_or("", |(_, after)| after);
+    let login = after.rsplit_once('@').map_or("", |(login, _)| login);
     let (user, password) = login.split_once(':').unwrap_or((login, ""));
-    let token = Some(user).filter(|user| user.len() >= 16);
-    token
-        .into_iter()
-        .chain([password])
-        .map(str::to_owned)
-        .collect()
+    let query = after.split_once('?').map_or("", |(_, query)| query);
+    let settings = query.split('&').filter_map(|part| part.split_once('='));
+    let values = settings.map(|(_, value)| value);
+    let long = values.chain([user]).filter(|text| text.len() >= 16);
+    long.chain([password]).map(str::to_owned).collect()
 }
 
 /// What `toml` says of an error, without the text of the file that it quotes:
@@ -429,11 +434,12 @@ fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError
             let out = std::process::Command::new("gh")
                 .args(["auth", "token"])
                 .output()
-                .map_err(|e| ConfigError::Invalid(format!("running `gh auth token`: {e}")))?;
+                .map_err(|e| ConfigError::Invalid(format!("`gh auth token` cannot be run: {e}")))?;
             let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
             if !out.status.success() || token.is_empty() {
                 return Err(ConfigError::Invalid(
-                    "`gh auth token` gave no token: log in with `gh auth login` or set token_file"
+                    "`gh auth token` prints nothing. Log in with `gh auth login`, or set token_file \
+                     in core.toml"
                         .into(),
                 ));
             }
@@ -538,7 +544,7 @@ mod tests {
 
     #[test]
     fn the_login_in_a_url_is_a_secret_unless_it_is_only_a_name() {
-        let of = |url: &str| login_in(url).join(" ");
+        let of = |url: &str| secrets_in(url).join(" ");
         assert_eq!(of("https://bot:p%40s@example.com/a.git"), "p%40s");
         assert_eq!(
             of("https://a-token-in-place@example.com/a"),
@@ -551,6 +557,8 @@ mod tests {
         assert_eq!(of("ssh://not-a-token-yet@example.com/a"), "");
         assert_eq!(of("https://example.com/a.git"), "");
         assert_eq!(of("/srv/a.git"), "");
+        let query = "https://example.com/a?depth=1&key=a-token-in-place&x";
+        assert_eq!(of(query), "a-token-in-place ");
     }
 
     #[test]
@@ -866,8 +874,7 @@ mod tests {
 
     #[test]
     fn a_gh_that_fails_gives_no_token() {
-        let refused =
-            "`gh auth token` gave no token: log in with `gh auth login` or set token_file";
+        let refused = "`gh auth token` prints nothing. Log in with `gh auth login`, or set token_file in core.toml";
         if in_child_with_gh(
             "a_gh_that_fails_gives_no_token",
             Some("echo gho_stale; exit 1"),
@@ -878,8 +885,7 @@ mod tests {
 
     #[test]
     fn a_gh_that_prints_no_token_gives_no_token() {
-        let refused =
-            "`gh auth token` gave no token: log in with `gh auth login` or set token_file";
+        let refused = "`gh auth token` prints nothing. Log in with `gh auth login`, or set token_file in core.toml";
         if in_child_with_gh("a_gh_that_prints_no_token_gives_no_token", Some("echo")) {
             assert_eq!(gh_credentials().unwrap_err().to_string(), refused);
         }
@@ -890,7 +896,7 @@ mod tests {
         if in_child_with_gh("a_missing_gh_is_named", None) {
             assert_eq!(
                 gh_credentials().unwrap_err().to_string(),
-                "running `gh auth token`: No such file or directory (os error 2)"
+                "`gh auth token` cannot be run: No such file or directory (os error 2)"
             );
         }
     }

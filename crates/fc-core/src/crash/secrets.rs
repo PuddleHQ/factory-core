@@ -34,10 +34,9 @@ const TOKENS: &[&[u8]] = &[
 ];
 
 /// What stands in front of a secret, in small letters.
+/// More of the name can follow, as in `password`, `secret_key` and `tokens`.
 const NAMES: &[&[u8]] = &[
-    b"password",
-    b"passwd",
-    b"passphrase",
+    b"pass",
     b"pwd",
     b"secret",
     b"token",
@@ -47,12 +46,16 @@ const NAMES: &[&[u8]] = &[
     b"private_key",
     b"authorization",
     b"credential",
-    b"credentials",
 ];
 
 /// So many letters and digits, with so many changes between them, are no words.
 const RANDOM: usize = 16;
 const RANDOM_CHANGES: usize = 4;
+
+/// The digits of the name of a commit, and of the parts of a UUID. No secret of the core
+/// has the form of a UUID. Only a token of GitHub from before 2021 has that of a commit.
+const COMMIT: usize = 40;
+const UUID: [usize; 5] = [8, 4, 4, 4, 12];
 
 /// So many numbers of a byte in a row, each between two commas, are a text.
 const BYTES: usize = 4;
@@ -65,6 +68,8 @@ pub struct Secrets {
     /// The same of its letters and digits alone, which no quoting changes.
     bare_pieces: HashSet<Vec<u8>>,
     short: Vec<Vec<u8>>,
+    /// Whether there is a token of GitHub that is not among the values.
+    pub has_unknown_token: bool,
 }
 
 impl fmt::Debug for Secrets {
@@ -79,8 +84,7 @@ impl Secrets {
     pub fn new(values: &[String]) -> Self {
         let mut known = Self::default();
         let lines = values.iter().flat_map(|value| value.lines()).map(str::trim);
-        // The first and the last line of a key are in every key.
-        for line in lines.filter(|line| !line.is_empty() && !line.starts_with("-----")) {
+        for line in lines.filter(|line| !line.is_empty() && !is_end_of_a_key(line)) {
             let written: Text = line.bytes().map(|b| (b, 0)).collect();
             let meant = written.without_percents();
             for secret in [Some(written), meant].into_iter().flatten() {
@@ -140,7 +144,7 @@ impl Secrets {
         named(&text.bytes, &mut mark);
         urls(&text.bytes, &mut mark);
         keys(&text.bytes, &mut mark);
-        random(&text.bytes, &mut mark);
+        self.random(text, &mut mark);
         numbers(&text.bytes, &mut mark);
     }
 
@@ -163,6 +167,49 @@ impl Secrets {
             }
         }
     }
+
+    /// What no person wrote: letters and digits without the shape of words.
+    fn random(&self, text: &Text, mark: &mut impl FnMut(usize, usize)) {
+        let all: Vec<(usize, u8)> = text.bytes.iter().copied().enumerate().collect();
+        let of_id = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        let are_one_line = |a: usize, b: usize| text.line_of.get(a) == text.line_of.get(b);
+        let words = all.chunk_by(|(a, x), (b, y)| of_id(*x) && of_id(*y) && are_one_line(*a, *b));
+
+        let mut run: Vec<(usize, u8)> = Vec::new();
+        let mut is_random = false;
+        for word in words {
+            let bytes: Vec<u8> = word.iter().map(|(_, b)| *b).collect();
+            let is_id = is_id(&bytes, self.has_unknown_token);
+            for (at, b) in word.iter().copied() {
+                if is_id || !(b.is_ascii_alphanumeric() || b"_-+/=".contains(&b)) {
+                    run.clear();
+                    is_random = false;
+                } else if b.is_ascii_alphanumeric() {
+                    run.push((at, b));
+                }
+                let last = run
+                    .len()
+                    .checked_sub(RANDOM)
+                    .and_then(|from| run.get(from..));
+                let changes = last.unwrap_or_default().windows(2).filter(|pair| {
+                    matches!(pair, [(at, a), (next, b)] if at + 1 == *next
+                        && (a.is_ascii_digit() != b.is_ascii_digit()
+                            || (a.is_ascii_lowercase() && b.is_ascii_uppercase())))
+                });
+                is_random |= changes.count() >= RANDOM_CHANGES;
+                if let (true, Some((from, _))) = (is_random, run.first()) {
+                    mark(*from, at + 1);
+                }
+            }
+        }
+    }
+}
+
+/// The first or the last line of a key in a file, which is the same in every key.
+fn is_end_of_a_key(line: &str) -> bool {
+    ["-----BEGIN ", "-----END "]
+        .iter()
+        .any(|start| line.starts_with(start))
 }
 
 /// A letter or a digit, or a part of a letter that is not ASCII.
@@ -298,25 +345,32 @@ fn tokens(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
 }
 
 /// What has a name in front that says what it is: `password=x`, `"token": "x"`,
-/// `PASSWORD 'x'`, `--password x` and `Bearer x`. Not `password authentication failed`.
+/// `PASSWORD 'x'`, `Secret("x")`, `--password x` and `Bearer x`. Not `password
+/// authentication failed`.
 fn named(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
     let small = text.to_ascii_lowercase();
     let is_quote = |b: u8| b"\"'`\\".contains(&b);
     let is_between = |b: u8| is_space(b) || is_quote(b) || b"=:>{[(".contains(&b);
     for name in NAMES {
         for (at, after) in found(&small, name) {
-            let closed = after.get(length(after, is_quote)..).unwrap_or_default();
-            let spaces = length(closed, is_space);
-            let is_set = match closed.get(spaces) {
-                Some(b'=' | b':') => true,
-                Some(b) => is_quote(*b),
-                None => false,
+            let whole = length(after, |b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+            let after_name = after.get(whole..).unwrap_or_default();
+            let closed = after_name.get(length(after_name, is_quote)..);
+            let closed = closed.unwrap_or_default().trim_ascii_start();
+            let is_set = match closed {
+                [b'=' | b':', ..] => true,
+                [b'(', b, ..] | [b, ..] => is_quote(*b),
+                [] => false,
             };
             let is_option = small
                 .get(..at)
                 .is_some_and(|before| before.ends_with(b"--"));
             if is_set || is_option {
-                let between = length(after, is_between);
+                let mut between = whole + length(after_name, is_between);
+                let in_some = after.get(between..).and_then(|b| b.strip_prefix(b"some("));
+                if let Some(value) = in_some {
+                    between += 5 + length(value, is_between);
+                }
                 let value = after.get(between..).unwrap_or_default();
                 let value = length(value, |b| !is_space(b));
                 mark(at, at + name.len() + between + value);
@@ -373,31 +427,13 @@ fn keys(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
     }
 }
 
-/// What no person wrote: letters and digits without the shape of words.
-fn random(text: &[u8], mark: &mut impl FnMut(usize, usize)) {
-    let mut run: Vec<(usize, u8)> = Vec::new();
-    let mut is_random = false;
-    for (at, b) in text.iter().copied().enumerate() {
-        if b.is_ascii_alphanumeric() {
-            run.push((at, b));
-        } else if !b"_-+/=".contains(&b) {
-            run.clear();
-            is_random = false;
-        }
-        let last = run
-            .len()
-            .checked_sub(RANDOM)
-            .and_then(|from| run.get(from..));
-        let changes = last.unwrap_or_default().windows(2).filter(|pair| {
-            matches!(pair, [(at, a), (next, b)] if at + 1 == *next
-                && (a.is_ascii_digit() != b.is_ascii_digit()
-                    || (a.is_ascii_lowercase() && b.is_ascii_uppercase())))
-        });
-        is_random |= changes.count() >= RANDOM_CHANGES;
-        if let (true, Some((from, _))) = (is_random, run.first()) {
-            mark(*from, at + 1);
-        }
-    }
+/// The name of a commit, or a UUID.
+fn is_id(word: &[u8], has_unknown_token: bool) -> bool {
+    let is_hex = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    let mut parts = word.split(|b| *b == b'-');
+    let is_uuid = parts.clone().map(<[u8]>::len).eq(UUID) && parts.all(|p| p.iter().all(is_hex));
+    let is_commit = word.len() == COMMIT && word.iter().all(is_hex);
+    is_uuid || (is_commit && !has_unknown_token)
 }
 
 /// A text as the debug form of its bytes: `[102, 99, 111, 95]`.
@@ -499,6 +535,32 @@ mod tests {
     }
 
     #[test]
+    fn a_password_with_the_dashes_of_a_key_is_no_end_of_one() {
+        let secrets = known("-----hunter-----");
+        assert_eq!(
+            left_out(&secrets, "a\nno login with -----hunter-----\nb"),
+            [1]
+        );
+    }
+
+    /// `gh` can have a token from before 2021, and the core does not know which one.
+    #[test]
+    fn the_name_of_a_commit_goes_when_a_token_can_have_its_form() {
+        let mut secrets = Secrets::default();
+        let commit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+        let text = format!("x {commit}\nx {commit}0\nx 0A{commit}\nx {commit}, token: {commit}");
+        assert_eq!(left_out(&secrets, &text), [1, 2, 3]);
+        secrets.has_unknown_token = true;
+        let text = format!("x\nx {commit} y\nx 550e8400-e29b-41d4-a716-446655440000");
+        assert_eq!(left_out(&secrets, &text), [1]);
+        let token = known(commit);
+        assert_eq!(left_out(&token, &format!("a\nx {commit} y\nb")), [1]);
+        // Only the digits of a UUID in its groups are one.
+        let others = "550e8400e-29b-41d4-a716-446655440000\n550g8400-e29b-41d4-a716-4g6655440000";
+        assert_eq!(left_out(&Secrets::default(), others), [0, 1]);
+    }
+
+    #[test]
     fn a_password_from_a_url_is_found_in_both_of_its_forms() {
         for (written, meant) in [("a%2Fb", "a/b"), ("%2B%2F%3D%2B%2F%3D%2B%2F", "+/=+/=+/")] {
             let text = format!("no\nx {written} y\nx {meant} y\nno");
@@ -584,7 +646,7 @@ mod tests {
         let [begin, end] = ends_of_a_key();
         let key = format!("{begin}\nabcdefghijkl\nmnop\n{end}\n");
         let secrets = known(&key);
-        let text = "x cdefghij y\nBEGIN something\nan mnop b\nabcdefg";
+        let text = "x cdefghij y\nthe PRIVATE part\nan mnop b\nabcdefg";
         assert_eq!(left_out(&secrets, text), [0, 2]);
     }
 
@@ -617,7 +679,11 @@ mod tests {
             "x Bearer hunterhunter".into(),
             "x basic aHVudGVyOmh1bnRlcg==".into(),
             "x [104, 117, 110, 116, 101, 114]".into(),
-            format!("at /rustc/{}/library", "0a1b2c3d".repeat(5)),
+            "x secret_key=hunter".into(),
+            "x passwords: hunter".into(),
+            "x pass=hunter".into(),
+            "x Secret(\"hunter\")".into(),
+            "x client_secret_v2 = hunter".into(),
             format!("x {}", "aB3".repeat(6)),
             format!("x SCRAM-SHA-256$4096:{}", "Q1w".repeat(8)),
         ];
@@ -630,8 +696,12 @@ mod tests {
 
     #[test]
     fn a_name_at_the_end_of_a_line_takes_the_value_on_the_next() {
-        let text = "x password:\n  hunter\n y";
-        assert_eq!(left_out(&Secrets::default(), text), [0, 1]);
+        for text in [
+            "x password:\n  hunter\n y",
+            "x password: Some(\n  \"hunter\",\n y",
+        ] {
+            assert_eq!(left_out(&Secrets::default(), text), [0, 1], "{text}");
+        }
     }
 
     #[test]
@@ -662,7 +732,24 @@ factory-core: the writer stopped, stopping: task 12 panicked with message \"inde
 thread 'tokio-runtime-worker' panicked at crates/fc-core/src/writer.rs:149:5:
 factory-core: polling acme/widgets: GET /repos/acme/widgets/pulls/186: 502 Bad Gateway
 factory-core: calling https://127.0.0.1:7443, no answer
-factory-core: effect Arm { pr: PrRef { repo: RepoName(\"acme/widgets\"), number: 186 } } failed: https://api.github.com/graphql: 401
+factory-core: effect Arm { pr: PrRef { repo: RepoName(\"acme/widgets\"), number: 186 }, head_sha: \"0a1b2c3d4e5f60718293a4b5c6d7e8f901234567\" } failed: https://api.github.com/graphql: 401
+factory-core: no run of 550e8400-e29b-41d4-a716-446655440000 is here, and T-7 waits
+thread 'main' panicked at /rustc/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567/library/core/src/option.rs:7:5:
+the head is 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567
+factory-core: reading /etc/core.toml: No such file or directory (os error 2)
+factory-core: parsing /etc/core.toml: line 6: unknown field, expected one of `credentials`, `token_file`, `operator_tokens`
+factory-core: parsing /etc/core.toml: line 7: missing field `credentials`
+factory-core: reading the file that `token_file` names: No such file or directory (os error 2)
+factory-core: reading the file that `key_file` names: Permission denied (os error 13)
+factory-core: `gh auth token` cannot be run: No such file or directory (os error 2)
+factory-core: `gh auth token` prints nothing. Log in with `gh auth login`, or set token_file in core.toml
+factory-core: github backend http needs a [credentials] section
+factory-core: the hash of an operator token of `user` is not sha256:<hex>, as `factory-core token-hash` prints it
+factory-core: the user and the driver have the same operator token, so the core cannot tell them apart. Make a new token for the user, and do not give it to the driver. Put its hash from `factory-core token-hash` in the entry of the user in operator_tokens. The driver keeps the old token
+factory-core: the database URL does not parse (not shown, it can hold the password)
+factory-core: /etc/core/tls/key.pem: Permission denied (os error 13)
+factory-core: not supported: the GitHub App credential mode is not built yet; run with credentials mode dev
+factory-core: Address already in use (os error 98)
 factory-core: no pass for 28800 s, so the machine slept or the clock moved, stopping
 factory-core.service: Main process exited, code=exited, status=70/n/a
 dumped the events up to 123 into /dumps/factory-000000000123-20261226T031500Z.dump, 1, 2, 3 bytes
