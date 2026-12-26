@@ -2,7 +2,7 @@
 //! for it, and the option that applies. `apply/decisions.rs` is the only
 //! writer.
 
-use crate::ids::{DecisionId, GoalId, JobId, JudgmentId, OptionId, Tags, TaskId, Timestamp};
+use crate::ids::{DecisionId, JobId, JudgmentId, OptionId, Tags, TaskId, Timestamp};
 use crate::knobs;
 use crate::model::{Footprint, Priority, TaskKind};
 use crate::payload::DecisionRaised;
@@ -201,13 +201,14 @@ fn worker() -> TaskKind {
     TaskKind::Worker
 }
 
-/// Written `maintenance`, or as the id of the goal.
+/// Written `maintenance`, or as the id of the goal. A draft can name a goal
+/// that nobody made, in any words, and a log keeps them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowGoal {
     Maintenance,
     #[serde(untagged)]
-    Goal(GoalId),
+    Goal(String),
 }
 
 /// How to undo the recommended option (§1.3).

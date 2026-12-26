@@ -482,8 +482,17 @@ impl State {
         if !self.repos.contains_key(&e.repo) {
             return refuse(format!("{} is not an enrolled repo", e.repo));
         }
-        if let Some(goal) = &e.goal {
-            return refuse(format!("{goal} is not an open goal"));
+        if let Some(id) = e.goal {
+            match self.goals.get(&id) {
+                None => return refuse(format!("{id} is not an open goal")),
+                Some(goal) if goal.repo != e.repo => {
+                    return refuse(format!(
+                        "{id} is a goal of {}, not of {}",
+                        goal.repo, e.repo
+                    ));
+                }
+                Some(_) => {}
+            }
         }
         let known = |edge: &&Edge| self.tasks.contains_key(&edge.task_id);
         match e.deps.iter().find(|edge| !known(edge)) {
@@ -566,6 +575,8 @@ impl State {
         match command {
             EventBody::RepoEnrolled(e) => self.admit_repo(e),
             EventBody::HostEnrolled(e) => self.admit_host(e),
+            EventBody::MilestoneCreated(e) => self.can_add_milestone(e),
+            EventBody::GoalCreated(e) => self.can_add_goal(e),
             EventBody::TaskCreated(e) => self.admit_task(e),
             EventBody::TaskUnstuck(e) => self.can_unstick(e.task_id),
             EventBody::TaskDropRequested(e) => self.can_drop(e.task_id),
@@ -587,6 +598,7 @@ impl State {
             EventBody::CoreBooted(_)
             | EventBody::TickClock(_)
             | EventBody::InputRefused(_)
+            | EventBody::MilestoneStateChanged(_)
             | EventBody::TaskUnstickCancelled(_)
             | EventBody::StopSet(_)
             | EventBody::HostRegistered(_)

@@ -26,6 +26,7 @@ pub mod decision_view;
 mod edges;
 mod entry;
 pub mod event;
+pub mod goal;
 pub mod ids;
 pub mod knobs;
 mod landing;

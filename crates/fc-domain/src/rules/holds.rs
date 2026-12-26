@@ -98,7 +98,7 @@ fn research(state: &State, decision: &Decision, proposal: &str) -> TaskCreated {
         ),
         kind: TaskKind::Research,
         // No goal is open before goals are built, so this is the lane of the subject.
-        goal: subject.and_then(|subject| subject.goal.clone()),
+        goal: subject.and_then(|subject| subject.goal),
         priority: carry::priority(state, decision, subject),
         footprint: Footprint::default(),
         required_tags: [].into(),

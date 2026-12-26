@@ -11,6 +11,7 @@ mod common;
 use common::deaths::*;
 use common::decisions::*;
 use common::drafts::{draft, judge_draft};
+use common::goals::{goal, milestone, milestone_done};
 use common::*;
 use fc_domain::binding::{Binding, BindingKind, Waiter};
 use fc_domain::decision::{DecisionState, Person, ReleaseOutcome};
@@ -3098,9 +3099,14 @@ fn a_gap_in_the_sequence_fails_the_replay() {
 /// One event of each type that no rule and no command records yet. The change
 /// that brings the first one adds a run with it, and takes it out here.
 fn not_recorded_yet() -> Vec<EventBody> {
-    let default = defaulted("D-1", 1, "A");
+    let mut bodies = vec![
+        EventBody::MilestoneCreated(milestone(1, None)),
+        milestone_done(1),
+        EventBody::GoalCreated(goal(1, 1, &["it works"])),
+    ];
     let is_shut = !knobs::DEFAULTS_APPLY;
-    is_shut.then_some(default).into_iter().collect()
+    bodies.extend(is_shut.then(|| defaulted("D-1", 1, "A")));
+    bodies
 }
 
 #[test]

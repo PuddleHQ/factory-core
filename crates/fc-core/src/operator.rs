@@ -23,8 +23,8 @@ use fc_domain::payload::{
 use fc_domain::placement::{Board, Candidate};
 use fc_domain::state::{Close, FailingEffect, Job, LandingRecord, Owner, State, Task};
 use fc_domain::{
-    Actor, Bp, Event, EventBody, GoalId, HostId, Intent, JobId, JudgmentId, NoReview, ParseIdError,
-    PoolId, PrRef, RepoName, Span, TaskId, knobs,
+    Actor, Bp, Event, EventBody, HostId, Intent, JobId, JudgmentId, NoReview, ParseIdError, PoolId,
+    PrRef, RepoName, Span, TaskId, knobs,
 };
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_server::Operator;
@@ -412,7 +412,7 @@ impl Operator for OperatorService {
         let r = request.into_inner();
         let kind = task_kind(&r.kind).map_err(invalid)?;
         let goal = match r.lane {
-            Some(pb::task_add_request::Lane::Goal(goal)) => Some(GoalId(goal)),
+            Some(pb::task_add_request::Lane::Goal(goal)) => Some(id(&goal)?),
             Some(pb::task_add_request::Lane::Maintenance(true)) => None,
             _ => return Err(invalid("a task needs --goal <id> or --maintenance")),
         };

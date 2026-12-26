@@ -9,9 +9,10 @@ use crate::decision::{
     BoundedEntry, CarriedBy, ClosedAs, DecisionSource, DecisionSubject, DraftSubject, HoldCause,
     Person, Rating, ReleaseOutcome, WordList, Words,
 };
+use crate::goal::{Criterion, ExitCheck, GoalSource, MilestoneState, Proceed, SpecItem};
 use crate::ids::{
-    AttemptRef, DecisionId, FindingId, GoalId, HostId, JobId, JudgmentId, OptionId, PoolId, PrRef,
-    RepoName, RuntimeName, Size, Tags, TaskId, Timestamp,
+    AttemptRef, DecisionId, FindingId, GoalId, HostId, JobId, JudgmentId, MilestoneId, OptionId,
+    PoolId, PrRef, RepoName, RuntimeName, Size, Tags, TaskId, Timestamp,
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
@@ -80,6 +81,37 @@ pub struct HostEnrolled {
     pub usage_probe_pool: Option<PoolId>,
     pub load_ceiling_pct: Option<u32>,
     pub max_jobs: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneCreated {
+    pub milestone_id: MilestoneId,
+    pub name: String,
+    /// The milestone that it comes directly behind. `None` is the end of the
+    /// sequence.
+    pub after: Option<MilestoneId>,
+    pub proceed: Proceed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneStateChanged {
+    pub milestone_id: MilestoneId,
+    pub from: MilestoneState,
+    pub to: MilestoneState,
+}
+
+/// The goal is `open` from here on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalCreated {
+    pub goal_id: GoalId,
+    pub name: String,
+    /// Where all of its tasks work.
+    pub repo: RepoName,
+    pub milestone: MilestoneId,
+    pub spec_ids: Vec<SpecItem>,
+    pub acceptance: Vec<Criterion>,
+    pub exit_check: ExitCheck,
+    pub source: GoalSource,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

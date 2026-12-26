@@ -335,7 +335,7 @@ impl Page<'_> {
             self.quote(&row.name);
             let goal = match &row.goal {
                 RowGoal::Maintenance => "maintenance".to_owned(),
-                RowGoal::Goal(goal) => goal.to_string(),
+                RowGoal::Goal(goal) => goal.clone(),
             };
             let tags = row.required_tags.iter().map(ToString::to_string).collect();
             for (what, list) in [

@@ -321,3 +321,12 @@ pub const MAX_QUESTIONS: usize = 5;
 /// that came from it (F2-J132). Each costs a person's attention, and nothing else
 /// ends a chain of tasks that ask and ask again.
 pub const QUESTIONS_OF_WORK_MAX: usize = 10;
+
+/// The most characters of the name of a goal or a milestone, which stands in a
+/// line of its own in every view.
+pub const GOAL_NAME_MAX: usize = 200;
+/// The most criteria of a goal, and the most characters of each. The planner and
+/// the exit check get all of them in one page, and answer for each one. A goal
+/// with more is several goals.
+pub const CRITERIA_MAX: usize = 50;
+pub const CRITERION_TEXT_MAX: usize = 2_000;

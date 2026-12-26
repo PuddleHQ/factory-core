@@ -737,6 +737,28 @@ fn an_entry_is_stored_as_the_flow_writes_it() {
     );
 }
 
+/// Nothing checked a goal before goals had ids, so a log can hold any words.
+#[test]
+fn a_stored_draft_can_name_a_goal_that_nobody_made() {
+    let mut a = option_of_class("A", "easy", "security-model");
+    a["rows"] = json!([
+        {"key": "r1", "name": "n", "text": "t", "footprint": {"files": [], "area": "core"},
+         "goal": "the pricing goal"},
+    ]);
+
+    let body = drafted("D-1", 1, &[a, option("B", "fundamental")]);
+
+    let EventBody::DecisionPosted(posted) = &body else {
+        panic!("a draft")
+    };
+    assert_eq!(
+        posted.entry.options[0].rows[0].goal,
+        RowGoal::Goal("the pricing goal".into())
+    );
+    let entry = &stored(&body)["entry"];
+    assert_eq!(entry["options"][0]["rows"][0]["goal"], "the pricing goal");
+}
+
 /// Flow 2 §10.
 #[test]
 fn the_events_of_a_decision_are_stored_as_the_flow_names_them() {

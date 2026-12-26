@@ -476,7 +476,7 @@ fn the_prompt_holds_no_text_of_a_run_or_a_person() {
     ));
     core.apply(redraft());
     let task = core.task_mut();
-    task.goal = Some(GoalId("GOAL".into()));
+    task.goal = Some(GoalId(777));
     task.footprint.area = "AREA".into();
     let sent = core.draft(2);
 
@@ -487,7 +487,7 @@ fn the_prompt_holds_no_text_of_a_run_or_a_person() {
         "add a store",
         "Keep the widgets",
         "BRIEF",
-        "GOAL",
+        "GL-777",
         "AREA",
         "linux",
         "which colour?",

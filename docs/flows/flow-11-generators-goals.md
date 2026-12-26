@@ -14,7 +14,8 @@ and [§1.19](../05-glossary.md#119-goal),
 `confirmed`, `judgment`. "Confirmed (Q*n*)" means the user's answer to F11-Q*n*
 on 2026-12-22. New judgments are numbered F11-J*n* and listed in
 [§14](#14-judgments-introduced-by-this-flow). **Scope tags:** **[MWE]**,
-**[v1]**. Nothing here is in the skeleton. A part without a tag is [MWE]. LL, M
+**[v1]**. Nothing here is in the skeleton. A part without a tag is [MWE]. A paragraph
+that starts with **Built** says what the code has by now. LL, M
 and E3 are the experiment's research files, named in the
 [question file](questions-flows-02-04-08-11.md).
 
@@ -118,6 +119,19 @@ the rows of any other ruling. Follow-ups inherit both fields.
 A goal that cites spec ids needs a repo enrolled with `spec_paths`. Each id must
 exist once in the spec (confirmed, J34).
 
+**Built** (2026-12-26), in `goal.rs` and `apply/goals.rs`: the event `goal.created` with its checks,
+and the goal in the state, with a name, a repo, a milestone, its criteria and its exit check. A goal is
+`open` and nothing changes that yet. Its decisions, and the ties of its rows to them, are not built.
+No command records the event yet, so no log has a goal, and `core task add --goal` is refused for each
+one. The checks are for the command to come:
+
+- The repo is enrolled, and the milestone is `pending` or `active`.
+- A goal has 1 to 50 criteria with a text of at most 2,000 characters, and a name of one line
+  with at most 200 characters (**judgment**, F11-J38). Criteria are counted `a1`, `a2` and so on
+  (**judgment**, F11-J36).
+- A spec id is refused, because nothing in the core reads a spec yet (**judgment**, F11-J37).
+- A task links a goal that exists and has the same `repo` (J32, F11-J4).
+
 ### 1.5 Milestone
 
 `{id, name, position, proceed}`. Milestones are a linear sequence, and exactly
@@ -126,6 +140,11 @@ milestone of the MWE (confirmed 2026-12-22: "The milestones for this work have
 as gate that the release run passes"). `hard-stop` and `continue`
 ([§1.18](../05-glossary.md#118-milestone)) are built in v1, and the MWE refuses
 them (**judgment**, F11-J5).
+
+The `position` is computed: the state has the milestones in their order. A new one goes to the
+end, or directly behind the one that `--after` names. That is refused when the next one has
+started, because the new one would then stand before the current one (**judgment**, F11-J35).
+**Built** (2026-12-26), as the check of `milestone.created`. No command records it yet.
 
 ### 1.6 Release gate of a repo
 
@@ -723,6 +742,13 @@ the planner proposes goals for the next milestone.
 When the last milestone is `done`, the alert `no-next-milestone` asks the driver
 for the next one. The factory keeps doing maintenance work.
 
+**Built** (2026-12-26): the first milestone that is not `done` becomes `active` in the pass that
+makes it so (`rules/milestones.rs`). **`releasing` comes with the release run** (**judgment**,
+F11-J34). Until then a milestone stays `active` when its goals are closed, and takes new ones.
+Nothing could end `releasing` before the release run exists, so the first milestone would
+take no goals and let no later one start. The user's guard holds either way: no milestone ends
+without a release run that passed.
+
 **A decision *holds a milestone*** while the milestone cannot become `done` before the
 decision is settled (**judgment**, F11-J33). The guards above give three ways, and this
 list is the only statement of them:
@@ -1003,6 +1029,24 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 - **F11-J33**: one list of what lets a decision hold a milestone: a goal, an ingest item
   and a release row. The refusal of a hold across a milestone and the sort of "Most
   blocking" read it.
+- **F11-J34** (2026-12-26): a milestone enters `releasing` only once the release run is built. Until
+  then it stays `active` and takes goals. Rejected: the state without the run, because it would stop all
+  goal work after the first milestone.
+- **F11-J35** (2026-12-26): a new milestone goes to the end, or directly behind the one that it names. It
+  never goes before the current one. Rejected: a number for the place, because an event would then have to
+  renumber the others.
+- **F11-J36** (2026-12-26): `from`, `source` and `exit_check` are stored as an object with a `kind`, so that
+  the item, the planner and the static check can come with their own fields and old events still read. A
+  criterion has the id `a<n>`, counted in its goal. An id is never given again, also not after its criterion is
+  removed, so that a task that covered the old text does not count for a new one.
+- **F11-J37** (2026-12-26): a goal takes no spec id until something in the core reads the spec. J34 asks that each id exists
+  once, and nobody can check that yet. The event has the field. Rejected: to take the ids unchecked, because a wrong
+  one would keep its goal open for ever.
+- **F11-J38** (2026-12-26): the limits of a goal: 50 criteria, 2,000 characters for each, 200 for a name. The planner
+  and the exit check read all criteria in one page and answer each. A goal with more is several goals.
+- **F11-J39** (2026-12-26): the goal that a drafter names in a row of an option stays a text in the event. Drafts
+  that were posted before goals had ids can hold any words there. A goal that nobody made means the maintenance
+  lane ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)) and refuses no draft.
 
 ## Open questions
 

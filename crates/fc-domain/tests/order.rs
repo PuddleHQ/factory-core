@@ -364,7 +364,7 @@ fn only_a_row_of_one_area_and_no_goal_is_small_work() {
     let plain = row(&sim, "ui", Priority::P3);
     assert!(small(&mut sim, plain));
     let mut of_goal = row(&sim, "ui", Priority::P3);
-    of_goal.goal = Some(GoalId("G-1".into()));
+    of_goal.goal = Some(GoalId(1));
     assert!(!small(&mut sim, of_goal));
     let no_area = row(&sim, "", Priority::P3);
     assert!(!small(&mut sim, no_area));

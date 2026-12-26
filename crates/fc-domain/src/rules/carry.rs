@@ -87,7 +87,7 @@ fn rows(state: &State, decision: &Decision, ruling: &Ruling) -> Vec<TaskCreated>
             },
             // No goal is open before goals are built, so what the entry names
             // is the maintenance lane.
-            goal: original.and_then(|original| original.goal.clone()),
+            goal: original.and_then(|original| original.goal),
             priority,
             footprint: entry.footprint.normalised(),
             required_tags: entry.required_tags.clone(),
