@@ -23,15 +23,72 @@ use tokio_postgres::NoTls;
 /// takes no TCP port, so every server can use the same number.
 const SOCKET_PORT: u16 = 5432;
 
-/// The server of this test binary. It is started by the first test that asks
-/// for a database and outlives every test.
-struct Server {
-    /// Kept so that its settings stay readable; a static is never dropped,
-    /// so stopping the server is the watchdog's job.
+/// An embedded server. [`test_db`] shares one among the tests of a binary: the
+/// first test that asks for a database starts it. A test that stops its server
+/// starts one of its own.
+pub struct TestServer {
+    /// Dropping it stops the server and removes its files. A static is never
+    /// dropped, so for the shared server that is the watchdog's job.
     postgres: PostgreSQL,
 }
 
-impl Server {
+impl TestServer {
+    pub async fn start() -> Self {
+        let mut postgres = PostgreSQL::new(settings());
+        // Before anything exists on disk, so a kill during startup is covered too.
+        spawn_watchdog(&postgres);
+        set_up(&mut postgres)
+            .await
+            .expect("the bundled Postgres installs");
+        let mut server = Self { postgres };
+        server.start_again().await;
+        server
+    }
+
+    /// Ends every connection and stops the server. Its databases stay.
+    pub async fn stop(&self) {
+        self.postgres
+            .stop()
+            .await
+            .expect("the embedded Postgres stops");
+    }
+
+    /// Starts the server after [`TestServer::stop`], at the same URL.
+    pub async fn start_again(&mut self) {
+        if let Err(error) = self.postgres.start().await {
+            // The watchdog removes the data directory once this process is gone,
+            // and the server's reason for not starting is in a file there.
+            let log = std::fs::read_to_string(self.postgres.settings().data_dir.join("start.log"))
+                .unwrap_or_else(|e| format!("(no start.log: {e})"));
+            panic!("the embedded Postgres starts: {error}\nits log:\n{log}");
+        }
+    }
+
+    /// Creates a fresh database on this server and migrates it.
+    pub async fn db(&self) -> TestDb {
+        let name = format!("fc_test_{}", NEXT_DB.fetch_add(1, Ordering::Relaxed));
+
+        let (admin, connection) = tokio_postgres::connect(&self.url("postgres"), NoTls)
+            .await
+            .expect("the embedded Postgres accepts connections");
+        tokio::spawn(connection);
+        admin
+            .batch_execute(&format!("create database {name}"))
+            .await
+            .expect("a test database can be created");
+
+        let db = TestDb {
+            url: self.url(&name),
+            name,
+        };
+        db.store()
+            .await
+            .migrate()
+            .await
+            .expect("the schema migrates");
+        db
+    }
+
     /// The URL of a database on this server. The host is the directory of
     /// the server's socket.
     fn url(&self, database: &str) -> String {
@@ -60,7 +117,7 @@ fn url_host(dir: &Path) -> String {
     host
 }
 
-static SERVER: OnceCell<Server> = OnceCell::const_new();
+static SERVER: OnceCell<TestServer> = OnceCell::const_new();
 static NEXT_DB: AtomicU32 = AtomicU32::new(1);
 
 /// Stops the server and removes its files once this process is gone,
@@ -140,23 +197,6 @@ pub async fn set_up(postgres: &mut PostgreSQL) -> postgresql_embedded::Result<()
     done
 }
 
-async fn start() -> Server {
-    let mut postgres = PostgreSQL::new(settings());
-    // Before anything exists on disk, so a kill during startup is covered too.
-    spawn_watchdog(&postgres);
-    set_up(&mut postgres)
-        .await
-        .expect("the bundled Postgres installs");
-    if let Err(error) = postgres.start().await {
-        // The watchdog removes the data directory once this process is gone,
-        // and the server's reason for not starting is in a file there.
-        let log = std::fs::read_to_string(postgres.settings().data_dir.join("start.log"))
-            .unwrap_or_else(|e| format!("(no start.log: {e})"));
-        panic!("the embedded Postgres starts: {error}\nits log:\n{log}");
-    }
-    Server { postgres }
-}
-
 /// A database of its own on the binary's server, with the store's schema.
 pub struct TestDb {
     pub name: String,
@@ -194,28 +234,7 @@ impl TestDb {
     }
 }
 
-/// Creates a fresh database and migrates it.
+/// Creates a fresh database on the server of this test binary and migrates it.
 pub async fn test_db() -> TestDb {
-    let server = SERVER.get_or_init(start).await;
-    let name = format!("fc_test_{}", NEXT_DB.fetch_add(1, Ordering::Relaxed));
-
-    let (admin, connection) = tokio_postgres::connect(&server.url("postgres"), NoTls)
-        .await
-        .expect("the embedded Postgres accepts connections");
-    tokio::spawn(connection);
-    admin
-        .batch_execute(&format!("create database {name}"))
-        .await
-        .expect("a test database can be created");
-
-    let db = TestDb {
-        url: server.url(&name),
-        name,
-    };
-    db.store()
-        .await
-        .migrate()
-        .await
-        .expect("the schema migrates");
-    db
+    SERVER.get_or_init(TestServer::start).await.db().await
 }

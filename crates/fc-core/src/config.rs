@@ -11,6 +11,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// No error shows a value of the file: a secret can stand in it, also in the
+/// wrong place.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("reading {path}: {source}")]
@@ -18,10 +20,11 @@ pub enum ConfigError {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("parsing {path}: {source}")]
+    #[error("parsing {path}: line {line}: {message}")]
     Parse {
         path: PathBuf,
-        source: toml::de::Error,
+        line: usize,
+        message: String,
     },
     #[error("{0}")]
     Invalid(String),
@@ -54,6 +57,17 @@ struct File {
     /// Where daemons clone and push a repo, when not GitHub: a path or URL.
     #[serde(default)]
     remotes: BTreeMap<String, String>,
+}
+
+/// What `toml` says of an error, without the text of the file that it quotes:
+/// ``unknown field `x`, expected `y` `` becomes ``unknown field, expected `y` ``.
+fn without_values(message: &str) -> String {
+    let Some((quoting, expected)) = message.rsplit_once(", expected ") else {
+        // Such as ``missing field `hash` ``, which names a key of ours.
+        return message.to_owned();
+    };
+    let said = quoting.split(['`', '"']).next().unwrap_or_default();
+    format!("{}, expected {expected}", said.trim_end())
 }
 
 fn default_tls_names() -> Vec<String> {
@@ -168,9 +182,13 @@ impl Config {
             path: path.to_owned(),
             source,
         })?;
-        let file: File = toml::from_str(&text).map_err(|source| ConfigError::Parse {
-            path: path.to_owned(),
-            source,
+        let file: File = toml::from_str(&text).map_err(|error| {
+            let before = error.span().and_then(|span| text.get(..span.start));
+            ConfigError::Parse {
+                path: path.to_owned(),
+                line: before.map_or(1, |before| before.matches('\n').count() + 1),
+                message: without_values(error.message()),
+            }
         })?;
         let github = match file.github {
             GitHubFile::Fake { path } => GitHubBackend::Fake(path),
@@ -182,8 +200,9 @@ impl Config {
             .find(|t| !t.hash.starts_with("sha256:"))
         {
             return Err(ConfigError::Invalid(format!(
-                "operator token hash {:?} is not sha256:<hex>",
-                bad.hash
+                "the hash of an operator token of `{}` is not sha256:<hex>, as \
+                 `factory-core token-hash` prints it",
+                bad.actor.actor()
             )));
         }
         // The first of the two would win, so the driver could act as the user.
@@ -194,14 +213,14 @@ impl Config {
                 .iter()
                 .any(|other| other.hash == t.hash && other.actor != t.actor)
         };
-        if let Some(shared) = tokens.iter().find(is_shared) {
-            return Err(ConfigError::Invalid(format!(
-                "the user and the driver have the same operator token, {:?}, so the core cannot \
+        if tokens.iter().any(|t| is_shared(&t)) {
+            return Err(ConfigError::Invalid(
+                "the user and the driver have the same operator token, so the core cannot \
                  tell them apart. Make a new token for the user, and do not give it to the driver. \
                  Put its hash from `factory-core token-hash` in the entry of the user in \
-                 operator_tokens. The driver keeps the old token",
-                shared.hash
-            )));
+                 operator_tokens. The driver keeps the old token"
+                    .into(),
+            ));
         }
         for (name, ms) in [
             ("poll_fast_ms", file.poll_fast_ms),
@@ -266,10 +285,9 @@ impl Config {
 
 /// J105: the dev token is read once at startup, from a file or from `gh`.
 fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError> {
-    let read = |path: &Path| {
-        std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
-            path: path.to_owned(),
-            source,
+    let read = |key: &str, path: &Path| {
+        std::fs::read_to_string(path).map_err(|error| {
+            ConfigError::Invalid(format!("reading the file that `{key}` names: {error}"))
         })
     };
     match file {
@@ -279,7 +297,7 @@ fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError
         Some(CredentialsFile::Dev {
             token_file: Some(path),
         }) => Ok(Credentials::Dev {
-            token: Secret::new(read(&path)?.trim()),
+            token: Secret::new(read("token_file", &path)?.trim()),
         }),
         Some(CredentialsFile::Dev { token_file: None }) => {
             let out = std::process::Command::new("gh")
@@ -299,7 +317,7 @@ fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError
         }
         Some(CredentialsFile::App { app_id, key_file }) => Ok(Credentials::App {
             app_id,
-            key: Secret::new(read(&key_file)?),
+            key: Secret::new(read("key_file", &key_file)?),
         }),
     }
 }
@@ -441,9 +459,11 @@ mod tests {
             matches!(&unknown_key, ConfigError::Parse { path, .. } if path.ends_with("core.toml")),
             "{unknown_key:?}"
         );
+        // A `[github]` with a key too many is refused as a whole.
+        let why = unknown_key.to_string();
         assert!(
-            unknown_key.to_string().contains("unknown field `colour`"),
-            "{unknown_key}"
+            why.ends_with("core.toml: line 4: unknown field, expected `path`"),
+            "{why}"
         );
     }
 
@@ -478,8 +498,38 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             bad.to_string(),
-            "operator token hash \"md5:00\" is not sha256:<hex>"
+            "the hash of an operator token of `user` is not sha256:<hex>, as \
+             `factory-core token-hash` prints it"
         );
+    }
+
+    #[test]
+    fn a_secret_in_any_place_of_the_file_is_in_no_error() {
+        let user = "[[operator_tokens]]\nactor = \"user\"\n";
+        let driver = user.replace("user", "driver");
+        let shared = "hash = \"sha256:HUNTER2\"\n";
+        let files = [
+            format!("{BASE}{FAKE}{user}hash = \"HUNTER2\"\n"),
+            format!("{BASE}{FAKE}{user}{shared}{driver}{shared}"),
+            format!("{BASE}{FAKE}{user}HUNTER2 = \"x\"\n"),
+            format!("{BASE}{FAKE}[[operator_tokens]]\nactor = \"HUNTER2\"\nhash = \"\"\n"),
+            format!("{BASE}operator_tokens = [\"a, expected HUNTER2\"]\n{FAKE}"),
+            format!("{BASE}credentials = \"HUNTER2\"\n{FAKE}"),
+            format!("{BASE}poll_fast_ms = \"HUNTER2\"\n{FAKE}"),
+            format!("{BASE}database_url = \"postgres://u:HUNTER2@h/db\"\n{FAKE}"),
+            format!("{BASE}{FAKE}database_url = \"postgres://u:HUNTER2@h/db\n"),
+            format!("listen = \"postgres://u:HUNTER2@h/db\"\n{FAKE}"),
+            http("[credentials]\nmode = \"HUNTER2\"\n"),
+            http("[credentials]\nmode = \"dev\"\ntoken = \"HUNTER2\"\n"),
+            http("[credentials]\nmode = \"dev\"\ntoken_file = \"HUNTER2\"\n"),
+            http("[credentials]\nmode = \"app\"\napp_id = 1\nkey_file = \"HUNTER2\"\n"),
+            http("[credentials]\nmode = \"app\"\napp_id = \"HUNTER2\"\nkey_file = \"k\"\n"),
+        ];
+        for file in files {
+            let error = try_load(&file).unwrap_err();
+            let shown = format!("{error} {error:?}");
+            assert!(!shown.contains("HUNTER2"), "{shown}");
+        }
     }
 
     /// The core knows a person by the hash alone, and the first match wins.
@@ -499,7 +549,7 @@ mod tests {
         ] {
             assert_eq!(
                 with(&tokens).unwrap_err().to_string(),
-                "the user and the driver have the same operator token, \"sha256:00\", so the core \
+                "the user and the driver have the same operator token, so the core \
                  cannot tell them apart. Make a new token for the user, and do not give it to the \
                  driver. Put its hash from `factory-core token-hash` in the entry of the user in \
                  operator_tokens. The driver keeps the old token"
@@ -548,7 +598,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             missing.to_string(),
-            "reading /nonexistent/token: No such file or directory (os error 2)"
+            "reading the file that `token_file` names: No such file or directory (os error 2)"
         );
     }
 
@@ -573,7 +623,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             missing.to_string(),
-            "reading /nonexistent/key: No such file or directory (os error 2)"
+            "reading the file that `key_file` names: No such file or directory (os error 2)"
         );
     }
 

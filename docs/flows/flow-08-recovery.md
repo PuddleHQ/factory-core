@@ -58,7 +58,9 @@ factory is down, and nothing on the machine can say so (§6).
 - **systemd already runs** in this WSL instance: `/etc/wsl.conf` sets
   `systemd=true`, version 257 (verified on the machine, 2026-12-22). The
   service units and the boot task do not exist yet. Today
-  `tools/dev-live.sh` starts the processes by hand.
+  `tools/dev-live.sh` starts the processes by hand. It starts the core again when the
+  core ends, and stops at the fifth start in 10 min (§5). It does not start the daemon or
+  Postgres again.
 - **The daemon's unit kills its whole control group on stop**, which is
   systemd's default. No runtime outlives its daemon, so nothing unsupervised
   keeps running. Adoption in v1 needs `KillMode=process` instead
@@ -72,7 +74,7 @@ Steps 2 to 6 are J88's order. Steps 1 and 3b are new.
 
 | step | action | if it fails | tag |
 |---|---|---|---|
-| 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet | [MWE] |
+| 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet. What Postgres refuses for good ends the start (§3, F8-J16) | [MWE] |
 | 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5 | [S] |
 | 3 | Append `core.booted` ([flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue)) | exit; §5 | [S] |
 | 3b | If the crash-loop marker file exists, append `core.crash_looped` from it, then rename the file (§5) | exit; §5 | [MWE] |
@@ -126,29 +128,40 @@ few attempts run. Adoption removes this cost [v1].
 | The database is lost or damaged | step 2 fails | restore a dump (§9) | the events since the dump | the driver |
 
 **Waiting for Postgres** (confirmed, J64: the core waits, with no launches and
-no state changes). The skeleton does not wait: `run` in
-`crates/fc-core/src/lib.rs` returns an error when the first connection fails,
-and the writer exits with code 70 on any store error (verified, code). With the
-start limit of §5, a Postgres outage of a few minutes would leave the core
-stopped for good, which needs a human step. So the core still exits on a store
-error, which drops a state it can no longer trust, but its next boot waits at
-step 1. An outage then costs one restart, however long it lasts
-(**judgment**, F8-J2).
+no state changes). The writer exits with code 70 on any store error, which drops a
+state that it can no longer trust. If the next boot exited too, the start limit of §5
+would leave the core stopped for good after an outage of a few minutes, which needs a
+human step. So the boot waits at step 1 (`connect` in `crates/fc-core/src/boot.rs`). An
+outage then costs one restart, however long it lasts (**judgment**, F8-J2). Each try that
+fails prints one line with the reason. A server that takes the connection and does not
+answer in 10 s counts as a failed try.
+
+**What no wait ends** (**judgment**, F8-J16). A URL that does not parse or names no host, a
+refused user or password, and a database that does not exist stay wrong until a person
+acts. The core exits with code 1 and prints what Postgres said, so that the unit becomes
+`failed` and somebody looks. A URL that does not parse is not shown, and neither is any
+part of it, because it can hold the password. Everything else counts as an outage. That
+includes a URL without a password when Postgres asks for one, and `sslmode=require`
+against a server without TLS. Those wait without an end, although only a
+person can put them right. Such an error in the wrong group costs a line in the log every
+30 s, and not a core that stays down.
 
 **A clock gap is a restart** (**judgment**, F8-J3). The core records a tick at least
-every 15 s. The writer measures the gap from the later of two times: the last
-recorded tick, and the `core.booted` of this boot. If more than CLOCK_GAP (2 min)
-passed, the process was not running: the PC slept, WSL was suspended, or a query
-hung. It records nothing, exits, and boots through §2. The outage before a boot is
-not a gap, because the boot itself is the restart that the rule asks for. Measured
-from the last tick alone, the first tick after any outage over 2 min would exit
-again, and so would every boot after it. The effect runner resumes the GitHub
-intents beside the ticks (verified, `serve` in `crates/fc-core/src/lib.rs`), so a
-slow GitHub does not delay the first tick. Without this rule the first tick after a
-sleep would see hours of silence. It would declare the host lost, and could kill a
-worker as past its 3 h wall clock, which counts against the task. An input that
-arrives in the gap is not lost: a daemon sends it again, and an operator repeats the
-command with the same key.
+every 15 s. Before each pass the writer measures the gap (`begin_pass` in
+`crates/fc-core/src/writer.rs`), from the later of two times: the last recorded pass,
+and the `core.booted` of this boot. A tick that did not settle counts as a pass, because
+its `input.refused` shows that the core ran (J124). If more than CLOCK_GAP (2 min)
+passed, the process was not running: the PC slept, WSL was suspended, or a query hung.
+It records nothing, exits with code 70, and boots through §2. A clock that went back is
+no gap. The outage before a boot is not a gap, because the boot itself is the restart
+that the rule asks for. Measured from the last pass alone, the first tick after any
+outage over 2 min would exit again, and so would every boot after it. The effect runner
+resumes the GitHub intents beside the ticks (verified, `serve` in
+`crates/fc-core/src/lib.rs`), so a slow GitHub does not delay the first tick. Without
+this rule the first tick after a sleep would see hours of silence. It would declare the
+host lost, and could kill a worker as past its 3 h wall clock, which counts against the
+task. An input that arrives in the gap is not lost: a daemon sends it again, and an
+operator repeats the command with the same key.
 
 ## 4. Resume after a usage stop
 
@@ -501,7 +514,7 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   turned off, the control-group kill, and no automatic sleep.
 - **F8-J2** — the boot waits for Postgres without exiting; an outage costs one
   restart.
-- **F8-J3** — a gap of more than 2 min since the last tick or this boot's
+- **F8-J3** — a gap of more than 2 min since the last recorded pass or this boot's
   `core.booted`, whichever is later, makes the core restart.
 - **F8-J4** — the guard's numbers (5 s to 60 s, 5 starts in 10 min) and the
   marker file, recorded as `core.crash_looped`.
@@ -526,6 +539,9 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   anything.
 - **F8-J15**: a task that has no brief in the dump and whose PR merged after it gets a
   restore brief, written by the core from the merged PR.
+- **F8-J16**: a URL that does not parse or names no host, a refused user or password and a
+  missing database end the start with code 1. Everything else counts as an outage, and the
+  boot waits, also when the URL has no password or asks for TLS that the server has not.
 
 ## 13. UI view
 
@@ -548,19 +564,22 @@ outside the core.
 `kill -9` tests of dispatch and merge stay. New for the MWE:
 
 1. Stop Postgres for 15 min while an attempt runs. The core comes back without a
-   human step, and the attempt's result is applied once.
+   human step, and the attempt's result is applied once. `tests/recovery.rs` of `fc-core` does
+   this with an outage of three tries, and the test is the supervisor.
 2. Run `wsl --shutdown`, then restart Windows without logging in. All services
    start, and a queued task launches. This also checks the boot task, which is
    unproven.
 3. Boot a version that always exits. The unit stops after 5 starts, and the
    marker is recorded once after the repair.
 4. Move the clock 8 h forward under a running attempt. The death is
-   `core-restart`, not counted.
+   `core-restart`, not counted. An ignored test in the same file suspends a core for 125 s, and
+   is run by hand.
 5. Restore a dump that is older than the last task. New ids start above the
    floor, and no second PR opens for a task that has one.
 6. End a usage stop while the machine is off. Launches resume after the boot.
 7. Stop the core for 10 min and start it. It boots once, records its first tick and
-   does not exit. Do the same with a Postgres outage of 10 min.
+   does not exit. Do the same with a Postgres outage of 10 min. `tests/writer.rs` of `fc-core`
+   does the first with a log whose last tick is 10 min old.
 8. Restore a dump that holds an active job whose later attempts ran after the dump.
    The work starts again under a new job id, on a daemon that still has its ledger.
 9. Restore a dump that holds a running task whose PR merged after the dump. The task

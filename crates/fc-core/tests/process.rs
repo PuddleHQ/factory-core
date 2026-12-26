@@ -11,6 +11,7 @@ use fc_domain::EventBody;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 fn factory_core() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_factory-core"));
@@ -104,6 +105,104 @@ fn write_config(dir: &Path, database_url: &str) -> std::path::PathBuf {
     )
     .unwrap();
     config
+}
+
+/// F8-J16: no wait ends these, so a supervisor sees them.
+#[tokio::test]
+async fn a_database_that_refuses_the_core_for_good_fails_the_start() {
+    let db = fc_testkit::test_db().await;
+    let (server, name) = db.url.rsplit_once('/').unwrap();
+    let (user, host) = server.rsplit_once('@').unwrap();
+    let user = user.rsplit_once(':').unwrap().0;
+    let refused = [
+        (
+            format!("{user}:wrong@{host}/{name}"),
+            "postgres: db error: FATAL: password authentication failed for user \"postgres\"",
+        ),
+        (
+            format!("{server}/not_there"),
+            "postgres: db error: FATAL: database \"not_there\" does not exist",
+        ),
+        (
+            "postgresql+asyncpg://factory:HUNTER2@localhost/factory?sslmode=disable".to_owned(),
+            "the database URL does not parse (not shown, it can hold the password)",
+        ),
+        (
+            "postgresql:///factory".to_owned(),
+            "the database URL names no host",
+        ),
+    ];
+    for (url, why) in refused {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_config(dir.path(), &url);
+        let mut run = tokio::process::Command::from(factory_core());
+        run.args(["run", "--config"])
+            .arg(&config)
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(Duration::from_secs(30), run.output()).await;
+        let out = out.expect("the core ends and does not wait").unwrap();
+        assert_eq!(
+            (out.status.code(), stderr(&out)),
+            (Some(1), format!("factory-core: {why}\n"))
+        );
+    }
+}
+
+/// The error of `toml` shows the whole line.
+#[test]
+fn a_config_that_does_not_parse_fails_the_start_without_showing_the_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("core.toml");
+    let text = "listen = \"127.0.0.1:0\"\ndatabase_url = \"postgres://factory:HUNTER2@h/db\n";
+    std::fs::write(&config, text).unwrap();
+    let out = factory_core()
+        .args(["run", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (
+            Some(1),
+            format!(
+                "factory-core: parsing {}: line 2: invalid basic string, expected `\"`\n",
+                config.display()
+            )
+        )
+    );
+}
+
+/// A `kill` of the process that `core.pid` names. The core would go on alone, and
+/// the next start would make a second one beside it.
+#[test]
+fn the_keep_of_a_live_instance_takes_what_it_runs_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("kept.pid");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/dev-live.sh");
+    let mut keep = Command::new(script)
+        .args([
+            "keep",
+            "sh",
+            "-c",
+            "echo $$ >\"$0.new\"; mv \"$0.new\" \"$0\"; exec sleep 600",
+        ])
+        .arg(&kept)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !kept.exists() {
+        assert!(Instant::now() < deadline, "`keep` starts its command");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = std::fs::read_to_string(&kept).unwrap();
+    let runs = Path::new("/proc").join(pid.trim());
+    assert!(runs.exists());
+
+    let sent = Command::new("kill").arg(keep.id().to_string()).status();
+    assert!(sent.unwrap().success());
+
+    assert_eq!(keep.wait().unwrap().code(), Some(143));
+    assert!(!runs.exists());
 }
 
 /// A point in the life of a job without the kind of the job is unknown too.

@@ -8,7 +8,7 @@
     reason = "test support: a panic is how a test fails"
 )]
 
-use fc_core::writer::{WriteError, Writer, keyed, now};
+use fc_core::writer::{WriteError, Writer, is_gap, keyed, now};
 use fc_domain::model::{CoreConfig, SampleSource, UsageWindow};
 use fc_domain::payload::{
     CoreBooted, HostCmdAcked, RepoEnrolled, TickClock, TickTrigger, UsageSampled,
@@ -29,12 +29,16 @@ async fn start(db: &TestDb) -> Writer {
 }
 
 async fn start_with(db: &TestDb, step: fc_store::Step) -> Writer {
+    start_booted(db, step, now()).await
+}
+
+async fn start_booted(db: &TestDb, step: fc_store::Step, booted_at: Timestamp) -> Writer {
     let mut store = db.store().await.with_step(step);
     let state = store.load_state().await.unwrap();
     let booted = CoreBooted {
         core_version: "0.1.0".into(),
         boot_id: "boot-1".into(),
-        at: now(),
+        at: booted_at,
         config: CoreConfig::default(),
         rules_version: fc_domain::RULES_VERSION,
     };
@@ -179,6 +183,28 @@ async fn a_command_is_recorded_once_per_key_and_only_when_admitted() {
     assert!(!state.has_changed().unwrap());
     assert_eq!(writer.state().repos.len(), 1);
     assert_eq!(recorded_after(&db, booted_seq).await, *recorded);
+}
+
+/// The end of a STOP counts from the time at which its command is built.
+#[tokio::test]
+async fn a_command_is_recorded_no_earlier_than_it_was_built() {
+    let db = fc_testkit::test_db().await;
+    let writer = start(&db).await;
+    let (tell, built_at) = tokio::sync::oneshot::channel();
+    let build = Box::new(move |_: &State| {
+        let begun = now();
+        while now().0 < begun.0 + 5 {
+            std::hint::spin_loop();
+        }
+        tell.send(now()).ok();
+        Ok(enrol("acme/widgets", "main"))
+    });
+
+    let command = writer.command("op/k1".into(), Actor::User, build).await;
+
+    let recorded_at = keyed(&command.unwrap(), "op/k1").unwrap().recorded_at;
+    let built_at = built_at.await.unwrap();
+    assert!(recorded_at >= built_at, "{recorded_at:?} {built_at:?}");
 }
 
 #[tokio::test]
@@ -692,4 +718,137 @@ async fn an_input_behind_a_tick_that_does_not_settle_ends_the_process() {
     let writer = start_with(&db, refusing_every_tick).await;
     writer.submit(ack(1).with_key("h1/boot-1/1")).await.ok();
     panic!("the writer answered an input whose tick did not settle");
+}
+
+#[test]
+fn a_gap_is_longer_than_2_min_and_a_clock_that_goes_back_is_none() {
+    let last = Timestamp(1_000_000);
+    let gaps = [0, 1_000_000, 1_120_000, 1_120_001].map(|at| is_gap(last, Timestamp(at)));
+    assert_eq!(gaps, [false, false, false, true]);
+}
+
+/// Runs `use_it` on a writer that has stood still for 3 min since its boot, in
+/// a child process. The process ends, and the log holds the boot alone.
+async fn assert_a_gap_ends(test: &str, use_it: impl AsyncFnOnce(Writer)) {
+    const URL: &str = "FC_WRITER_TEST_DB";
+    if let Ok(url) = std::env::var(URL) {
+        let name = String::new();
+        let booted_at = Timestamp(now().0 - 180_000);
+        let writer = start_booted(&TestDb { name, url }, fc_domain::step, booted_at).await;
+        use_it(writer).await;
+        return;
+    }
+    let db = fc_testkit::test_db().await;
+    let out = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env(URL, &db.url)
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let gap = stderr.lines().find_map(|line| {
+        line.strip_prefix("factory-core: no pass for ")?
+            .strip_suffix(" s, so the machine slept or the clock moved, stopping")
+    });
+    // The child has a minute for its start.
+    let gap: Option<u32> = gap.map(|secs| secs.parse().unwrap());
+    assert!(
+        out.status.code() == Some(70) && gap.is_some_and(|gap| (180..240).contains(&gap)),
+        "{:?}
+{stderr}",
+        out.status
+    );
+    let events = db.store().await.load_events().await.unwrap();
+    assert_eq!(types(&events), ["core.booted"]);
+}
+
+#[tokio::test]
+async fn an_input_after_a_clock_gap_ends_the_process_and_is_not_recorded() {
+    let test = "an_input_after_a_clock_gap_ends_the_process_and_is_not_recorded";
+    assert_a_gap_ends(test, async |writer| {
+        writer.submit(ack(1)).await.ok();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_command_after_a_clock_gap_ends_the_process_and_is_not_recorded() {
+    let test = "a_command_after_a_clock_gap_ends_the_process_and_is_not_recorded";
+    assert_a_gap_ends(test, async |writer| {
+        let build = Box::new(|_: &State| Ok(enrol("acme/widgets", "main")));
+        let command = writer.command("op/k1".into(), Actor::User, build);
+        command.await.ok();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_tick_after_a_clock_gap_ends_the_process_and_is_not_recorded() {
+    let test = "a_tick_after_a_clock_gap_ends_the_process_and_is_not_recorded";
+    assert_a_gap_ends(test, async |writer| {
+        // The writer begins its wait before the clock of its timer moves.
+        tokio::task::yield_now().await;
+        advance(16).await;
+        writer.watch().changed().await.ok();
+    })
+    .await;
+}
+
+/// The boot is the restart that the rule asks for. Measured from the last tick,
+/// every boot after an outage would end at its first tick.
+#[tokio::test]
+async fn an_outage_before_the_boot_is_no_clock_gap() {
+    let db = fc_testkit::test_db().await;
+    let writer = start_after_a_pass_at(&db, Timestamp(now().0 - 600_000)).await;
+    let booted_seq = writer.state().last_seq;
+
+    let (_, tick) = next_tick(&db, &writer).await;
+
+    assert_eq!((tick.tick_no, tick.trigger), (2, TickTrigger::Periodic));
+    assert_eq!(
+        types(&recorded_after(&db, booted_seq).await),
+        ["tick.clock"]
+    );
+}
+
+/// Measured from the boot alone, a core would end after 2 min of work. `pass` is
+/// the only one in those 2 min: the submit after it would end this process.
+async fn assert_the_gap_starts_again(pass: impl AsyncFnOnce(&TestDb, &Writer)) {
+    let db = fc_testkit::test_db().await;
+    let booted_at = Timestamp(now().0 - 110_000);
+    let writer = start_booted(&db, fc_domain::step, booted_at).await;
+    pass(&db, &writer).await;
+    while !is_gap(booted_at, now()) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let appended = writer.submit(ack(2)).await.unwrap();
+
+    assert_eq!(types(appended.events()), ["tick.clock", "host.cmd_acked"]);
+}
+
+#[tokio::test]
+async fn an_input_starts_the_gap_again() {
+    assert_the_gap_starts_again(async |_, writer| {
+        writer.submit(ack(1)).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_command_starts_the_gap_again() {
+    assert_the_gap_starts_again(async |_, writer| {
+        let build = Box::new(|_: &State| Ok(enrol("acme/widgets", "main")));
+        let command = writer.command("op/k1".into(), Actor::User, build);
+        command.await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_tick_starts_the_gap_again() {
+    assert_the_gap_starts_again(async |db, writer| {
+        next_tick(db, writer).await;
+    })
+    .await;
 }

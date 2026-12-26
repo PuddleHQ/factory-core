@@ -5,7 +5,7 @@
 #
 #   tools/dev-live.sh build          build the binaries
 #   tools/dev-live.sh postgres       start Postgres; write core.toml, the token of the driver and that of the user (user.token) once
-#   tools/dev-live.sh core           start factory-core (needs `gh auth login`)
+#   tools/dev-live.sh core           start factory-core (needs `gh auth login`), and again whenever it ends: after 5 starts in 10 min it stays down
 #   tools/dev-live.sh daemon         start factory-daemon (after `host add`)
 #   tools/dev-live.sh cli <args>     run the `core` CLI against this instance, as the driver
 #   tools/dev-live.sh user <args>    the same as the user, who alone sets a STOP
@@ -17,6 +17,10 @@
 # The daemon's state directory is outside the repo: inside it, the usage
 # probe's `claude` would ask to trust the whole repository, and the probe
 # trusts only its own folder.
+#
+# The core starts again by itself after an error, and then runs the binary that is
+# in target/debug at that time. Stop it before you build something that it must
+# not run.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,10 +48,38 @@ start() {
 }
 
 stop() {
-  local name=$1
+  local name=$1 pid
   [[ -f $live/$name.pid ]] || return 0
-  kill "$(cat "$live/$name.pid")" 2>/dev/null || true
+  pid=$(cat "$live/$name.pid")
+  # `keep` and the core that it started are one process group.
+  if [[ $name == core ]]; then pid=-$pid; fi
+  kill -- "$pid" 2>/dev/null || true
   rm -f "$live/$name.pid"
+}
+
+# Runs a command and starts it again whenever it ends, as the service of flow 8
+# will: the core ends itself after a clock gap and a store error. The fifth start
+# in 10 min is the last (F8-J4). A signal ends the command with it. It runs in the
+# background because bash holds a trap until the command in front has ended.
+keep() {
+  local starts=() code now
+  # `$!` and no name for it: a signal can come before the next line has run.
+  trap 'kill "${!:-}" 2>/dev/null || true; wait "${!:-}" || true; exit 143' INT TERM HUP
+  while true; do
+    now=$(date +%s)
+    starts+=("$now")
+    code=0
+    "$@" &
+    wait "$!" || code=$?
+    now=$(date +%s)
+    if ((${#starts[@]} >= 5 && now - starts[-5] < 600)); then
+      echo "keep: it ended with $code after 5 starts in 10 min, and stays down" >&2
+      return "$code"
+    fi
+    echo "keep: it ended with $code, and starts again in 5 s" >&2
+    sleep 5 &
+    wait "$!"
+  done
 }
 
 cli() {
@@ -142,7 +174,10 @@ postgres)
   write_configs
   ;;
 core)
-  start core "$bin/factory-core" run --config "$live/core.toml"
+  start core "$root/tools/dev-live.sh" keep "$bin/factory-core" run --config "$live/core.toml"
+  ;;
+keep)
+  keep "${@:2}"
   ;;
 daemon)
   start daemon "$bin/factory-daemon" run --config "$live/daemon.toml"

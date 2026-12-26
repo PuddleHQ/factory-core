@@ -64,6 +64,7 @@ impl Writer {
         mut state: State,
         booted: CoreBooted,
     ) -> Result<Self, StoreError> {
+        let booted_at = booted.at;
         let boot = NewEvent::new(Actor::Core, EventBody::CoreBooted(booted));
         store.submit(&mut state, now(), boot).await?;
         let (requests, inbox) = mpsc::channel(256);
@@ -75,7 +76,7 @@ impl Writer {
         // A core without its writer records nothing and still answers.
         crate::supervise(
             "the writer",
-            tokio::spawn(run(store, state, inbox, state_tx)),
+            tokio::spawn(run(store, state, booted_at, inbox, state_tx)),
         );
         Ok(writer)
     }
@@ -146,18 +147,49 @@ fn fatal(error: &StoreError) -> ! {
     std::process::exit(70)
 }
 
+/// Whether the process stood still between two passes. A clock that went back is
+/// no gap.
+#[must_use]
+pub fn is_gap(last_pass: Timestamp, now: Timestamp) -> bool {
+    now - last_pass > knobs::CLOCK_GAP
+}
+
+/// The time of the pass that begins now. The state is not told of a gap: it
+/// would see hours of silence, and give up hosts and runs for it. So the core
+/// ends before it records anything, and the restart takes the daemons back
+/// (F8-J3).
+#[expect(
+    clippy::exit,
+    reason = "F8-J3: a clock gap ends the process and the restart boots from the store"
+)]
+fn begin_pass(last_pass: Timestamp) -> Timestamp {
+    let at = now();
+    if is_gap(last_pass, at) {
+        crate::diag(format_args!(
+            "no pass for {} s, so the machine slept or the clock moved, stopping",
+            (at - last_pass).0 / 1000
+        ));
+        std::process::exit(70);
+    }
+    at
+}
+
 async fn run(
     mut store: Store,
     mut state: State,
+    booted_at: Timestamp,
     mut inbox: mpsc::Receiver<Request>,
     state_tx: watch::Sender<Arc<State>>,
 ) {
     let millis = |span: Span| Duration::from_millis(u64::try_from(span.0).unwrap_or(0));
     let tick_s = millis(knobs::TICK);
-    let mut last_pass = Instant::now();
+    let mut last_pass = Pass {
+        began_at: booted_at,
+        ended: Instant::now(),
+    };
     // A refused tick leaves the due time that asked for it standing. The next
     // tick waits TICK_S, or the writer would record refusals without a pause.
-    let mut not_before = last_pass;
+    let mut not_before = last_pass.ended;
     // A tick that is due goes before the inbox: a refused command brings no
     // tick of its own. After a tick a waiting request goes first, or ticks that
     // take longer than the time to the next one would starve the inbox.
@@ -167,7 +199,7 @@ async fn run(
         // pass as the backstop, which a wall clock that jumps does not move.
         let to_due = state.next_due().map_or(tick_s, |due| millis(due - now()));
         let due = (Instant::now() + to_due.min(tick_s))
-            .min(last_pass + tick_s)
+            .min(last_pass.ended + tick_s)
             .max(not_before);
         let request = if due <= Instant::now() && !ticked {
             None
@@ -182,26 +214,27 @@ async fn run(
             }
         };
         ticked = request.is_none();
+        let at = begin_pass(last_pass.began_at);
         let Some(request) = request else {
             let recorded = store
-                .tick(&mut state, now())
+                .tick(&mut state, at)
                 .await
                 .unwrap_or_else(|e| fatal(&e));
-            last_pass = publish(&state, &state_tx);
+            last_pass = publish(&state, &state_tx, at);
             if refusal(&recorded).is_some() {
-                not_before = last_pass + tick_s;
+                not_before = last_pass.ended + tick_s;
             }
             continue;
         };
         match request {
             Request::Submit { input, reply } => {
                 let appended = store
-                    .submit(&mut state, now(), *input)
+                    .submit(&mut state, at, *input)
                     .await
                     .unwrap_or_else(|e| fatal(&e));
                 // A duplicate key recorded nothing, so the state is the same.
                 if matches!(appended, Appended::New(_)) {
-                    last_pass = publish(&state, &state_tx);
+                    last_pass = publish(&state, &state_tx, at);
                 }
                 // A submitter that hung up no longer wants the answer.
                 reply.send(appended).ok();
@@ -212,9 +245,9 @@ async fn run(
                 build,
                 reply,
             } => {
-                let answer = command(&mut store, &mut state, key, actor, build).await;
+                let answer = command(&mut store, &mut state, last_pass, key, actor, build).await;
                 if matches!(answer, Ok(Appended::New(_))) {
-                    last_pass = publish(&state, &state_tx);
+                    last_pass = publish(&state, &state_tx, at);
                 }
                 // A caller that hung up no longer wants the answer.
                 reply.send(answer.and_then(admitted)).ok();
@@ -234,6 +267,7 @@ async fn run(
 async fn command(
     store: &mut Store,
     state: &mut State,
+    last_pass: Pass,
     key: String,
     actor: Actor,
     build: Build,
@@ -246,7 +280,9 @@ async fn command(
         .admit(&body)
         .map_err(|refused| WriteError::Refused(refused.0))?;
     let input = NewEvent::new(actor, body).with_key(key);
-    match store.command(state, now(), input).await {
+    // Not before the build: a command can hold a time that counts from then.
+    let at = begin_pass(last_pass.began_at);
+    match store.command(state, at, input).await {
         Err(StoreError::Refused(why)) => Err(WriteError::Refused(why)),
         done => Ok(done.unwrap_or_else(|e| fatal(&e))),
     }
@@ -273,10 +309,22 @@ fn refusal(events: &[Event]) -> Option<&InputRefused> {
     })
 }
 
-/// Publishes the state after a pass, and returns the time of that pass.
-fn publish(state: &State, state_tx: &watch::Sender<Arc<State>>) -> Instant {
+/// A pass that was recorded.
+#[derive(Clone, Copy)]
+struct Pass {
+    /// On the wall clock, which goes on while the machine sleeps.
+    began_at: Timestamp,
+    /// On the clock of the timer, which only goes forward.
+    ended: Instant,
+}
+
+/// Publishes the state after the pass that began at `began_at`.
+fn publish(state: &State, state_tx: &watch::Sender<Arc<State>>, began_at: Timestamp) -> Pass {
     state_tx.send_replace(Arc::new(state.clone()));
-    Instant::now()
+    Pass {
+        began_at,
+        ended: Instant::now(),
+    }
 }
 
 /// The recorded event of an input submitted under `key`.

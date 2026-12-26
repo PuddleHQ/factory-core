@@ -1,0 +1,216 @@
+//! Flow 8 with a real `factory-core` process: an outage of a Postgres that the
+//! test stops and starts again, and a suspended core. The test is the
+//! supervisor: it starts the core again when the core has ended.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test support: a panic is how a test fails"
+)]
+
+mod common;
+
+use common::daemon::StubDaemon;
+use common::*;
+use fc_core::boot::{connect, retry_after};
+use fc_domain::model::Cause;
+use fc_domain::{Event, EventBody};
+use fc_testkit::TestServer;
+use std::collections::BTreeMap;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+async fn wait_for(what: &str, h: &Harness, mut done: impl AsyncFnMut(&Harness) -> bool) {
+    let deadline = Instant::now() + HANG;
+    while !done(h).await {
+        assert!(Instant::now() < deadline, "no {what}:\n{}", h.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn boots(events: &[Event]) -> usize {
+    count(events, |b| matches!(b, EventBody::CoreBooted(_)))
+}
+
+/// A core with a task whose only run has begun and does not end by itself.
+async fn with_a_running_attempt(db: fc_testkit::TestDb) -> (Harness, StubDaemon) {
+    let mut h = Harness::on(db);
+    h.start(None).await;
+    h.cli(&["repo", "add", REPO, "--integration-branch", "master"])
+        .await
+        .unwrap();
+    let out = h
+        .cli(&["host", "add", "work-1", "--tags", "linux"])
+        .await
+        .unwrap();
+    let token = out
+        .lines()
+        .find_map(|l| l.strip_prefix("token (shown once): "))
+        .expect("host add prints the token");
+    let daemon = StubDaemon::spawn(h.endpoint(), h.ca(), "work-1", token, h.fake.path().into());
+    daemon.hold_runs(true);
+    h.cli(&[
+        "task",
+        "add",
+        "--repo",
+        REPO,
+        "--title",
+        "add a health endpoint",
+        "--maintenance",
+        "--priority",
+        "P2",
+        "--footprint-files",
+        "src/**",
+        "--footprint-area",
+        "core",
+        "--tags",
+        "linux",
+    ])
+    .await
+    .unwrap();
+    wait_for("turn of the run", &h, async |h| {
+        types(&h.events().await).contains(&"runtime.turn")
+    })
+    .await;
+    (h, daemon)
+}
+
+async fn wait_for_the_cleanup(h: &Harness) {
+    wait_for("cleanup of the task", h, async |h| {
+        types(&h.events().await).contains(&"cleanup.done")
+    })
+    .await;
+}
+
+/// F8-J2. The run ends while nobody can record it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_postgres_outage_costs_one_restart_and_the_result_of_the_run_is_applied_once() {
+    let mut server = TestServer::start().await;
+    let (mut h, daemon) = with_a_running_attempt(server.db().await).await;
+
+    server.stop().await;
+    h.wait_exit().await;
+    let after_the_exit = h.log();
+    daemon.hold_runs(false);
+    let logged = h.spawn(None);
+    let mut waiting = String::new();
+    while waiting.lines().count() < 3 {
+        assert!(!h.exited(), "the core waits:\n{}", h.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        waiting = h.log().split_off(logged);
+    }
+    server.start_again().await;
+    h.wait_up(logged, None).await;
+    wait_for_the_cleanup(&h).await;
+
+    assert!(
+        after_the_exit.contains("factory-core: the event store failed, stopping: postgres: "),
+        "{after_the_exit}"
+    );
+    let waits: Vec<&str> = waiting
+        .lines()
+        .take(3)
+        .map(|line| line.split_once(": postgres: ").unwrap().0)
+        .collect();
+    assert_eq!(
+        waits,
+        [
+            "factory-core: the boot waits for Postgres, and tries again in 1 s",
+            "factory-core: the boot waits for Postgres, and tries again in 2 s",
+            "factory-core: the boot waits for Postgres, and tries again in 4 s",
+        ]
+    );
+    let events = h.events().await;
+    let of = |name: &str| types(&events).iter().filter(|t| **t == name).count();
+    assert_eq!(
+        (
+            boots(&events),
+            of("result.applied"),
+            of("attempt.accepted"),
+            of("pr.opened"),
+            h.deaths
+        ),
+        (2, 1, 1, 1, 1),
+        "{:?}",
+        types(&events)
+    );
+    assert_eq!(daemon.starts().into_values().collect::<Vec<_>>(), [1]);
+    h.stop().await;
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
+}
+
+#[test]
+fn the_waits_for_postgres_double_from_1_s_to_30_s_and_stay_there() {
+    let waits = [0, 1, 2, 3, 4, 5, 6, 40, u32::MAX].map(|failed| retry_after(failed).as_secs());
+    assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30, 30]);
+}
+
+/// On the paused clock, which goes on when nothing else can.
+#[tokio::test(start_paused = true)]
+async fn a_server_that_takes_the_connection_and_says_nothing_is_tried_again() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("postgresql://u@{}/db", listener.local_addr().unwrap());
+    let calls = Arc::new(AtomicU32::new(0));
+    let seen = calls.clone();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        loop {
+            open.push(listener.accept().await.unwrap());
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+
+    let waited = tokio::time::timeout(Duration::from_secs(3_600), connect(&url)).await;
+
+    assert!(waited.is_err(), "it waits for as long as it takes");
+    let calls = calls.load(Ordering::Relaxed);
+    assert!((80..=100).contains(&calls), "{calls} tries in an hour");
+}
+
+/// F8-J3 as it happens: the machine sleeps for over 2 min and wakes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "suspends a core for longer than CLOCK_GAP, which is over the limit of a test"]
+async fn a_core_that_was_suspended_restarts_and_its_run_dies_as_core_restart() {
+    let signal = |h: &Harness, name: &str| {
+        let kill = Command::new("kill")
+            .args([name, &h.core_pid().to_string()])
+            .status();
+        assert!(kill.unwrap().success());
+    };
+    let (mut h, daemon) = with_a_running_attempt(fc_testkit::test_db().await).await;
+
+    signal(&h, "-STOP");
+    let before = h.events().await.len();
+    // The length of the suspension is what the test is about.
+    tokio::time::sleep(Duration::from_secs(125)).await;
+    signal(&h, "-CONT");
+    h.wait_exit().await;
+    let recorded_in_the_gap = h.events().await.len() - before;
+    let log = h.log();
+    daemon.hold_runs(false);
+    h.start(None).await;
+    wait_for_the_cleanup(&h).await;
+
+    assert!(
+        log.contains("so the machine slept or the clock moved, stopping"),
+        "{log}"
+    );
+    assert_eq!(recorded_in_the_gap, 0);
+    let events = h.events().await;
+    let mut causes = BTreeMap::new();
+    for event in &events {
+        if let EventBody::DeathClassified(death) = &event.body {
+            causes.insert(death.at.attempt, (death.cause, death.counted));
+        }
+        assert_ne!(event.body.type_name(), "host.lost");
+    }
+    assert_eq!(boots(&events), 2);
+    assert!(
+        causes
+            .values()
+            .all(|death| *death == (Cause::CoreRestart, false)),
+        "{causes:?}"
+    );
+}
