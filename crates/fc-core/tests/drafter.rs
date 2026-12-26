@@ -1269,7 +1269,17 @@ fn the_redesign_of_a_research_task_is_told_that_each_option_begins_with_research
         core.draft(1).prompt
     };
 
-    assert!(prompt_of(DecisionSource::Redesign, TaskKind::Research).contains(told));
+    let prompt = prompt_of(DecisionSource::Redesign, TaskKind::Research);
+    assert!(prompt.contains(told));
+    // Its run leaves no branch, and the entry refuses a first row of another kind.
+    let as_before = "\n\n- To go on as before is an option too, when somebody could want that. It has \
+                     one row of the kind `research`. The `text` of that row says what T-1 has to \
+                     find out, and what the run does in another way than the runs before it.\n\
+                     - A run of T-1 changes nothing in the repo, so it left no branch. A new row \
+                     knows of those runs only what its `text` says.\n\
+                     - To give the work up is no option here. ";
+    assert!(prompt.contains(as_before), "{prompt}");
+    assert!(!prompt.contains("task/T-1"));
     for (source, kind) in [
         (DecisionSource::Redesign, TaskKind::Worker),
         (DecisionSource::Result, TaskKind::Research),

@@ -169,6 +169,16 @@ fn render_prompt(order: Order<'_>, list: &str) -> String {
     let DeathsSubject {
         task_id, job_id, ..
     } = order.deaths;
+    let (goes_on, replaced) = order.row.fix_of.as_ref().map_or_else(
+        || ("how its work goes on".to_owned(), *task_id),
+        |fix| {
+            let owner = fix.task_id;
+            (
+                format!("how the work of {owner} goes on, the task that {task_id} repairs"),
+                owner,
+            )
+        },
+    );
     format!(
         "# Find out why the runs of {task_id} die\n\n\
          The factory gives a task to a run, and starts a new one when a run dies. The runs of \
@@ -206,8 +216,9 @@ fn render_prompt(order: Order<'_>, list: &str) -> String {
          - When every death is of the class `infrastructure`, none of them counts any more, and a \
          new run of {task_id} starts, with nothing changed. When that is wrong, runs are wasted that \
          die in the same way.\n\
-         - When one death or more is of the class `task`, {task_id} stays blocked, and a person reads \
-         your `root_cause` and decides what to change.\n\n\
+         - When one death or more is of the class `task`, no new run of {task_id} starts. The factory \
+         asks {goes_on}: another run writes options with your `root_cause`, and the tasks \
+         of the option that is chosen take the place of {replaced}.\n\n\
          ## How it ends\n\n\
          Return the structured result. `mode` is `deaths`.\n\n\
          - `classification` has exactly one entry for each of {to_judge}, and none for another run. \
@@ -440,37 +451,41 @@ fn told_of_host(host: &Host) -> String {
 
 /// `None` when nobody looked into this job before.
 fn earlier_verdicts_file(order: Order<'_>) -> Option<String> {
-    let judgments = order.state.judgments.values().rev();
-    let told: Vec<String> = judgments
-        .filter_map(|judgment| {
-            let Judged::Investigation {
-                subject: Investigated::Deaths { job_id, .. },
-                verdict,
-                evidence,
-                reason,
-                ..
-            } = &judgment.judged
-            else {
-                return None;
-            };
-            (*job_id == order.dead.job_id).then(|| {
-                let evidence: String = evidence.iter().map(|line| quote(line)).collect();
-                format!(
-                    "{}: {}\nwhat it said of each death:\n{evidence}why the runs died:\n{}",
-                    judgment.judgment_id,
-                    wire_name(*verdict),
-                    quote(reason)
-                )
-            })
-        })
-        .collect();
+    let dead = order.dead.job_id;
+    let told = verdicts_on(order.state, |job_id| job_id == dead);
     (!told.is_empty()).then(|| {
         format!(
-            "The verdicts on earlier deaths of {}, newest first. The job went on after each of them, \
-             and its runs died again. {}\n\n{}",
-            order.dead.job_id,
+            "The verdicts on earlier deaths of {dead}, newest first. The job went on after each of \
+             them, and its runs died again. {}\n\n{}",
             whose("text of the run that judged"),
             told.join("\n")
         )
     })
+}
+
+/// What was found of the deaths of these jobs, the newest first.
+pub(super) fn verdicts_on(state: &State, is_of: impl Fn(JobId) -> bool) -> Vec<String> {
+    let judgments = state.judgments.values().rev();
+    let told = judgments.filter_map(|judgment| {
+        let Judged::Investigation {
+            subject: Investigated::Deaths { job_id, .. },
+            verdict,
+            evidence,
+            reason,
+            ..
+        } = &judgment.judged
+        else {
+            return None;
+        };
+        is_of(*job_id).then(|| {
+            let evidence: String = evidence.iter().map(|line| quote(line)).collect();
+            format!(
+                "{}: {}\nwhat it said of each death:\n{evidence}why the runs died:\n{}",
+                judgment.judgment_id,
+                wire_name(*verdict),
+                quote(reason)
+            )
+        })
+    });
+    told.collect()
 }

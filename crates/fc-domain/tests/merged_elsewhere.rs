@@ -301,8 +301,8 @@ fn a_run_that_finds_the_work_on_the_integration_branch_ends_the_task_once_github
 }
 
 /// A run that starts without the work, and says that it is there, would end the
-/// task for good. The deaths of three such runs are the task's own, so a person
-/// hears of them.
+/// task for good. The deaths of three such runs are the task's own, so a decision asks
+/// how the work goes on.
 #[test]
 fn a_run_that_finds_nothing_to_do_does_not_end_the_task_without_the_work() {
     let (mut sim, first, _) = finished_with_nothing();
@@ -331,10 +331,10 @@ fn a_run_that_finds_nothing_to_do_does_not_end_the_task_without_the_work() {
     let look = start_investigator(&mut sim);
     let verdict = death_verdict(&sim, first.job_id.0, 0);
     sim.input(result(look, verdict, None));
-    // The task has lost the pull request, so one alert names the way out.
-    let alerts: Vec<_> = sim.state.alerts.iter().map(|alert| alert.kind).collect();
-    assert_eq!(alerts, [AlertKind::RelaunchCap]);
-    assert_eq!(sim.state.admit(&unstick(1, "main needs it")), Ok(()));
+    let reason = BlockedReason::Redesign;
+    assert_eq!(sim.task_state(1), TaskState::Blocked { reason });
+    assert_eq!(sim.state.decisions.len(), 1);
+    assert_eq!(sim.state.alerts, []);
     sim.assert_replays();
 }
 

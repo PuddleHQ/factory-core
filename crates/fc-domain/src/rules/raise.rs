@@ -158,7 +158,7 @@ fn told_left(state: &State, task: &Task, attempt: &Attempt) -> usize {
 /// The ids of new decisions: above the number of every id in the state, the needs
 /// of rows included. A run of an old core could write any number in a need. When
 /// it wrote the last one there is, the free numbers below it follow.
-fn new_ids(state: &State) -> impl Iterator<Item = DecisionId> {
+pub(super) fn new_ids(state: &State) -> impl Iterator<Item = DecisionId> {
     let needed = state.tasks.values().flat_map(|row| &row.needs);
     let taken: BTreeSet<u64> = state
         .decisions

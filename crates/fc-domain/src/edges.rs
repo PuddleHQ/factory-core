@@ -1,22 +1,24 @@
 //! The edges between tasks (flow 4 §2): what one waits for, and what becomes
 //! of it when the task behind it ends without doing the work.
 
-use crate::decision::{Decision, DecisionState};
+use crate::decision::{CarriedBy, Decision, DecisionState};
 use crate::ids::{DecisionId, TaskId};
-use crate::model::{DepCause, DropReason, TaskState, Until};
+use crate::model::{DepCause, DropReason, TaskSource, TaskState, Until};
 use crate::state::{LandingRecord, Refused, State, Task};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 /// Where an edge stands. The waiting filter, the move and the alert all read
 /// it from [`State::edge_state`], so an edge that moves or is lost is never
 /// met.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EdgeState {
     Met,
     Waiting,
-    /// Another task does the work now.
+    /// Other tasks do the work now: after a redesign each row of its option, and
+    /// else one.
     Moves {
-        to: TaskId,
+        to: Vec<TaskId>,
         cause: DepCause,
     },
     /// The task ended and nobody does its work. Only a person can end this
@@ -24,15 +26,16 @@ pub(crate) enum EdgeState {
     Lost,
 }
 
-/// The task that does the work of an ended one.
-fn successor(task: &Task) -> Option<(TaskId, DepCause)> {
-    match task.state {
-        TaskState::Done { finished_by } => finished_by.map(|to| (to, DepCause::FinishedBy)),
+/// The task that does the work of an ended one. After a redesign it is the first of
+/// several, and [`State::successors`] has them all.
+fn successor(task: &Task) -> Option<(&TaskId, DepCause)> {
+    match &task.state {
+        TaskState::Done { finished_by } => Some((finished_by.as_ref()?, DepCause::FinishedBy)),
         TaskState::Dropped {
             reason: DropReason::DuplicateOf { task_id },
         } => Some((task_id, DepCause::Duplicate)),
         TaskState::Dropped {
-            reason: DropReason::User | DropReason::PrClosed,
+            reason: DropReason::User | DropReason::PrClosed | DropReason::Redesign,
         }
         | TaskState::Queued { .. }
         | TaskState::Running
@@ -55,7 +58,10 @@ impl State {
         let Some(task) = self.tasks.get(&dep) else {
             return EdgeState::Lost;
         };
-        if let Some((to, cause)) = successor(task).filter(|(to, _)| self.has_last_successor(*to)) {
+        if let Some((to, cause)) = self.successors(task)
+            && !self.goes_round(dep)
+        {
+            let to = to.to_vec();
             return EdgeState::Moves { to, cause };
         }
         match (&task.state, until) {
@@ -79,24 +85,67 @@ impl State {
         }
     }
 
-    /// Whether the successors from `task_id` on come to an end. They do not
-    /// when two tasks were each dropped as a duplicate of the other. An edge
-    /// would then move round for ever.
-    fn has_last_successor(&self, task_id: TaskId) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut next = Some(task_id);
-        while let Some(at) = next {
-            if !seen.insert(at) {
-                return false;
+    /// Every task that does the work of an ended one: all rows of the option that the
+    /// redesign of that task carried out (flow 4 §2), or else one.
+    pub(crate) fn successors<'s>(&'s self, task: &'s Task) -> Option<(&'s [TaskId], DepCause)> {
+        let (first, cause) = successor(task)?;
+        let of_the_option = || {
+            let TaskSource::Decision { decision_id, .. } = &self.tasks.get(first)?.source else {
+                return None;
+            };
+            let decision = self.decisions.get(decision_id)?;
+            let is_of_it = decision.redesign_of() == Some(task.task_id);
+            match &decision.ruling.as_ref()?.carried_by {
+                Some(CarriedBy::Tasks { tasks }) if is_of_it => Some(&tasks[..]),
+                _ => None,
             }
-            next = self.tasks.get(&at).and_then(successor).map(|(to, _)| to);
-        }
-        true
+        };
+        let to = of_the_option().unwrap_or_else(|| slice::from_ref(first));
+        Some((to, cause))
     }
 
-    /// The task that an edge to `task_id` ends at: `task_id` itself, or the last of
-    /// its successors. When they go round, it is one of the circle, and
-    /// [`State::edge_state`] says `Lost` for each of those.
+    fn successors_of(&self, task_id: TaskId) -> &[TaskId] {
+        let to = self.tasks.get(&task_id).and_then(|it| self.successors(it));
+        to.map_or(&[], |(to, _)| to)
+    }
+
+    /// `task_id`, and every task that its work went to, over any number of steps, in
+    /// the order in which the walk meets them. One that leads back to an earlier one
+    /// comes once.
+    pub(crate) fn followed_by(&self, task_id: TaskId) -> Vec<TaskId> {
+        let mut found = vec![task_id];
+        let mut seen = BTreeSet::from([task_id]);
+        let mut at = 0;
+        while let Some(next) = found.get(at) {
+            let next = self.successors_of(*next).iter().copied();
+            found.extend(next.filter(|to| seen.insert(*to)));
+            at += 1;
+        }
+        found
+    }
+
+    /// Whether the successors of `task_id` lead into a circle, as when two tasks were
+    /// each dropped as a duplicate of the other. An edge would then move round for ever.
+    fn goes_round(&self, task_id: TaskId) -> bool {
+        self.meets_a_circle(task_id, &mut BTreeMap::new())
+    }
+
+    /// `walked` has each task that the walk came to, with whether it still looks at what
+    /// comes after that task.
+    fn meets_a_circle(&self, task_id: TaskId, walked: &mut BTreeMap<TaskId, bool>) -> bool {
+        if let Some(is_open) = walked.get(&task_id) {
+            return *is_open;
+        }
+        walked.insert(task_id, true);
+        let mut next = self.successors_of(task_id).iter();
+        let is_met = next.any(|to| self.meets_a_circle(*to, walked));
+        walked.insert(task_id, false);
+        is_met
+    }
+
+    /// The task that a hold on `task_id` ends at: `task_id` itself, or the last of
+    /// its successors, by the first one after a redesign (flow 2 §2). When they go round,
+    /// it is one of the circle, and [`State::edge_state`] says `Lost` for each of those.
     pub(crate) fn last_successor(&self, task_id: TaskId) -> TaskId {
         let mut seen = BTreeSet::new();
         let mut last = task_id;
@@ -104,7 +153,7 @@ impl State {
             let Some((to, _)) = self.tasks.get(&last).and_then(successor) else {
                 break;
             };
-            last = to;
+            last = *to;
         }
         last
     }
@@ -119,15 +168,7 @@ impl State {
 
     /// Whether `to` is `from`, or one of its successors.
     pub(crate) fn is_followed_by(&self, from: TaskId, to: TaskId) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut next = Some(from);
-        while let Some(at) = next.filter(|at| seen.insert(*at)) {
-            if at == to {
-                return true;
-            }
-            next = self.tasks.get(&at).and_then(successor).map(|(to, _)| to);
-        }
-        false
+        self.followed_by(from).contains(&to)
     }
 
     /// The tasks of the row's edges that are not met.

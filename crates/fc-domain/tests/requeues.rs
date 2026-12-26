@@ -296,8 +296,9 @@ fn a_queue_that_takes_every_head_out_costs_three_rounds_and_then_an_investigator
 
     assert_eq!((asked, rig.rounds().len()), (8, 4));
     assert_eq!(after.map(|decisions| arms(&decisions)), [0, 0, 0]);
-    let kinds: Vec<AlertKind> = rig.told().iter().map(|told| told.0).collect();
-    assert_eq!(kinds, [AlertKind::PrQueueFailed]);
+    let reason = BlockedReason::Redesign;
+    assert_eq!(rig.sim.task_state(1), TaskState::Blocked { reason });
+    assert_eq!(rig.told(), []);
     assert!(!rig.record().arm_requested);
 }
 
@@ -1842,8 +1843,8 @@ fn a_red_integration_branch_holds_the_round_but_not_that_for_a_conflict() {
         rig.removed(word);
         let while_red = rig.rounds().len();
         if rounds[0] == 0 {
-            let why = "ci fails on main as well, so the fault can be there. The repair starts \
-                once it passes there";
+            let why = "ci fails on main as well, so the fault can be there. The core goes \
+                on once it passes there";
             rig.assert_only_a_person_is_asked(AlertKind::PrQueueFailed, HEAD, 0, why);
         }
 

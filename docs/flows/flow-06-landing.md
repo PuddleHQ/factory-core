@@ -1142,7 +1142,8 @@ point fails the start of the core and of the daemon.
    head goes out of the queue in that pass, and is not armed while the run lives.
 4. A required check of an armed head runs again, and a landing STOP starts and ends: no arm before the check passes.
 5. The first PR of a row merges, and somebody closes the second one unmerged, before the row is at its relaunch cap or
-   after (F6-J194): it stays there with the alert `relaunch-cap`, and what depends on it waits. It is `done` by a run that
+   after (F6-J194): it stays `blocked`, with the alert of the cap or with the question of a redesign, and what depends on it
+   waits. It is `done` by a run that
    finds nothing left on the branch, by the merge of a later PR, or by that of the closed one after somebody opened it again,
    also when it is the only one of the row. A drop ends it. A closed PR that is linked again is the last one. A PR of another
    row says nothing.
@@ -1152,8 +1153,8 @@ point fails the start of the core and of the daemon.
 1. The PR is stuck after its third round, by a `block`, a check, a conflict or the merge queue: one investigator in that
    pass, no alert, and none for the deaths of a task. A restart and an older log get one as well, and no second one.
 2. A plan for a fixer: one round that names the judgment. A plan that it carried out: its head is attested and lands. Red
-   again after either: 3 rounds, a second investigator, the round of its plan, and then one alert that says `needs a redesign`.
-3. `needs-redesign`: one alert with the question, and no other row, also after a run of the owner.
+   again after either: 3 rounds, a second investigator, the round of its plan, and then the redesign decision.
+3. `needs-redesign`: the redesign decision with that question in the same pass, and no other row.
 4. `self` on an unmoved head, a head that the daemon did not read, a plan with no step, and a result of the other mode: refused.
 5. A person pushes while it runs: its result names that head with a plan or with `needs-redesign`, and nothing is armed or
    repaired; it carried its plan out below that push, and is refused; it took the push into its own head, and that lands.
@@ -1163,6 +1164,22 @@ point fails the start of the core and of the daemon.
 8. Random runs of a PR whose checks fail nearly always: at most 7 rounds and 2 investigators, and never silence.
 9. End to end, with the scripted runtime: three rounds, an investigator, a round with its plan, a review that passes, and the
    merge, with no command of a person.
+
+**19. The redesign of a task** ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out), F6-J195 to F6-J197):
+
+1. Each of the three triggers gives in one pass the decision, the task that waits for it, and the drop of its fix rows. No
+   repair starts afterwards, also when the head is red again.
+2. An answer closes every open PR of the task and no other one, and deletes no branch. A merge on GitHub before that close is
+   found by the read-back.
+3. A person pushes before the question, while it waits, and between the answer and the close: `pr-pushed` stands from the
+   push until the tasks of the option have ended or somebody opens the PR again.
+4. A person merges, closes or merges into another branch while the question waits. An earlier PR merged and the last one was
+   closed: the task still waits. A person closes the only PR, opens it again and merges it: the task is `done`. One that is
+   open again is on the page and in `pr-pushed`, gets no default, and closes with the answer.
+5. A STOP of the scope `repairs`, a hard one, a restart, and an older log with the alert that a person has to go on.
+6. Random runs with a second model that reads the events alone, with persons who also open closed PRs again: no task waits
+   without a decision or an alert, or after its last PR merged. No work is lost, no row waits for ever or starts without the
+   answer that it needs, and no task is replaced twice.
 
 ## 4. Lander pre-check
 
@@ -1869,7 +1886,8 @@ tried again after 1 s, doubling to 5 min (a disarm to 30 s, F6-J20). What follow
   the computed path, provided its brief validates (confirmed, flow 1 §2:
   "computed: every PR in `prs` merged and no land process"; brief, T-3029). A
   worker's `finish` result alone never closes a row that has a PR (refusal 6).
-  A row that is `blocked` at its relaunch cap closes the same way (F5-J147).
+  A row that is `blocked` at its relaunch cap closes the same way (F5-J147), and so does one that waits for its redesign
+  (F6-J197).
   It stays `blocked` when its last PR is not merged there, also when the row lost that PR: somebody merged it into
   another branch (F6-J186), or closed it unmerged (**judgment**, F6-J194).
 - **[MWE] A fix counts only when the integration branch is green.** After the merge a fix row
@@ -2095,13 +2113,13 @@ run keeps the head from an arm. It can look into a head that had its round. How 
 |---|---|
 | `plan`, hand-off `fixer` | the next round carries the plan out. `fix_of` names the judgment as `plan`, and the head can be one that had its round. A round that ended before its first run leaves the plan to the next one. The later rounds of the cycle read the plan as what did not work |
 | `plan`, hand-off `self` | the head that it pushed is attested, checked and reviewed. If it is stuck, a round follows |
-| `needs-redesign` | nothing starts for this PR any more, and the alert has the question |
+| `needs-redesign` | no repair starts for this PR any more. The core raises the redesign decision with the question in the same pass ([flow 2 §3](flow-02-decisions.md#3-raising-a-question)), and the fix rows are dropped with the reason `redesign` |
 | any but `self`, and the branch has another head than the row began with | that head is not attested (F5-J156). P1 refuses it: it is neither armed nor repaired, and the alert names the judgment |
 | it had a run and ended with no verdict, because the owner ran in between | rounds follow, as after a plan |
 | it reached its relaunch cap, or a person dropped it | nothing starts by itself, and the alert says so |
 
 The count then starts again: up to 3 more rounds, and a second investigator (`PR_INVESTIGATORS_MAX` is 2). After that one only the
-round of its plan follows. So a PR has at most 7 rounds and 2 investigators. A PR that had its 3 rounds before the core knew this rule
+round of its plan follows, and then the redesign decision (F6-J195). So a PR has at most 7 rounds and 2 investigators. A PR that had its 3 rounds before the core knew this rule
 gets its investigator once GitHub answered for the first time after the start of the core, and its alert ends then.
 
 **When a fix row waits, and when nobody needs it any more** [MWE] (**judgment**, F6-J174 to F6-J176). A
@@ -2139,8 +2157,19 @@ way out:
 
 ```text
 ccc after 1 of 3 fix rounds: T-2 was dropped, so no other one starts. `core task unstick T-1 --reason <text>` starts a run of T-1
-ccc after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-4, and no other repair starts by itself. The question to decide, in the words of the run: "Which format stays?". `core judgment show V-4` prints why. `core task unstick T-1 --reason <text>` starts a run of T-1
-ccc after 7 fix rounds and 2 of 2 investigators: it needs a redesign, because what 2 investigators found did not repair it, and no other repair starts by itself. `core judgment show V-9` prints what the last investigator found. `core task unstick T-1 --reason <text>` starts a run of T-1
+ccc after 3 fix rounds and 1 of 2 investigators: it needs a redesign, says V-4, and the core does not ask for one now: the last fix row, T-5, attested no head. `core judgment show V-4` prints what the last investigator found. `core task unstick T-1 --reason <text>` starts a run of T-1
+```
+
+**While the task waits for its redesign** its PR has none of these alerts, because the decision is what a person
+reads. `core status` says `waits for decision D-1`, and whose turn it is. The core lands nothing of the PR (P4), and turns off
+auto-merge that a person turns on (F6-J70). A head that a person puts into the merge queue stays there, and its merge ends the task
+(F6-J197). When GitHub shows a head that no run of the task or of its repairs reported, or a PR
+that somebody opened again after a close, the alert `pr-pushed` says what becomes of it (F6-J196):
+
+```text
+no run of T-1 or of its repairs reported ddd, so it can be the work of a person. T-1 waits for decision D-1, which asks how its work goes on. The core lands nothing of this pull request before that, and closes it once an option is chosen. The branch task/T-1 stays. The tasks of the option read the note of the answer, so name this head there if they have to use it
+no run of T-1 or of its repairs reported ddd, so it can be the work of a person. The core closed the pull request, because decision D-1 is answered and other tasks go on with the work of T-1: T-6. They know of this head only if that answer names it. The branch task/T-1 stays. Once the pull request is closed, you can open it again on GitHub, and the core leaves it open
+somebody opened this pull request again after a close. T-1 waits for decision D-1, which asks how its work goes on. The core lands nothing of this pull request before that, and closes it once an option is chosen. The branch task/T-1 stays. The tasks of the option read the note of the answer, so name this head there if they have to use it
 ```
 
 `core status` says what a fix row at rest waits for: `waits for the merge of repo#7`, `waits for the
@@ -2223,7 +2252,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm`, `disarm` or `post-status`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
 | `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
 | `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-merged-elsewhere` (F6-J186), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-merged-elsewhere` (F6-J186), `pr-pushed` (F6-J196), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -3242,6 +3271,7 @@ it.
   missing, and rows that depend on this one started without it. Now the row stays `blocked: relaunch-cap`. It gets its investigator and
   then the alert, as at any cap, and the two ways on are those of the alert. `core task unstick` starts a run, which
   brings the work with a new PR. `core task drop` ends the row, and a row that waits until it is `done` gets `dep-dropped`.
+  A verdict that puts the deaths down to the row asks a question instead of the alert (F5-J157), and the answer brings the work.
   A person who closed the PR on purpose gets that alert as well, because a close does not say why. That person drops the row, or
   deletes its branch on GitHub and runs `unstick`: a run that finds nothing to do then ends the row as `done`. GitHub keeps the
   branch after a close. While it has commits that the integration branch lacks, a run that names no branch makes the core
@@ -3250,6 +3280,22 @@ it.
   the cap has an alert already. Rejected: a new run at the cap, because three have just died. Open: a row whose log says `done` by the old rule
   stays `done`. Open: when an earlier PR merged and the branch is gone, a run that says that nothing is left still ends the row. It can have started
   after the close, or be at work at that moment. The core does not check that word against the closed PR.
+- **F6-J195** (2026-12-25, builds Q4 and G14; replaces the last alert of F6-J192): the redesign is raised where the next round
+  would have begun, and by the same conditions. So a head that a person pushed, took out of the queue or stopped keeps it away, and
+  the alert says why. After deaths the question comes also when a person pushed, because a run that died can have pushed that head,
+  and no next run would live longer on it. `pr-pushed` then says what becomes of it. A STOP on the repairs does not, because a question repairs nothing. The fix rows end as `dropped` with the
+  reason `redesign`. Rejected: to raise it as soon as the verdict is there, whatever the head is, because each option closes the
+  PR, and a person could have repaired it in between. Rejected: `done` for the fix rows, because their PR did not merge.
+- **F6-J196** (2026-12-25): the alert `pr-pushed` stands while a redesign is about to close, or has closed, a PR with a head that no
+  run reported. It ends when the tasks of the option have ended, when somebody opens the PR again after that close, or when a run
+  reports the head. A PR that the task lost by a close and that somebody opened again while the question waits counts as well: the
+  answer closes it (F2-J155), which is one more PR than those in `prs` (F6-J140). The alert stands for it also when nobody pushed,
+  and says that somebody opened it again. The
+  tasks of the option do not read that head by themselves. Rejected: to leave the PR open, because nobody would land it, and two
+  versions of one work would stand side by side.
+- **F6-J197** (2026-12-25, extends F5-J147 and F6-J194): a task that waits for its redesign is `done` by the same test as a row at
+  its relaunch cap. The PR that was linked last merged into the integration branch, also when the task lost it before. When
+  an earlier one merged and the last one was closed, work is missing, and the task still waits.
 - **F6-J188** (2026-12-25, narrows F6-J7): after `lander.disarmed` the state is computed from the last observation, as after
   every other input. Before, an `armed` head became `green` without a look at its checks. When a required check ran again,
   the core armed the head at the end of a landing STOP, and `core status` called it `green`. GitHub waits for the check, so nothing merged too

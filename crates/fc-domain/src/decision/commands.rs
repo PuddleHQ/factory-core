@@ -581,6 +581,9 @@ impl Decision {
             NoOption::Closed(ClosedAs::OriginalDropped) => {
                 "the task that it was about was dropped".to_owned()
             }
+            NoOption::Closed(ClosedAs::OriginalDone) => {
+                "the task that it was about is done".to_owned()
+            }
             NoOption::Closed(ClosedAs::RulingReplaced) => {
                 "the work that it was about was replaced".to_owned()
             }

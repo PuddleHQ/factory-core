@@ -6,6 +6,7 @@ use crate::decision::{Decision, DecisionState, Entry, Person, Whose, listed};
 use crate::ids::{DecisionId, TaskId, Timestamp};
 use crate::state::{Refused, State, Task};
 use page::Page;
+use parts::asker;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -256,7 +257,7 @@ impl State {
         }
         page.quote(&draft.entry.question);
         page.blank();
-        page.say("The run that asked put it so:");
+        page.say(format!("{} put it so:", asker(decision)));
         page.quote(&decision.asked.question);
         page.context(decision);
         page.blank();

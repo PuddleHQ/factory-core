@@ -400,7 +400,7 @@ fn a_repair_that_only_a_person_can_let_go_on_says_so_on_its_pull_request() {
     on_main(&mut sim, 5, Conclusion::Failure);
     show_red(&mut sim, 7, HEAD);
     let red_main = held(&sim, 2);
-    let is_red = "ci fails on main as well, so the fault can be there. The repair starts once it \
+    let is_red = "ci fails on main as well, so the fault can be there. The core goes on once it \
                   passes there";
     let detail = left(HEAD, 1, &format!("T-2 does not start: {is_red}"));
     assert_eq!(alerts(&sim), [(AlertKind::PrRed, 7, detail.as_str())]);
@@ -621,8 +621,9 @@ fn a_pull_request_keeps_its_turn_through_its_rounds() {
     assert_eq!(alerts(&sim), []);
     red::investigated(&mut sim, &red::redesign(), sha);
 
-    let kinds: Vec<_> = alerts(&sim).iter().map(|told| (told.0, told.1)).collect();
-    assert_eq!(kinds, [(AlertKind::PrRed, 7)]);
+    let reason = BlockedReason::Redesign;
+    assert_eq!(sim.task_state(1), TaskState::Blocked { reason });
+    assert_eq!(alerts(&sim), []);
     assert!(is_live(&sim, 5));
     assert_eq!(held(&sim, 6), Some(behind(5)));
 }

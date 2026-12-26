@@ -1727,19 +1727,19 @@ ask GitHub for this.
   J58 lets the investigator call infrastructure is classified `runtime-dropped`
   (**judgment**, J81). An entry without evidence is refused (**judgment**, F5-J9), and the
   evidence is a text (F5-J142).
-- **The `deaths` mode is built** (**judgment**, F5-J140, F5-J142, F5-J143, F5-J145 to F5-J147), and the `red` mode and the
-  redesign decision are not. How it goes, and what a person can do meanwhile:
+- **The `deaths` mode is built** (**judgment**, F5-J140, F5-J142, F5-J143, F5-J145 to F5-J147, F5-J157), and so are the `red`
+  mode and the redesign decision. How it goes, and what a person can do meanwhile:
 
   | state of the task at its cap | what the core does | what a person can do |
   |---|---|---|
   | its investigator waits for a launch or runs | nothing to the task: its brief, its backoff and its `current_job` stay. `core status` and `core queue` show the job as `investigator the deaths of T-1 in J-5`, with what holds it. There is no alert `relaunch-cap`. When no registered host fits the job, `unfittable` names it | wait, or `core task unstick <task> --reason <text>`, which cancels the investigator with `superseded` and starts a new run. `core task drop` cancels it too. A `hard` STOP holds its launch |
   | its investigator waits, and the config names no runtime for `tiers.complex` | nothing launches it before the config changes. So the alert `relaunch-cap` says that at once, also while a STOP or a backoff holds it, and a red pull request of the task does not wait for the verdict | name a runtime there and start the core again, which launches the investigator, or `unstick` or `drop` |
   | verdict `infrastructure`: that is the class of every death | `deaths.excused` takes them from the count, the job is `active` again, and the task is `queued` with the backoff for the cause: that of `network` when one of the deaths has that cause, and else none. No reset time is known for a death of the cause `usage`, because the core counts no death that has one, and the gate `usage` holds the launch while a limit is on. The next run is the next attempt of the same job | nothing is needed. `core judgment show <V-n>` prints what was said of each death |
-  | verdict `task`: that is the class of one death or more | no death leaves the count. The task stays `blocked`, with the alert `relaunch-cap`, which quotes the reason and names the judgment | `unstick` with a reason that the next run reads, or `drop` |
+  | verdict `task`: that is the class of one death or more | no death leaves the count. In the same pass the core raises a redesign decision with the reason of the verdict, and the task is `blocked` with the reason `redesign` ([flow 2 §3](flow-02-decisions.md#3-raising-a-question), F5-J157). No alert `relaunch-cap` stands. When the runs of a fix row died, the decision is about the task that it repairs, and the fix row is dropped | answer the decision, or `drop` the task |
   | the investigator failed at a cap of its own | the task stays `blocked`, with the alert `subject-job-failed`, which names the task | the same |
   | the job had 2 investigators (`INVESTIGATORS_MAX`), and is at its cap again | no other one starts. The alert `relaunch-cap` says so at once, with the reason when the last result was refused | the same. The job of an `unstick` starts the count again |
   | every pull request of the task merged | the task is `done`, and its investigator is cancelled (F5-J147) | nothing is needed |
-  | somebody closed its last pull request unmerged, and an earlier one merged | as at any cap: the task stays `blocked` ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J194) | `unstick` or `drop` |
+  | somebody closed its last pull request unmerged, and an earlier one merged | as at any cap: the task stays `blocked`, and its investigator decides between a new run, the question and the alert ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J194) | as in the row of its verdict |
   | somebody merged its pull request into another branch, and the task did not run again since | no investigator starts, and one at work is cancelled. The alert `pr-merged-elsewhere` stands alone ([flow 6 §7](flow-06-landing.md#7-done-semantics), F6-J186) | `unstick` or `drop` |
   | a fix row repairs its pull request | no investigator starts, and one at work is cancelled: a verdict could start a second run on that branch. After that run the cap gets a new one | nothing is needed |
 
@@ -1761,7 +1761,7 @@ ask GitHub for this.
   the next fixer round, or the investigator fixes it itself: it runs as a
   `fix_of` row with a write token on the PR's branch, and a `self` hand-off
   result carries `branch` and follows the fixer rules of §5.2 (**judgment**,
-  J79). The 2-cycle backstop is flow 1's. Built, apart from the redesign decision:
+  J79). The 2-cycle backstop is flow 1's. Built:
   - **Each result carries `branch`** (**judgment**, F5-J156), also one that pushed nothing. The daemon reads the
     branch on the remote. The run vouches for that head, and the core records it as `pr.head_attested`, with the
     hand-off `self`, or when it is the head that the row began with. No round starts and nothing is armed on another
@@ -1778,8 +1778,8 @@ ask GitHub for this.
     always in it. The page says what comes after the run, and what holds for the parts of `task.txt` below the text of
     the task (F2-J142): a plan goes against no chosen option, and builds no part of another task.
   - **A fault outside the PR** has no verdict of its own. It is `needs-redesign`, and the question says where the
-    fault is. The head stays as it is and can land once its checks pass. After a removal from the merge queue nothing
-    arms it again, so the page and the alert say that a person adds it to the queue on GitHub.
+    fault is. The head stays as it is. The core neither reviews nor lands it while the decision waits. A person can
+    still merge it on GitHub, which ends the task.
   - **What the rounds after it read.** The fixer of a plan gets `plan.txt` with the root cause and the steps, and follows it.
     The later rounds of that cycle get the same file as a report on what did not work. It ends at 10,000 bytes.
   - **Its own cap.** An investigator whose row reaches the relaunch cap gets no investigator of its deaths. The
@@ -3551,6 +3551,10 @@ The next eight are of 2026-12-23, for the `review` job.
   merged into its own head it vouches for, as a fixer does. Rejected: to attest each head that a result
   names, because that armed the push of a person, and an alert on it was lost with the question of a `needs-redesign`.
   Rejected: to refuse a result that names another head without `self`, because the finding is paid for and still true.
+- **F5-J157** (2026-12-25, narrows F5-J145): the verdict `task` raises the redesign in the pass of the result, once GitHub answered
+  for each open pull request of the task since the core started. One of them can have merged meanwhile, and then nobody needs the
+  question. An investigator that failed at its own cap, and the third time that a job reaches its cap, still raise an alert and no
+  decision: nobody found out there that the task is the cause.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

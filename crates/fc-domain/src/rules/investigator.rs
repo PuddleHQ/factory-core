@@ -200,6 +200,21 @@ pub(super) fn may_send_back(state: &State, row: &Task) -> bool {
     })
 }
 
+/// What the investigator of the cap found that the row is blocked at, when it did not
+/// put every death down to the infrastructure.
+pub(super) fn found_of_the_task<'s>(state: &'s State, row: &Task) -> Option<&'s JudgmentRecorded> {
+    let (cap, _) = cap_of(state, row)?;
+    let Err(NoInvestigator::Judged(by)) = due(state, row, &cap) else {
+        return None;
+    };
+    verdict_of(state, by)
+}
+
+fn verdict_of<'s>(state: &'s State, by: &Job) -> Option<&'s JudgmentRecorded> {
+    let mut newest = state.judgments.values().rev();
+    newest.find(|judgment| judgment.job_id == by.job_id)
+}
+
 /// What holds the investigator of the row, while it waits for a launch.
 pub(super) fn hold_of<'s>(state: &'s State, row: &Task) -> Option<&'s Hold> {
     active(state, row)?.own()?.1.held.as_ref()
@@ -274,8 +289,7 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 )
             }
             Err(NoInvestigator::Judged(by)) => {
-                let mut judgments = state.judgments.values().rev();
-                let verdict = judgments.find(|judgment| judgment.job_id == by.job_id)?;
+                let verdict = verdict_of(state, by)?;
                 let id = verdict.judgment_id;
                 format!(
                     "{id} does not put every one of them down to the infrastructure. The words of \

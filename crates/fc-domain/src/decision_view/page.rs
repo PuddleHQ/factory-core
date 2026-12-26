@@ -108,7 +108,10 @@ impl<'a> Page<'a> {
             self.say(format!("  {task_id}"));
             return;
         };
-        self.say(format!("  {task_id} ({}):", state_in_words(&task.state)));
+        self.say(format!(
+            "  {task_id} ({}):",
+            state_in_words(self.state, task)
+        ));
         self.quote_up_to(TITLE_MAX, &task.title, IN_STATUS);
     }
 

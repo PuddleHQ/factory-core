@@ -8,6 +8,7 @@ use crate::ids::TaskId;
 use crate::model::{Alert, AlertKind, DepCause, Subject};
 use crate::payload::TaskDepChanged;
 use crate::state::State;
+use std::collections::BTreeSet;
 
 /// Every edge of a row that has not started, with its state.
 fn edges(state: &State) -> impl Iterator<Item = (TaskId, TaskId, EdgeState)> + '_ {
@@ -22,11 +23,14 @@ fn edges(state: &State) -> impl Iterator<Item = (TaskId, TaskId, EdgeState)> + '
         })
 }
 
-/// Moves every edge that goes to one task, by one step. A chain of successors
+/// Moves every edge that goes to the same tasks, by one step. A chain of successors
 /// takes a batch for each step.
 ///
-/// One search of the graph serves the batch. A move of a row that the target
-/// does not wait for changes nothing in what the target waits for.
+/// A row does not get an edge to a task that waits for it: neither would ever start.
+/// After a redesign it still waits for the other rows of the option.
+///
+/// One search of the graph for each target serves the batch. A target that waits for a
+/// row waits from then on for what that row got.
 pub(crate) fn moves(state: &State) -> Batch {
     let mut moving = edges(state)
         .filter_map(|(row, dep, edge)| match edge {
@@ -34,17 +38,26 @@ pub(crate) fn moves(state: &State) -> Batch {
             EdgeState::Met | EdgeState::Waiting | EdgeState::Lost => None,
         })
         .peekable();
-    let Some(&(_, _, target, _)) = moving.peek() else {
+    let Some(targets) = moving.peek().map(|(_, _, to, _)| to.clone()) else {
         return Batch::new();
     };
-    let ahead = state.waits_for(target);
+    let ahead = targets.iter().map(|to| (*to, state.waits_for(*to)));
+    let mut ahead: Vec<(TaskId, BTreeSet<TaskId>)> = ahead.collect();
     moving
-        .filter(|(_, _, to, _)| *to == target)
-        .map(|(task_id, dep, to, cause)| {
-            let (to, cause) = if ahead.contains(&task_id) {
-                (vec![], DepCause::Cycle)
+        .filter(|(_, _, to, _)| *to == targets)
+        .map(|(task_id, dep, _, cause)| {
+            let (behind, free): (Vec<_>, Vec<_>) =
+                ahead.iter_mut().partition(|(_, it)| it.contains(&task_id));
+            let to: Vec<TaskId> = free.iter().map(|(to, _)| *to).collect();
+            let got: BTreeSet<TaskId> =
+                free.iter().flat_map(|(_, it)| it.iter().copied()).collect();
+            for (_, waits_for) in behind {
+                waits_for.extend(&got);
+            }
+            let cause = if to.is_empty() {
+                DepCause::Cycle
             } else {
-                (vec![to], cause)
+                cause
             };
             EventBody::TaskDepChanged(TaskDepChanged {
                 task_id,

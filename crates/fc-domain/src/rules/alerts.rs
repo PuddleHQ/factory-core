@@ -8,7 +8,7 @@
 
 use super::reviews::{self, NoReview};
 use super::rounds::{self, NoRound};
-use super::{Batch, drafts, edges, fill, gate, investigator, judges, name, raise};
+use super::{Batch, drafts, edges, fill, gate, investigator, judges, name, raise, redesign};
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
@@ -751,6 +751,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(judges::alerts(state));
     out.extend(investigator::alerts(state));
     out.extend(raise::alerts(state));
+    out.extend(redesign::alerts(state));
 
     let any_registered = state.hosts.values().any(|host| host.registration.is_some());
     let board = Board::of(state);
