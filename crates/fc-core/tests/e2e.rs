@@ -25,7 +25,7 @@ use fc_github::{FakeQueue, FakeStatus, KeptOut};
 use fc_proto::hostlink::v1::ToolProfile;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const TASK_ADD: &[&str] = &[
     "task",
@@ -48,14 +48,8 @@ const TASK_ADD: &[&str] = &[
 ];
 
 async fn wait_for(what: &str, h: &mut Harness, mut done: impl AsyncFnMut(&mut Harness) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline {
-        if done(h).await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("timed out waiting for {what}:\n{}", h.log());
+    let came = holds(Duration::from_secs(60), async || done(h).await).await;
+    assert!(came, "timed out waiting for {what}:\n{}", h.log());
 }
 
 async fn enrol_repo(h: &mut Harness) {

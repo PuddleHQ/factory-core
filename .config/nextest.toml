@@ -9,6 +9,34 @@ retries = 0
 fail-fast = false
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# The daemon end-to-end tests need the binaries of other packages, and build the
+# workspace for them (tests/common/rig.rs). A run of only some packages has the
+# others and all their tests to compile then. On CI that takes about two thirds of
+# the time of the build before it. On a runner that took 600 s for that one, four
+# tests waited until nextest ended them at 300 s (CI run 51871424760, 2026-12-26).
+# So the build comes before a test's time, in every profile. After a build of the
+# workspace it has nothing to do.
+#
+# With the `mutants` profile only the first run in a target folder builds here, and
+# leaves the file `workspace-built`, which the build cache of CI does not keep. Later
+# builds stay in the test: most mutants of fc-core fail another test first, and need
+# no build of the workspace. scripts/mutants-verdict.py sets MUTANTS_ALONE and
+# compares a test's time under the mutant with its time on the unmutated tree, so
+# there each build comes here.
+[[profile.default.scripts]]
+filter = "binary(daemon_e2e) | (package(fc-core) & binary(review_faults))"
+setup = "workspace"
+
+# The limit ends a build that stands still. The slowest known one took 8 min, on one
+# CPU of a busy machine (2026-12-26).
+[scripts.setup.workspace]
+slow-timeout = { period = "60s", terminate-after = 20 }
+command = ["sh", "-c", '''
+built=${CARGO_TARGET_DIR:-target}/debug/workspace-built
+if [ "$NEXTEST_PROFILE" = mutants ] && [ -z "$MUTANTS_ALONE" ] && [ -e "$built" ]; then exit 0; fi
+cargo test --workspace --no-run -q && : >"$built"
+''']
+
 # scripts/check.sh `test` runs this profile, locally and in CI.
 [profile.ci]
 retries = 0
@@ -31,9 +59,8 @@ retries = 0
 fail-fast = { max-fail = 1, terminate = "immediate" }
 slow-timeout = { period = "30s", terminate-after = 2, grace-period = "2s" }
 
-# The daemon end-to-end tests build the daemon's binaries themselves when the
-# package under test did not (fc-core's mutants build only fc-core). That
-# first build takes minutes on a CI runner, so a test gets 5 minutes here.
+# A build of the workspace for a mutant is in the time of a daemon end-to-end test
+# (above), so such a test gets 5 minutes here.
 [[profile.mutants.overrides]]
 filter = "binary(daemon_e2e) | (package(fc-core) & binary(review_faults))"
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "2s" }
@@ -51,14 +78,3 @@ filter = """
 | (package(fc-daemon) & binary(/^probe/))
 """
 priority = -50
-
-# scripts/mutants-verdict.py runs a test alone and compares its time under the
-# mutant with its time on the unmutated tree. That build is then done before
-# the test's time starts. Elsewhere it stays in the test: most mutants of
-# fc-core fail another test first, and need no build of the workspace.
-[[profile.mutants.scripts]]
-filter = "binary(daemon_e2e) | (package(fc-core) & binary(review_faults))"
-setup = "workspace"
-
-[scripts.setup.workspace]
-command = ["sh", "-c", 'test -z "$MUTANTS_ALONE" || exec cargo test --workspace --no-run -q']

@@ -7,10 +7,11 @@
     reason = "test support: a panic is how a test fails"
 )]
 
-use super::{CI_AND_REVIEW, COMPLEX, Harness, REPO, died_at, types};
+use super::{CI_AND_REVIEW, COMPLEX, Harness, REPO, died_at, holds, types};
 use fc_domain::model::{CleanupOf, TaskState};
 use fc_domain::payload::AttemptStarted;
 use fc_domain::{EventBody, RepoName, TaskId};
+use fc_store::Store;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -79,8 +80,10 @@ pub fn bins() -> &'static Bins {
                 nested.env_remove(&var);
             }
         }
+        // Not `-q`: cargo says what it compiles, or that it waits for the build of
+        // another test, and nextest shows that when it ends the test.
         let built = nested
-            .args(["test", "--workspace", "--no-run", "-q"])
+            .args(["test", "--workspace", "--no-run"])
             .arg("--message-format=json")
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .stderr(Stdio::inherit())
@@ -395,16 +398,23 @@ disk_gb_total = 1000
     }
 
     pub async fn until(&self, what: &str, within: Duration, done: impl AsyncFn(&Self) -> bool) {
-        let deadline = Instant::now() + within;
-        while !done(self).await {
-            assert!(
-                Instant::now() < deadline,
-                "{what} did not happen; core:\n{}\ndaemon:\n{}\nevents: {:?}",
-                self.h.log(),
-                self.daemon_log(),
-                types(&self.h.events().await)
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            holds(within, async || done(self).await).await,
+            "{what} did not happen; core:\n{}\ndaemon:\n{}\nevents: {}",
+            self.h.log(),
+            self.daemon_log(),
+            self.events_read().await
+        );
+    }
+
+    /// The types of the events for the message of a failure, or why there are
+    /// none: a Postgres that hangs must not cost the logs.
+    async fn events_read(&self) -> String {
+        let read = async { Store::connect(&self.h.db.url).await?.load_events().await };
+        match tokio::time::timeout(Duration::from_secs(5), read).await {
+            Ok(Ok(events)) => format!("{:?}", types(&events)),
+            Ok(Err(error)) => format!("the events could not be read: {error}"),
+            Err(_) => "the events could not be read: no answer".into(),
         }
     }
 

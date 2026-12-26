@@ -100,7 +100,7 @@ through the one required check, `gates`.
 
 | Gate | What it checks | Why (research) | Where | Blocks |
 |---|---|---|---|---|
-| `selftest` | The self-tests of `check.sh`, of `follow.py` (copies a gate's output) and of every pattern script: `reasons.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `mutants-verdict.py`, `ci-workflow.py`, `post-review-status.sh`; and `ci-workflow.py` over the YAML files of `.github`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
+| `selftest` | The self-tests of `check.sh`, of `follow.py` (copies a gate's output) and of every pattern script: `reasons.py`, `built-first.py`, `diff-coverage.py`, `coverage-totals.py`, `mutants-exclusions.py`, `mutants-verdict.py`, `ci-workflow.py`, `post-review-status.sh`; and `ci-workflow.py` over the YAML files of `.github`, this table and the gate sets | A pattern gate that passes on nothing is worse than none (F4, c12, §d check-gate-exit) | L, CI | yes |
 | `fmt` | `cargo fmt --all --check` | a3 | L, CI | yes |
 | `reasons` | Every risky site carries its reason where it is. See [Written reasons](#written-reasons). | Puddle's most-failed preflight gate, 180 failures (§d quality gate, f rank 3) | L, CI | yes |
 | `links` | Every relative Markdown link and anchor resolves (`tools/check-links.py`) | The repository's design docs are its specification | L, CI | yes |
@@ -210,7 +210,9 @@ when the log names no failed test.
    gives up a wait. A later failure proves it when the first took at most half
    that time. A mutant that makes a loop endless is proven this way. Both times
    leave out the build of the workspace, which `daemon_e2e` and `review_faults` of
-   `fc-core` otherwise do in their own time (103 s to 119 s of a test's time on CI, 2026-12-24).
+   `fc-core` otherwise do in their own time. The first build in a target folder is never in a
+   test's time (`.config/nextest.toml`): on a slow CI runner it ran past the 300 s of a test, on the
+   unmutated tree (2026-12-26).
 2. A mutant that passes them alone was caught by the load. It runs once more
    against every test. A test must then fail within 10 s, or the gate fails.
 
