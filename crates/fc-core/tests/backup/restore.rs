@@ -855,14 +855,16 @@ async fn a_restore_does_not_warn_of_itself_and_takes_a_word_of_sql_as_a_name() {
 
 /// The events say nothing of it, and the next core would take a command twice.
 #[tokio::test]
-async fn a_dump_without_a_part_of_the_schema_is_not_restored() {
+async fn a_dump_without_a_part_of_the_schema_is_restored_once_a_person_has_repaired_it() {
     let site = Site::new().await;
     let databases = site.databases().await;
     let drop = "alter table events drop constraint events_idempotency_key_key";
     site.sql(&site.rig.db.name, drop).await;
-    let dump = site.rig.dumps().join(site.rig.dump_at(2, 2).await);
+    let (code, said, _) = told(&site.rig.dump(2));
+    assert_eq!(code, Some(1));
+    let dump = site.rig.dumps().join(name_in(&said));
 
-    let error = "factory-core: the restored database lacks a part that every core makes: \
+    let error = "factory-core: of the schema that every core makes, this is missing or changed: \
                  constraint events_idempotency_key_key of events: UNIQUE (idempotency_key); index \
                  CREATE UNIQUE INDEX events_idempotency_key_key ON events USING btree \
                  (idempotency_key). Nothing is restored, and nothing is left behind\n";
@@ -871,4 +873,20 @@ async fn a_dump_without_a_part_of_the_schema_is_not_restored() {
         (Some(1), String::new(), error.into())
     );
     assert_eq!(site.databases().await, databases);
+
+    // The way out of flow 8 §9.
+    let log = site.rig.log().await;
+    let by_hand = restore(&site.rig.db, &dump).await;
+    let repair = "alter table events add unique (idempotency_key)";
+    site.sql(&by_hand.name, repair).await;
+    let repaired = Rig {
+        db: by_hand,
+        dir: temp_dir(),
+        pg_bin: site.rig.pg_bin.clone(),
+    };
+    std::fs::create_dir(repaired.dumps()).unwrap();
+    let whole = made(&repaired.dump(2));
+    let (code, _, error) = site.restore(&whole, "new").await;
+    assert_eq!((code, error.as_str()), (Some(0), ""));
+    site.assert_restored("new", &log).await;
 }

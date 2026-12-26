@@ -98,14 +98,16 @@ impl Server {
     }
 
     /// The clients that are on `database`, besides this one and a core that has
-    /// the lock.
+    /// the lock. Postgres hides what a session of another user is. One without a
+    /// user is no client.
     pub async fn sessions_on(&self, database: &str) -> Result<Vec<String>, StoreError> {
         let sql = format!(
             "select {SESSION} from pg_stat_activity
-             where datname = $1 and backend_type = 'client backend' and pid <> pg_backend_pid()
+             where datname = $1 and pid <> pg_backend_pid() and usesysid is not null
+               and coalesce(backend_type, 'client backend') = 'client backend'
                and not exists (
                    select from pg_locks held where held.pid = pg_stat_activity.pid
-                     and locktype = 'advisory' and granted
+                     and locktype = 'advisory' and granted and objsubid = 1
                      and (classid::bigint << 32) + objid::bigint = $2)
              order by backend_start"
         );
@@ -165,10 +167,7 @@ impl Store {
     /// damaged dump can restore without one, and the events do not show that.
     pub async fn finish_restore(&mut self, dump: &str, at_seq: u64) -> Result<bool, StoreError> {
         schema::migrate(&mut self.client).await?;
-        let missing = schema::missing(&mut self.client).await?;
-        if !missing.is_empty() {
-            return Err(StoreError::Incomplete(missing));
-        }
+        schema::check(&mut self.client).await?;
         let state = self.rebuild().await?;
         let stored = projection(&self.client).await?;
         let agrees = stored.is_none_or(|(seq, stored)| seq != at_seq || stored == state);

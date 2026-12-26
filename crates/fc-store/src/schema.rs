@@ -6,6 +6,10 @@ use tokio_postgres::{Client, Transaction};
 
 /// Applied in order, each in its own transaction. Append only: a released
 /// migration is never edited.
+///
+/// A check on a column is on `text`, never on `varchar`: Postgres prints that one
+/// in other words after a dump and a restore, and [`check`] then takes it for a
+/// changed part.
 const MIGRATIONS: &[&str] = &[
     // 1: the append-only event log and the projection snapshot.
     "
@@ -82,17 +86,7 @@ const MIGRATION_LOCK: i64 = 0x0066_635f_6d69_6772;
 /// past what it does not know, such as a mark that a boot has to heed.
 pub(crate) async fn migrate(client: &mut Client) -> Result<(), StoreError> {
     client.batch_execute(APPLIED).await?;
-    let found: i32 = client
-        .query_one(
-            "select coalesce(max(version), 0) from schema_migrations",
-            &[],
-        )
-        .await?
-        .get(0);
-    let known = i32::try_from(MIGRATIONS.len())?;
-    if found > known {
-        return Err(StoreError::NewerSchema { found, known });
-    }
+    applied(client).await?;
     for (index, migration) in MIGRATIONS.iter().enumerate() {
         let version = i32::try_from(index + 1)?;
         let tx = client.transaction().await?;
@@ -118,21 +112,38 @@ pub(crate) async fn migrate(client: &mut Client) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// What the migrations of this version make and the database does not have. What
-/// it has beside that is not named.
-pub(crate) async fn missing(client: &mut Client) -> Result<Vec<String>, StoreError> {
+/// The version of the schema that the database has.
+async fn applied(client: &Client) -> Result<usize, StoreError> {
+    let sql = "select coalesce(max(version), 0) from schema_migrations";
+    let found: i32 = client.query_one(sql, &[]).await?.get(0);
+    let known = i32::try_from(MIGRATIONS.len())?;
+    if found > known {
+        return Err(StoreError::NewerSchema { found, known });
+    }
+    Ok(usize::try_from(found)?)
+}
+
+/// Fails when a part of what the migrations make is missing or changed. Those that
+/// the database does not have yet do not count, and neither does what it has beside
+/// that.
+pub(crate) async fn check(client: &mut Client) -> Result<(), StoreError> {
+    let applied = applied(client).await?;
     // Makes the schema a second time, and never commits it.
     let tx = client.transaction().await?;
     let there = parts(&tx).await?;
     tx.batch_execute("create schema fc_as_made; set local search_path = fc_as_made")
         .await?;
     tx.batch_execute(APPLIED).await?;
-    for migration in MIGRATIONS {
+    for migration in MIGRATIONS.iter().take(applied) {
         tx.batch_execute(migration).await?;
     }
     let made = parts(&tx).await?;
     tx.rollback().await?;
-    Ok(made.difference(&there).cloned().collect())
+    let missing: Vec<String> = made.difference(&there).cloned().collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::Incomplete(missing))
 }
 
 async fn parts(tx: &Transaction<'_>) -> Result<BTreeSet<String>, StoreError> {

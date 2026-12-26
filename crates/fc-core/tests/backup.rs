@@ -584,7 +584,10 @@ async fn a_log_with_a_hole_is_dumped_and_removes_nothing() {
     let before = rig.names();
     let client = connect(&rig.db.url).await;
     client
-        .batch_execute("alter table events disable trigger user; delete from events where seq = 4")
+        .batch_execute(
+            "alter table events disable trigger user; delete from events where seq = 4; \
+             alter table events enable trigger user",
+        )
         .await
         .unwrap();
 
@@ -601,6 +604,44 @@ async fn a_log_with_a_hole_is_dumped_and_removes_nothing() {
     );
     let new = name_in(&said);
     assert_eq!(rig.names(), before.into_iter().chain(both(&new)).collect());
+}
+
+/// Somebody changed the schema by hand, and the core goes on with it.
+#[tokio::test]
+async fn a_dump_that_a_restore_would_refuse_is_made_and_named_and_removes_nothing() {
+    let changed = "of the schema that every core makes, this is missing or changed: trigger CREATE \
+                   TRIGGER events_no_truncate BEFORE TRUNCATE ON events FOR EACH STATEMENT EXECUTE \
+                   FUNCTION events_are_append_only()";
+    let newer = "the database has schema 9, and this version knows schema 1 at most: run the \
+                 version that made it, or a newer one";
+    let disable = "alter table events disable trigger events_no_truncate";
+    let hole = "alter table events disable trigger user; delete from events where seq = 4; \
+                alter table events enable trigger events_no_update_or_delete";
+    let has_a_hole = "the log has a hole: it ends at 5 and has 4 events. ";
+    for (change, before, why) in [
+        (disable, "", changed),
+        ("insert into schema_migrations values (9)", "", newer),
+        (hole, has_a_hole, changed),
+    ] {
+        let rig = Rig::with_a_log().await;
+        for events in [1, 2, 3] {
+            rig.place(events).await;
+        }
+        let there = rig.names();
+        let client = connect(&rig.db.url).await;
+        client.batch_execute(change).await.unwrap();
+
+        let (code, said, error) = told(&rig.dump(2));
+
+        let expected = format!(
+            "factory-core: {before}the schema does not pass the check that `factory-core restore` \
+             makes, and that command can refuse this dump: {why}. Repair the database and dump it \
+             again. The dump stays, and nothing is removed\n"
+        );
+        assert_eq!((code, error), (Some(1), expected));
+        let new = name_in(&said);
+        assert_eq!(rig.names(), there.into_iter().chain(both(&new)).collect());
+    }
 }
 
 /// `pg_dump` starts late, and still sees only what the mark says.
