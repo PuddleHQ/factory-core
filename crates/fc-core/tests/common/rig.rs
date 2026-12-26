@@ -10,7 +10,7 @@
 use super::{CI_AND_REVIEW, COMPLEX, Harness, REPO, died_at, holds, types};
 use fc_domain::model::{CleanupOf, TaskState};
 use fc_domain::payload::AttemptStarted;
-use fc_domain::{EventBody, RepoName, TaskId};
+use fc_domain::{AttemptRef, EventBody, RepoName, TaskId};
 use fc_store::Store;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -230,7 +230,8 @@ impl Rig {
         Self::armed(CI_AND_REVIEW, COMPLEX, runtime, kill_at).await
     }
 
-    async fn armed(
+    /// As `start`, and the core and the daemon are armed to die at `kill_at`.
+    pub async fn armed(
         checks: &str,
         core_config: &str,
         runtimes: &str,
@@ -525,6 +526,48 @@ disk_gb_total = 1000
         fc_testkit::assert_replays(&mut store).await;
         repo.prs[0].head_sha.clone()
     }
+}
+
+/// A test that fails leaves runs that wait for what it has to say. They end here, and
+/// then their folder can go.
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.daemon.start_kill().ok();
+        let work_root = self.work.path().join("work");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let left = processes_of(&work_root);
+            if left.is_empty() {
+                return;
+            }
+            Command::new("kill").arg("-9").args(left).output().ok();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The processes of any attempt of this daemon.
+pub fn processes_of(work_root: &Path) -> Vec<String> {
+    let marker = format!("FC_ATTEMPT={}:", work_root.display());
+    processes_with(|var| var.starts_with(marker.as_bytes()))
+}
+
+/// The processes of this one attempt.
+pub fn processes_of_run(work_root: &Path, at: AttemptRef) -> Vec<String> {
+    let (root, AttemptRef { job_id, attempt }) = (work_root.display(), at);
+    let marker = format!("FC_ATTEMPT={root}:{job_id}/a{attempt}");
+    processes_with(|var| var == marker.as_bytes())
+}
+
+/// The processes with a variable that `is_it` accepts.
+fn processes_with(is_it: impl Fn(&[u8]) -> bool) -> Vec<String> {
+    let is_of_one = |pid: &String| {
+        let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        env.split(|b| *b == 0).any(&is_it)
+    };
+    let all = std::fs::read_dir("/proc").unwrap().flatten();
+    let pids = all.map(|entry| entry.file_name().to_string_lossy().into_owned());
+    pids.filter(is_of_one).collect()
 }
 
 /// Whether the attempt is one of a review: it works on no branch.

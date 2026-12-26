@@ -47,7 +47,9 @@ fn an_unknown_kill_point_fails_the_start() {
                     "Error: FC_KILL_AT={unknown} is not a kill point of the daemon; known: \
                      review:placement-after-fetch, review:accept-before-spawn, \
                      review:turn-after-spool, review:result-after-spool, \
-                     review:cleanup-half-done\n"
+                     review:cleanup-half-done, worker:placed-before-accept, \
+                     worker:accept-before-spawn, decision-drafter:placed-before-accept, \
+                     decision-drafter:accept-before-spawn\n"
                 )
             )
         );
@@ -102,7 +104,9 @@ async fn a_daemon_dies_at_its_point_in_a_review_and_not_in_the_run_of_a_worker()
 
     let mut found = Vec::new();
     let mut died_in: Option<String> = None;
-    let ends = kill::POINTS.iter().copied().map(Some).chain([None]);
+    let points = kill::POINTS.iter().copied();
+    let of_a_review = points.filter(|point| point.starts_with("review:"));
+    let ends = of_a_review.map(Some).chain([None]);
     for (n, point) in (1..).zip(ends) {
         let armed = Path::new(point.unwrap_or_default());
         let mut daemon = Daemon(host.spawn_daemon_in(n, &[(kill::ENV, armed)]));

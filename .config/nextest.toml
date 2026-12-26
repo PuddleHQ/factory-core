@@ -24,7 +24,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # compares a test's time under the mutant with its time on the unmutated tree, so
 # there each build comes here.
 [[profile.default.scripts]]
-filter = "binary(daemon_e2e) | (package(fc-core) & binary(review_faults))"
+filter = "binary(daemon_e2e) | (package(fc-core) & (binary(review_faults) | binary(decision_faults)))"
 setup = "workspace"
 
 # The limit ends a build that stands still. The slowest known one took 8 min, on one
@@ -62,7 +62,7 @@ slow-timeout = { period = "30s", terminate-after = 2, grace-period = "2s" }
 # A build of the workspace for a mutant is in the time of a daemon end-to-end test
 # (above), so such a test gets 5 minutes here.
 [[profile.mutants.overrides]]
-filter = "binary(daemon_e2e) | (package(fc-core) & binary(review_faults))"
+filter = "binary(daemon_e2e) | (package(fc-core) & (binary(review_faults) | binary(decision_faults)))"
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "2s" }
 
 # The first failure ends the run of a mutant, so the slow tests come last: the
@@ -76,7 +76,7 @@ slow-timeout = { period = "60s", terminate-after = 5, grace-period = "2s" }
 filter = """
 (package(fc-domain) & (binary(gate) | binary(/_walk$/)
     | test(/random|^whatever_the_|_on_any_board$|^a_draft_is_accepted_only_/)))
-| (package(fc-core) & (binary(e2e) | binary(daemon_e2e) | binary(review_faults)))
+| (package(fc-core) & (binary(e2e) | binary(daemon_e2e) | binary(review_faults) | binary(decision_faults)))
 | (package(fc-daemon) & binary(/^probe/))
 """
 priority = -90

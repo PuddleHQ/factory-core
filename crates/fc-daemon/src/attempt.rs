@@ -377,6 +377,7 @@ async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Co
             .ok();
         return End::Rejected(Reason::WorktreeFailed, format!("{e:#}"));
     }
+    kill::at(&assign.kind, "placed-before-accept");
     rec.phase = Phase::Accepted {
         placed: placed.clone(),
     };

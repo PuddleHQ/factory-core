@@ -1493,6 +1493,37 @@ its first event (J85). A second answer to an `answered` decision is refused.
     wait for**, is refused with the kinds `question-cap` and `unusable-decision` of
     [flow 5 §5.2](flow-05-jobs-and-runtimes.md#52-worker-and-fixer-payload) (F2-J131, F2-J132).
 
+### The proof
+
+`decision_faults.rs` of `fc-core` runs four flows from end to end, with a real core, a real daemon, a
+scripted runtime and a GitHub in a file:
+
+| flow | from | to |
+|---|---|---|
+| a question | a run asks, a drafter and a judge look at it, the driver answers | the task that waited runs with the answer and merges |
+| a steer | the user proposes something else, a research run looks into it | the new draft |
+| a redesign | three repairs leave a pull request red, an investigator says `needs-redesign`, the user answers | the old pull request is closed and its branch is still there, both new rows merge, and only then the task that waited for the old one runs |
+| a repair | a review blocks a pull request | a repair, a second review, and the merge |
+
+Each flow runs without a fault, with a core that dies at each point of a list, and with a daemon and a core that die at a
+run while a hard STOP holds what comes next until the user clears it. A path that is the same in two flows has its deaths in
+one of them, so not every run has one:
+
+- The daemon dies at each run of the question and of the repair, at the research and the second draft of the steer, and at the
+  investigator, the draft and the first new row of the redesign. In the question it also dies twice while it places a worker,
+  and twice while it places a drafter.
+- The core dies at the points of its `kill.rs`: before and after the commit of a launch, a result and an ack, and before and
+  after each effect on GitHub. No flow uses `turn-after-commit`, `kill-before-send` and the two `queue-status` points.
+
+Whatever died, the rows, the decisions, the jobs and what GitHub has are the same, and so is the count of each event outside
+`OF_A_FAULT`. That list names the 16 families which a death, a new attempt or a poll adds to. No attempt has two processes,
+none runs beside an earlier one of its job, and the replay matches.
+
+`refusals_walk.rs` of `fc-domain` lets the user and the driver answer, withdraw, mark, redraft, steer and defer decisions, and
+drop and unstick tasks, in any order, while the user sets and clears a hard STOP. After each step it holds refusals 1, 2, 4 and
+18 and the STOP, with `DEFAULTS_APPLY` on and off. It has no redesign, and no `judgment flag`, `task remove-dep` or
+`task set-priority`. The second model that says what may happen is `common/gate_model.rs`, which `gate.rs` uses too.
+
 ## 12. UI view
 
 The MWE ships a minimal decision page (step 2, G37). The CLI shows the same data.
