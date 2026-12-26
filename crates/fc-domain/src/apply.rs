@@ -183,6 +183,8 @@ impl State {
             EventBody::MilestoneCreated(e) => self.milestone_created(e),
             EventBody::MilestoneStateChanged(e) => self.milestone_state_changed(e),
             EventBody::GoalCreated(e) => self.goal_created(e),
+            EventBody::GoalChanged(e) => self.goal_changed(e),
+            EventBody::GoalWithdrawn(e) => self.goal_withdrawn(e),
             EventBody::TaskCreated(e) => self.task_created(seq, e),
             EventBody::TaskUnstuck(e) => {
                 if self.can_unstick(e.task_id).is_ok()

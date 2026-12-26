@@ -68,6 +68,15 @@ impl Page<'_> {
             self.say("Whoever dropped the task gave this reason:");
             self.quote_up_to(TEXT_MAX, reason, IN_STATUS);
         }
+        if let Some(TaskState::Dropped {
+            reason: DropReason::GoalWithdrawn { goal_id },
+        }) = task.map(|task| &task.state)
+            && let Some(goal) = self.state.goals.get(goal_id)
+            && let Some(reason) = &goal.withdrawal
+        {
+            self.say(format!("Whoever withdrew {goal_id} gave this reason:"));
+            self.quote(reason);
+        }
         if let Some((_, rows)) = self.state.outlived(decision) {
             let id = &decision.asked.decision_id;
             let who = if rows.is_empty() {
@@ -806,6 +815,9 @@ pub(super) fn state_in_words(state: &State, task: &Task) -> String {
         } => {
             format!("dropped, because another option of {decision_id} replaced the one it was for")
         }
+        TaskState::Dropped {
+            reason: DropReason::GoalWithdrawn { goal_id },
+        } => format!("dropped, because its goal {goal_id} was withdrawn"),
     }
 }
 

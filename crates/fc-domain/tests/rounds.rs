@@ -9,6 +9,7 @@
 )]
 
 mod common;
+use common::goals::add_goal;
 use common::*;
 use fc_domain::model::*;
 use fc_domain::payload::*;
@@ -142,6 +143,7 @@ fn a_block_starts_one_round_in_its_own_pass_and_raises_nothing() {
         files: vec!["src/a.rs".into()],
         area: "core".into(),
     };
+    add_goal(&mut sim, 1);
     let goal = Some(GoalId(1));
     let at = sim.start_row(TaskCreated {
         goal,

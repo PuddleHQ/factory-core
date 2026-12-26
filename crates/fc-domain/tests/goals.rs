@@ -348,6 +348,9 @@ fn a_goal_is_kept_as_it_was_given_and_survives_the_projection() {
             acceptance: given.acceptance,
             exit_check: ExitCheck::Agent,
             source: GoalSource::Driver,
+            state: GoalState::Open,
+            last_criterion: CriterionId(2),
+            withdrawal: None,
         }
     );
     let json = serde_json::to_value(&sim.state).unwrap();

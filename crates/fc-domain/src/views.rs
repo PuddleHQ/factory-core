@@ -483,7 +483,7 @@ impl State {
             return refuse(format!("{} is not an enrolled repo", e.repo));
         }
         if let Some(id) = e.goal {
-            match self.goals.get(&id) {
+            match self.goals.get(&id).filter(|goal| goal.is_open()) {
                 None => return refuse(format!("{id} is not an open goal")),
                 Some(goal) if goal.repo != e.repo => {
                     return refuse(format!(
@@ -578,6 +578,8 @@ impl State {
             EventBody::HostEnrolled(e) => self.admit_host(e),
             EventBody::MilestoneCreated(e) => self.can_add_milestone(e),
             EventBody::GoalCreated(e) => self.can_add_goal(e),
+            EventBody::GoalChanged(e) => self.can_change_goal(e),
+            EventBody::GoalWithdrawn(e) => self.can_withdraw_goal(e),
             EventBody::TaskCreated(e) => self.admit_task(e),
             EventBody::TaskUnstuck(e) => self.admit_unstick(e),
             EventBody::AttemptKillRequested(e) => self.admit_kill(e),

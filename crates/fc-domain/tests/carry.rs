@@ -8,6 +8,7 @@
 
 mod common;
 use common::decisions::*;
+use common::goals::{add_goal, goal_withdrawn};
 use common::*;
 use fc_domain::binding::Binding;
 use fc_domain::decision::*;
@@ -274,7 +275,8 @@ fn a_carried_row_has_the_priority_of_what_it_unblocks() {
     );
 }
 
-/// J10 and J32. No goal is open while the core has none.
+/// J10 and J32. Nothing reads the goal that an entry names, and a withdrawn one takes no rows
+/// (F11-J28).
 #[test]
 fn a_carried_row_is_in_the_maintenance_lane_unless_it_goes_on_with_a_redesigned_row() {
     let rows = || {
@@ -284,6 +286,7 @@ fn a_carried_row_is_in_the_maintenance_lane_unless_it_goes_on_with_a_redesigned_
     };
     let start = || {
         let mut sim = Sim::ready();
+        add_goal(&mut sim, 3);
         let original = TaskCreated {
             goal: Some(GoalId(3)),
             priority: Priority::P3,
@@ -295,13 +298,17 @@ fn a_carried_row_is_in_the_maintenance_lane_unless_it_goes_on_with_a_redesigned_
     };
     let mut asked = start();
     let mut redesigned = start();
+    let mut withdrawn = start();
+    withdrawn.input(goal_withdrawn(3));
 
     default_of(&mut asked, question("D-1"), &rows());
     default_of(&mut redesigned, redesign("D-1", 1), &rows());
+    default_of(&mut withdrawn, redesign("D-1", 1), &rows());
 
     let got = |sim: &Sim| (row(sim, 3).goal, row(sim, 3).priority);
     assert_eq!(got(&asked), (None, Priority::P1));
     assert_eq!(got(&redesigned), (Some(GoalId(3)), Priority::P3));
+    assert_eq!(got(&withdrawn), (None, Priority::P3));
 }
 
 /// F2-J20: the work goes on from T-1, so it waits for what T-1 waited for. Of

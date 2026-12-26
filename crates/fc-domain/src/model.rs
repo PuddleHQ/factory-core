@@ -7,8 +7,8 @@
 
 use crate::decision::DraftSubject;
 use crate::ids::{
-    AttemptRef, Bp, DecisionId, HostId, JobId, JudgmentId, OptionId, ParseIdError, PoolId, PrRef,
-    RepoName, RuntimeName, Size, Span, SurgeryId, Tags, TaskId, Timestamp,
+    AttemptRef, Bp, DecisionId, GoalId, HostId, JobId, JudgmentId, OptionId, ParseIdError, PoolId,
+    PrRef, RepoName, RuntimeName, Size, Span, SurgeryId, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
 use crate::line::is_control;
@@ -134,6 +134,10 @@ pub enum DropReason {
     RulingReplaced {
         decision_id: DecisionId,
     },
+    /// Somebody gave the goal of the row up (F11-J28).
+    GoalWithdrawn {
+        goal_id: GoalId,
+    },
 }
 
 /// How the row ended whose open PR the core closes (F6-J14).
@@ -185,6 +189,8 @@ pub enum TransitionCause {
     Redesign,
     /// Another option replaced the one that the task was for (flow 2 §7).
     RulingReplaced,
+    /// Somebody gave the goal of the task up (F11-J28).
+    GoalWithdrawn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

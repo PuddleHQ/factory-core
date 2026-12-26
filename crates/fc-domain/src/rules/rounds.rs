@@ -445,7 +445,7 @@ pub(crate) fn start(state: &State) -> Batch {
         title,
         text,
         kind,
-        goal: owner.goal,
+        goal: state.open_goal(owner),
         priority: Priority::P0,
         footprint: owner.footprint.clone(),
         required_tags: owner.required_tags.clone(),

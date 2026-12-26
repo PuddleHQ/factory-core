@@ -109,7 +109,7 @@ the part give the verdict.
 | U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk. It takes the next free STATE | `replace-ruling`, `mwe/replace-u2-next` | review |
 | U3a of unit 11 | `replace-ruling`, `mwe/replace-u3a` | the build goes on |
 | R5 of unit 16: the commands that need a surgery | `recovery`, `mwe/recovery-r5` | review |
-| G3 of unit 12: a goal can be changed and withdrawn | `goals`, `mwe/goals-3` | the build goes on |
+| G3 of unit 12: a goal can be changed and withdrawn | `goals`, `mwe/goals-3b` | review |
 
 A worktree with `review` in its name belongs to a reviewer. `live-trial` holds the data of the trial of 2026-12-23.
 
