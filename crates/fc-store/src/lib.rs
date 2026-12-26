@@ -7,11 +7,13 @@
 
 mod deep;
 mod export;
+mod limit;
 mod nul;
 mod restore;
 mod schema;
 
 pub use export::{Export, client_env, database_of};
+pub use limit::ANSWER_WITHIN;
 pub use restore::{DatabaseName, Made, Server, drop_statement};
 
 use deep::Deep;
@@ -62,6 +64,10 @@ pub enum StoreError {
          replay-check --url-file <a file with its URL>`. Nothing in it has changed"
     )]
     Restored { dump: String, at_seq: i64 },
+    /// What became of the call is not known, and the connection still waits for
+    /// it: the store is of no use after this (F8-J21).
+    #[error("no answer from Postgres to {call} in {secs} s")]
+    NoAnswer { call: String, secs: u64 },
     /// Only from [`Store::finish_restore`].
     #[error("the restored database lacks a part that every core makes: {}", .0.join("; "))]
     Incomplete(Vec<String>),
@@ -387,6 +393,7 @@ pub struct Store {
     before_commit: Option<BeforeCommit>,
     on_wait: Option<OnWait>,
     step: Step,
+    answer_within: Duration,
 }
 
 impl Store {
@@ -395,6 +402,13 @@ impl Store {
     #[must_use]
     pub fn with_step(mut self, step: Step) -> Self {
         self.step = step;
+        self
+    }
+
+    /// Replaces [`ANSWER_WITHIN`], which is too long for a test.
+    #[must_use]
+    pub fn with_answer_within(mut self, limit: Duration) -> Self {
+        self.answer_within = limit;
         self
     }
 
@@ -414,7 +428,8 @@ impl Store {
     /// The input recorded under `key` with the decisions that followed it,
     /// if the key is recorded.
     pub async fn find_key(&self, key: &str) -> Result<Option<Vec<Event>>, StoreError> {
-        first_result(&self.client, key).await
+        let first = first_result(&self.client, key);
+        limit::within(self.answer_within, "the search for a key", first).await
     }
 
     /// The highest `n` among the keys `<prefix><n>`: for a daemon message
@@ -423,6 +438,11 @@ impl Store {
     /// A log can hold a number over a `bigint`, from a core that did not
     /// refuse it (F5-J90). It names no message to go on from.
     pub async fn last_key_number(&self, prefix: &str) -> Result<u64, StoreError> {
+        let last = self.query_last_key_number(prefix);
+        limit::within(self.answer_within, "the search for the last key", last).await
+    }
+
+    async fn query_last_key_number(&self, prefix: &str) -> Result<u64, StoreError> {
         let row = self
             .client
             .query_one(
@@ -470,6 +490,7 @@ impl Store {
             before_commit: None,
             on_wait: None,
             step: fc_domain::step,
+            answer_within: ANSWER_WITHIN,
         })
     }
 
@@ -649,6 +670,18 @@ impl Store {
     }
 
     async fn transact(
+        &mut self,
+        state: &mut State,
+        now: Timestamp,
+        input: &NewEvent,
+        check: Check,
+    ) -> Result<Appended, StoreError> {
+        let (limit, call) = (self.answer_within, input.body.type_name());
+        let recorded = Box::pin(self.record_pass(state, now, input, check));
+        limit::within(limit, call, recorded).await
+    }
+
+    async fn record_pass(
         &mut self,
         state: &mut State,
         now: Timestamp,

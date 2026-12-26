@@ -7,7 +7,7 @@
 
 use fc_domain::model::CoreConfig;
 use fc_domain::payload::{CoreBooted, RepoEnrolled};
-use fc_domain::{Actor, EventBody, RULES_VERSION, Timestamp};
+use fc_domain::{Actor, EventBody, RULES_VERSION, State, Timestamp};
 use fc_store::{NewEvent, Store, StoreError};
 use fc_testkit::{Cut, Lost, check_projection, test_db};
 use std::time::{Duration, Instant};
@@ -110,4 +110,61 @@ async fn a_core_that_gets_no_answer_to_any_request_leaves_a_whole_log() {
         every_second_request(Lost::Answer, 0),
         every_second_request(Lost::Answer, 1)
     );
+}
+
+/// Postgres loses the connection at the request that `call` makes, and this side
+/// of it stays open. Returns the error of the call.
+async fn unseen(
+    call: impl AsyncFnOnce(&mut Store, &mut State) -> Result<(), StoreError>,
+) -> String {
+    let db = test_db().await;
+    let cut = Cut::new(&db.url, u32::MAX, Lost::Unseen);
+    let mut store = Store::connect_as_core(&cut.url).await.unwrap();
+    store.migrate().await.unwrap();
+    let mut state = store.load_state().await.unwrap();
+    let mut store = store.with_answer_within(Duration::from_secs(1));
+    cut.at_the_next();
+
+    let error = call(&mut store, &mut state).await.unwrap_err().to_string();
+
+    assert!(cut.happened());
+    assert_eq!(state, State::default());
+    assert_eq!(db.store().await.load_events().await.unwrap(), []);
+    error
+}
+
+#[tokio::test]
+async fn a_call_that_postgres_never_gets_ends_after_the_limit_and_is_named() {
+    let tick = unseen(async |store, state| store.tick(state, T0).await.map(drop)).await;
+    let enrol = || {
+        let enrolled = EventBody::RepoEnrolled(RepoEnrolled {
+            repo: "acme/widgets".into(),
+            integration_branch: "main".into(),
+            installation_id: None,
+            spec_paths: vec![],
+            own: true,
+        });
+        NewEvent::new(Actor::Driver, enrolled).with_key("cmd/1")
+    };
+    let input = unseen(async |store, state| store.submit(state, T0, enrol()).await.map(drop)).await;
+    let command =
+        unseen(async |store, state| store.command(state, T0, enrol()).await.map(drop)).await;
+    let key = unseen(async |store, _| store.find_key("cmd/1").await.map(drop)).await;
+    let last = unseen(async |store, _| store.last_key_number("cmd/").await.map(drop)).await;
+
+    assert_eq!(
+        [tick, input, command, key, last],
+        [
+            "no answer from Postgres to tick.clock in 1 s",
+            "no answer from Postgres to repo.enrolled in 1 s",
+            "no answer from Postgres to repo.enrolled in 1 s",
+            "no answer from Postgres to the search for a key in 1 s",
+            "no answer from Postgres to the search for the last key in 1 s",
+        ]
+    );
+}
+
+#[test]
+fn a_core_waits_2_min_for_an_answer_as_long_as_a_clock_gap() {
+    assert_eq!(fc_store::ANSWER_WITHIN, Duration::from_secs(120));
 }

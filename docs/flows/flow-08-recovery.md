@@ -169,7 +169,14 @@ since when.
   those 25 s two cores can run. A socket on the same machine cannot be lost this way.
 - **A proxy** that keeps the core's side open after it has lost Postgres hides the loss from the
   keepalives, because the proxy answers them. The core then waits in its next pass, 15 s later
-  at most. It records nothing more, and so starts nothing new, but it does not end by itself.
+  at most. It records nothing more, and so starts nothing new, and the limit on an answer ends it.
+- **A call without an answer** (**judgment**, F8-J21). Each pass, and each search for a key, has
+  120 s for its answer (`crates/fc-store/src/limit.rs`). Then the core ends with code 70 and a
+  line that names the event or the search. The limit is `CLOCK_GAP`, because a pass that takes
+  longer ends the core at the next one anyway (F8-J3). On 2026-12-26 a tick took up to 1.3 s with
+  1,000 waiting tasks of 2 kB each, and up to 10 s with 4,000, in a debug build on a machine with
+  a load of 70. An input has two such passes. The calls of a boot before `core.booted` have no
+  limit: a migration and the wait for an open pass can take as long as they need.
 - **A quiet connection** is not ended by the server: the core sets `idle_session_timeout` to 0
   for its session.
 - **A pooler** that gives a session to several clients, as PgBouncer does in transaction mode,
@@ -671,6 +678,9 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J20**: a restore makes a new database and changes no other. It keeps the core of the old
   one away, gives the wanted name last, and marks the database so that no core writes to it
   before a restored boot (§9 steps 2 to 4).
+- **F8-J21**: the core ends when Postgres leaves a pass or a search for a key without an answer
+  for `CLOCK_GAP`. A core that stands still looks alive to its supervisor. Rejected: a shorter
+  limit, because a state that has grown would then end each new core at the same pass.
 
 ## 13. UI view
 
