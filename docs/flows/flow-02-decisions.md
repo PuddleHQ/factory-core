@@ -350,7 +350,9 @@ then opens the decision.
   was done only after the answer.
 
 Not built: a hold of a decision with a ruling (F2-J151), which comes with [§7](#7-replacing-a-ruling), and the wait through a
-milestone. When a redesign makes several rows, `finished_by` names the first of them, and the hold follows that one.
+milestone. So `core decision defer` and `core decision steer` are not refused for it yet: a row of the active milestone that needs D-1
+waits without an alert when D-1 is held until a row of a later milestone ends. The refusal comes with the rows of a goal (part G4 of
+unit 12). No command makes a goal before that. When a redesign makes several rows, `finished_by` names the first of them, and the hold follows that one.
 
 ## 3. Raising a question
 

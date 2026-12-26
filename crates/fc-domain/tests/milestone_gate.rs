@@ -124,6 +124,12 @@ fn is_running(sim: &Sim, n: u64) -> bool {
 fn open_pr_with(sim: &mut Sim, n: u64, number: u64, files: &[&str], ci: Option<Conclusion>) {
     let at = sim.current(n);
     sim.start(at);
+    open_pr_of(sim, n, number, files, ci);
+}
+
+/// The same for a run that is at work.
+fn open_pr_of(sim: &mut Sim, n: u64, number: u64, files: &[&str], ci: Option<Conclusion>) {
+    let at = sim.current(n);
     let branch = format!("task/T-{n}");
     let payload = worker_payload(&json!({
         "outcome": "finish",
@@ -214,6 +220,36 @@ fn a_dep_is_named_before_the_milestone() {
     sim.assert_replays();
 }
 
+/// A person has to answer a decision, and the other wait ends by itself.
+#[test]
+fn a_decision_is_named_before_the_milestone() {
+    let mut sim = board();
+    sim.input(decisions::raised("D-1"));
+    let mut both = row(1, Some(2), &[]);
+    both.needs = vec!["D-1".into()];
+
+    add(&mut sim, both);
+
+    assert_eq!(
+        sim.state.tasks[&TaskId(1)].held.as_ref().unwrap().binding,
+        Binding::Needs {
+            decisions: ["D-1".into()].into()
+        }
+    );
+}
+
+#[test]
+fn a_row_of_a_milestone_that_is_done_launches() {
+    let mut sim = board();
+    slots(&mut sim, 0);
+    add(&mut sim, row(1, Some(1), &[]));
+    sim.input(milestone_done(1));
+
+    slots(&mut sim, 4);
+
+    assert!(is_running(&sim, 1));
+}
+
 /// Nobody knows when a milestone ends, so the factory asks for input after 2 h.
 #[test]
 fn a_queue_of_later_milestones_is_a_shortage_and_raises_idle() {
@@ -233,6 +269,38 @@ fn a_queue_of_later_milestones_is_a_shortage_and_raises_idle() {
     assert_eq!(alert.kind, AlertKind::Idle);
     assert!(alert.detail.ends_with(": shortage"), "{}", alert.detail);
     sim.assert_replays();
+}
+
+/// T-1 of M-1 waits for a start that the pace allows at a known time. T-2 waits for M-2, and that
+/// comes after T-1.
+#[test]
+fn a_later_milestone_raises_no_idle_while_the_current_one_goes_on_by_itself() {
+    let raises_idle = |milestones: &[u64], needs_an_answer: bool| {
+        let mut sim = Sim::ready_with(config(Some(POOL)));
+        planned(&mut sim);
+        sim.input(sample(20, 80, sim.clock));
+        for (n, milestone) in (1..).zip(milestones) {
+            add(&mut sim, row(n, Some(*milestone), &[]));
+        }
+        if needs_an_answer {
+            sim.input(decisions::raised("D-1"));
+            let mut waits = row(9, Some(1), &[]);
+            waits.needs = vec!["D-1".into()];
+            add(&mut sim, waits);
+        }
+        for _ in 0..30 {
+            sim.wait(Span::mins(5));
+            sim.input(sample(20, 80, sim.clock));
+        }
+        assert!(sim.state.jobs.values().all(|job| job.attempts.is_empty()));
+        let mut alerts = sim.state.alerts.iter();
+        alerts.any(|alert| alert.kind == AlertKind::Idle)
+    };
+
+    assert!(!raises_idle(&[1], false));
+    assert!(!raises_idle(&[1, 2, 3], false));
+    assert!(raises_idle(&[2, 3], false));
+    assert!(raises_idle(&[1, 2], true));
 }
 
 /// T-1 is of a goal that moves to M-2 while its pull request is open.
@@ -335,6 +403,73 @@ fn maintenance_goes_behind_the_goals_once_every_milestone_is_done() {
     assert_eq!(queue(&sim), [2, 1]);
 }
 
+/// M-1 is done, and the place of a P0 row says nothing. T-1 and T-3 are maintenance.
+#[test]
+fn p0_work_and_what_it_waits_for_go_by_age_whatever_their_milestone() {
+    use Priority::{P0, P2};
+    for priority in [P0, P2] {
+        let mut sim = board();
+        let runs = [(1, None), (2, Some(1))]
+            .map(|(n, goal)| sim.start_row(at_priority(priority, row(n, goal, &[]))));
+        for at in runs {
+            sim.input(death(at, Cause::Network));
+        }
+        slots(&mut sim, 0);
+        add(&mut sim, at_priority(P0, row(3, None, &[1, 2])));
+        sim.input(milestone_done(1));
+
+        let of_the_two: Vec<u64> = queue(&sim).into_iter().filter(|n| *n < 3).collect();
+
+        assert_eq!(of_the_two, [1, 2], "{priority:?}");
+    }
+}
+
+/// T-2 cannot start before M-3 does, so nothing is gained when T-1 goes past T-4.
+#[test]
+fn a_p0_row_of_a_later_milestone_lifts_nothing_that_it_waits_for() {
+    for (goal, first) in [(Some(1), 1), (Some(3), 4)] {
+        let mut sim = board();
+        let at = sim.start_row(at_priority(Priority::P3, row(1, None, &[])));
+        sim.input(death(at, Cause::Network));
+        slots(&mut sim, 0);
+        add(&mut sim, at_priority(Priority::P0, row(2, goal, &[1])));
+        add(&mut sim, at_priority(Priority::P1, row(4, Some(4), &[])));
+
+        let of_the_two: Vec<u64> = queue(&sim).into_iter().filter(|n| *n != 2).collect();
+
+        assert_eq!(of_the_two, [first, 5 - first], "{goal:?}");
+    }
+}
+
+/// Pull request 7 of T-1 is open, and its goal moves to a later milestone. T-2 of M-1 wants a
+/// file that it holds, and T-3 is maintenance.
+#[test]
+fn a_review_never_goes_behind_the_current_milestone() {
+    for moves in [false, true] {
+        let mut sim = Sim::ready_with(config_with_complex(None));
+        planned(&mut sim);
+        sim.input(requiring(&["ci", "review"]));
+        add(&mut sim, with_files(&[A], row(1, Some(1), &[])));
+        let at = sim.current(1);
+        sim.start(at);
+        sim.input(finish_with_branch(at, HEAD));
+        slots(&mut sim, 0);
+        sim.input(pr_opened(7, HEAD));
+        let mut green = observation(HEAD, Some(Conclusion::Success));
+        green.changed_files = Some(vec![A.into()]);
+        sim.input(observed(green));
+        if moves {
+            move_goal(&mut sim, 1, 3);
+        }
+        let waits = with_files(&[A], row(2, Some(4), &[]));
+        add(&mut sim, at_priority(Priority::P1, waits));
+        add(&mut sim, at_priority(Priority::P3, row(3, None, &[])));
+
+        let (review, _) = active_review(&sim, 7).unwrap();
+        assert_eq!(queue(&sim), [2, review, 3], "{moves}");
+    }
+}
+
 /// A job that belongs to no row goes with the maintenance work.
 #[test]
 fn a_job_without_a_row_has_the_place_of_the_current_milestone() {
@@ -400,30 +535,38 @@ fn a_task_that_would_wait_for_a_later_milestone_is_refused() {
     assert_eq!(
         verdict(&sim, row(4, Some(1), &[1])),
         "T-4 would never start: it waits for T-1. T-1 is of M-2, which cannot start before M-1 is \
-         done, and M-1 cannot be done before T-4 is"
+         done, and M-1 cannot be done before T-4 is. Leave out the dep on T-1, or use a goal of M-2"
     );
     assert_eq!(
         verdict(&sim, row(4, Some(1), &[2])),
         "T-4 would never start: it waits for T-2, and through T-2 for T-1. T-1 is of M-2, which \
-         cannot start before M-1 is done, and M-1 cannot be done before T-4 is"
+         cannot start before M-1 is done, and M-1 cannot be done before T-4 is. Leave out the dep \
+         on T-2, or use a goal of M-2"
     );
-    // The nearest one is named.
+    // The nearest one is named, and both deps have to go. In M-2 the task would wait for T-3.
     assert_eq!(
         verdict(&sim, row(4, Some(1), &[2, 3])),
         "T-4 would never start: it waits for T-3. T-3 is of M-3, which cannot start before M-1 is \
-         done, and M-1 cannot be done before T-4 is"
+         done, and M-1 cannot be done before T-4 is. Leave out the dep on T-2, T-3, or use a goal \
+         of M-3"
     );
     // Both are pending, and M-3 is still behind M-2.
     assert_eq!(
         verdict(&sim, row(4, Some(2), &[3])),
         "T-4 would never start: it waits for T-3. T-3 is of M-3, which cannot start before M-2 is \
-         done, and M-2 cannot be done before T-4 is"
+         done, and M-2 cannot be done before T-4 is. Leave out the dep on T-3, or use a goal of M-3"
     );
 
     assert_eq!(verdict(&sim, row(4, None, &[1])), "admitted");
     assert_eq!(verdict(&sim, row(4, Some(2), &[1, 2])), "admitted");
     assert_eq!(verdict(&sim, row(4, Some(3), &[1, 2, 3])), "admitted");
     assert_eq!(verdict(&sim, row(4, Some(1), &[])), "admitted");
+
+    // A dep on a task of the current milestone does no harm, so it is not named.
+    add(&mut sim, row(4, Some(1), &[]));
+    let one_is_bad = verdict(&sim, row(5, Some(1), &[4, 1]));
+    let way_out = " Leave out the dep on T-1, or use a goal of M-2";
+    assert!(one_is_bad.ends_with(way_out), "{one_is_bad}");
 }
 
 /// Only an unstarted row waits for its milestone.
@@ -469,7 +612,8 @@ fn a_dep_on_a_task_that_handed_its_work_on_is_followed_to_the_end() {
     assert_eq!(
         verdict(&sim, row(4, Some(1), &[3])),
         "T-4 would never start: it waits for T-1. T-1 is of M-2, which cannot start before M-1 is \
-         done, and M-1 cannot be done before T-4 is"
+         done, and M-1 cannot be done before T-4 is. T-1 has the work of T-3 now. Leave out the \
+         dep on T-3, or use a goal of M-2"
     );
 
     // T-5 and T-6 each hand their work to the other, so nobody has it.
@@ -706,6 +850,61 @@ fn a_milestone_starts_before_other_work_takes_the_room() {
     sim.advance(Span::secs(20)).tick();
 
     assert_eq!([1, 2].map(|n| is_running(&sim, n)), [true, false]);
+}
+
+/// T-4 waits for T-1 of M-2, and also for T-3, which waits for T-2 of M-2.
+#[test]
+fn the_alert_names_the_later_row_that_is_the_fewest_steps_away() {
+    let mut sim = board();
+    add(&mut sim, row(1, Some(2), &[]));
+    add(&mut sim, row(2, Some(2), &[]));
+    add(&mut sim, row(3, None, &[2]));
+    add(&mut sim, row(4, Some(1), &[1, 3]));
+
+    let [(4, told)] = alerts(&sim)[..] else {
+        panic!("{:?}", alerts(&sim));
+    };
+    assert!(
+        told.starts_with("it waits for T-1. T-1 is of M-2"),
+        "{told}"
+    );
+}
+
+/// Nothing waits for T-2 once M-1 is over, though T-1 of M-3 has not started.
+#[test]
+fn a_row_of_a_milestone_that_is_done_keeps_nothing() {
+    let mut sim = board();
+    add(&mut sim, row(1, Some(3), &[]));
+    add(&mut sim, row(2, Some(1), &[1]));
+    assert_eq!(stuck_rows(&sim), [2]);
+
+    sim.input(milestone_done(1));
+
+    assert!(!is_running(&sim, 1));
+    assert_eq!(stuck_rows(&sim), [0; 0]);
+}
+
+/// T-1 is back in the queue, and its goal is of M-2 now. Its open pull request holds the file
+/// that the repair of T-2 changes. No file holds a repair.
+#[test]
+fn a_repair_beside_a_file_of_a_later_milestone_raises_no_alert() {
+    let mut sim = board();
+    add(&mut sim, with_files(&["docs/**"], row(1, Some(1), &[])));
+    dies_with_an_open_pr(&mut sim, 1, 7, &[A]);
+    move_goal(&mut sim, 1, 2);
+    sim.start_row(with_files(&[B], row(2, Some(4), &[])));
+    open_pr_of(&mut sim, 2, 8, &[B], Some(Conclusion::Failure));
+    let mut repairs = sim.state.tasks.values().filter(|row| row.fix_of.is_some());
+    let repair = repairs.next().unwrap().task_id.0;
+    let names_the_file = sim.state.tasks.get_mut(&TaskId(repair)).unwrap();
+    names_the_file.footprint.files = vec![A.into()];
+    let at = sim.current(repair);
+    sim.start(at);
+
+    sim.input(death(at, Cause::Network));
+
+    assert!(matches!(sim.task_state(repair), TaskState::Queued { .. }));
+    assert_eq!(stuck_rows(&sim), [0; 0]);
 }
 
 fn duplicate_of(n: u64) -> TaskState {

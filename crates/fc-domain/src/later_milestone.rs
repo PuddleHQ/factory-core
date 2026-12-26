@@ -2,6 +2,7 @@
 //! one. The later row launches once the milestone is `done`, and the milestone waits for the
 //! first row. The refusal of a command and the alert read the one answer here.
 
+use crate::decision::listed;
 use crate::event::EventBody;
 use crate::goal::{Milestone, MilestoneState};
 use crate::ids::{MilestoneId, TaskId};
@@ -11,7 +12,7 @@ use crate::placement::Taken;
 use crate::rules::edges;
 use crate::state::{Refused, State, Task};
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The ways in which one row waits for another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,27 +127,71 @@ impl State {
         if e.goal.is_none() {
             return Ok(());
         }
+        let after = self.with_task(e.clone());
+        let Some(stuck) = after.stuck_row(e.task_id) else {
+            return Ok(());
+        };
+        // Each dep by itself, because a moved edge does not say which one it was.
+        let alone = e.deps.iter().map(|dep| {
+            let deps = vec![*dep];
+            (
+                dep.task_id,
+                self.with_task(TaskCreated { deps, ..e.clone() }),
+            )
+        });
+        let alone: Vec<(TaskId, Self)> = alone.collect();
+        let bad = alone
+            .iter()
+            .filter_map(|(dep, state)| Some((*dep, state.stuck_row(e.task_id)?)));
+        let bad: Vec<(TaskId, TaskId)> = bad.map(|(dep, stuck)| (dep, stuck.wait.on)).collect();
+        let handed_on = bad.iter().filter(|(dep, on)| dep != on);
+        let handed_on = handed_on.map(|(dep, on)| format!(". {on} has the work of {dep} now"));
+        let handed_on = handed_on.collect::<Vec<_>>().concat();
+        Err(Refused(format!(
+            "{} would never start: it waits for {}{handed_on}. Leave out the dep on {}, or use a \
+             goal of {}",
+            e.task_id,
+            stuck.words(),
+            listed(bad.iter().map(|(dep, _)| dep)),
+            after.last_milestone_behind(&stuck)
+        )))
+    }
+
+    /// The state once the task is there and each edge has gone to the task that has the work.
+    fn with_task(&self, e: TaskCreated) -> Self {
         let mut after = self.clone();
-        after.apply_next(&EventBody::TaskCreated(e.clone()));
-        // An edge to a task that handed its work on goes to the task that has it now.
+        after.apply_next(&EventBody::TaskCreated(e));
         loop {
             let moved = edges::moves(&after);
             if moved.is_empty() {
-                break;
+                return after;
             }
             for body in &moved {
                 after.apply_next(body);
             }
         }
-        let stuck = after.stuck_behind_later_milestones(Ways::Edges);
-        match stuck.iter().find(|stuck| stuck.wait.row == e.task_id) {
-            Some(stuck) => Err(Refused(format!(
-                "{} would never start: it waits for {}",
-                e.task_id,
-                stuck.words()
-            ))),
-            None => Ok(()),
+    }
+
+    /// The latest milestone that the row waits for. From there nothing holds it for ever.
+    fn last_milestone_behind(&self, stuck: &Stuck<'_>) -> MilestoneId {
+        let mut last = (0, stuck.later_milestone);
+        let mut open = vec![stuck.wait.row];
+        let mut seen = BTreeSet::new();
+        while let Some(row) = open.pop() {
+            let row = self.tasks.get(&row).filter(|row| row.state.is_unstarted());
+            let Some(row) = row.filter(|row| seen.insert(row.task_id)) else {
+                continue;
+            };
+            let awaited = self.awaited_milestone(row);
+            last = last.max(awaited.map_or(last, |(place, m)| (place, m.milestone_id)));
+            open.extend(self.unmet_deps(row));
         }
+        last.1
+    }
+
+    fn stuck_row(&self, row: TaskId) -> Option<Stuck<'_>> {
+        let stuck = self.stuck_behind_later_milestones(Ways::Edges);
+        stuck.into_iter().find(|stuck| stuck.wait.row == row)
     }
 }
 

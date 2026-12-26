@@ -86,7 +86,26 @@ impl<'a> Taken<'a> {
     /// The first path of the row, in sort order, that another row holds, with
     /// the lowest holder.
     pub(super) fn file_of(&self, task: &'a Task) -> Option<Shared<'a>> {
-        self.held_against(task).min()
+        if self.open_prs.contains(&task.task_id) {
+            return None;
+        }
+        // Only the first of each set, because this runs for each row in every pass.
+        let of_the_repo = self.repos.get(&task.repo);
+        let shared = literal_files(task).filter_map(|file| {
+            let of_the_file = self.files.get(&(&task.repo, file));
+            let lowest = [of_the_file, of_the_repo]
+                .into_iter()
+                .flatten()
+                .filter_map(BTreeSet::first);
+            let holder = *lowest.min()?;
+            let files_unknown = of_the_file.is_none_or(|known| !known.contains(&holder));
+            Some(Shared {
+                file,
+                holder,
+                files_unknown,
+            })
+        });
+        shared.min()
     }
 
     /// Every path of the row that another row holds, once for each holder.

@@ -20,6 +20,8 @@ enum End<'a> {
     WithEach(Vec<TaskId>),
     /// It ends once one of the rows with a place in the area goes on.
     WithAPlace { area: &'a str },
+    /// It ends some time after each row of the current milestone.
+    WithTheMilestone,
     /// Somebody has to do something, or nobody knows when.
     Unknown,
 }
@@ -76,11 +78,12 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
             | RepairHold::Stopped
             | RepairHold::RedBranch { .. } => End::Unknown,
         },
-        // A milestone ends with a release run, and nobody knows when that passes.
-        Binding::Milestone { .. }
-        | Binding::Needs { .. }
-        | Binding::Runtime { .. }
-        | Binding::Reservation { .. } => End::Unknown,
+        // After its last row a milestone waits for a release run, and nobody knows when that
+        // passes.
+        Binding::Milestone { .. } => End::WithTheMilestone,
+        Binding::Needs { .. } | Binding::Runtime { .. } | Binding::Reservation { .. } => {
+            End::Unknown
+        }
     }
 }
 
@@ -111,6 +114,8 @@ struct OpenRows<'a> {
     /// The rows that have the places of each area now. The binding on record
     /// names those of its first pass.
     places: BTreeMap<(&'a RepoName, &'a str), Vec<TaskId>>,
+    /// The open rows of the current milestone.
+    current: Vec<TaskId>,
     /// The open rows with an end ahead. A row that waits for others gets in
     /// after them, so rows that wait in a circle never do.
     going: BTreeSet<TaskId>,
@@ -124,9 +129,21 @@ impl<'a> OpenRows<'a> {
             let area = (&row.repo, row.footprint.area.as_str());
             places.entry(area).or_default().push(row.task_id);
         }
+        let at = state.current_milestone();
+        let is_current = |row: &&&Task| {
+            state
+                .milestone_of(row)
+                .is_some_and(|(place, _)| place == at)
+        };
+        let current = open
+            .iter()
+            .filter(is_current)
+            .map(|row| row.task_id)
+            .collect();
         let mut rows = Self {
             state,
             places,
+            current,
             going: BTreeSet::new(),
         };
         // No chain of rows is longer than their number. Most rows wait for an
@@ -210,6 +227,7 @@ impl<'a> OpenRows<'a> {
             End::WithAPlace { area } => repo
                 .and_then(|repo| self.places.get(&(repo, area)))
                 .is_some_and(|rows| rows.iter().any(goes_on)),
+            End::WithTheMilestone => !self.current.is_empty() && self.current.iter().all(goes_on),
             End::Unknown => false,
         })
     }
