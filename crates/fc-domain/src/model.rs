@@ -1691,6 +1691,8 @@ pub enum AlertKind {
     ReservationWait,
     /// A row waits for a task that ended with its work undone.
     DepDropped,
+    /// A row keeps a milestone, and waits for a row of a later one (F4-J22).
+    DepLaterMilestone,
     HostRejected,
     /// A host registers again and again, and no session of it lasts (F5-J91).
     HostReconnects,
@@ -1784,6 +1786,7 @@ impl AlertKind {
             | Self::Idle
             | Self::ReservationWait
             | Self::DepDropped
+            | Self::DepLaterMilestone
             | Self::UsageStale
             | Self::RelaunchCap
             | Self::PrRed

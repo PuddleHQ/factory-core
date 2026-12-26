@@ -1,11 +1,12 @@
 //! Milestones and goals: what the driver wants the factory to reach, and in
 //! which order (flow 11 §1.4, §1.5).
 
+use crate::binding::Binding;
 use crate::ids::{CriterionId, GoalId, MilestoneId, RepoName};
 use crate::knobs::{CRITERIA_MAX, CRITERION_TEXT_MAX, GOAL_NAME_MAX};
 use crate::line::{is_control, is_visible};
 use crate::payload::{GoalCreated, MilestoneCreated};
-use crate::state::{Refused, State};
+use crate::state::{Refused, State, Task};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +85,37 @@ pub enum ExitCheck {
 }
 
 impl State {
+    /// The place of the current milestone in the sequence: the first that is not `done`, or
+    /// behind the last one.
+    pub(crate) fn current_milestone(&self) -> usize {
+        let mut sequence = self.milestones.iter();
+        let current = sequence.position(|m| m.state != MilestoneState::Done);
+        current.unwrap_or(self.milestones.len())
+    }
+
+    /// The milestone of the row's goal, with its place in the sequence. A row without a goal
+    /// is maintenance, and has none.
+    pub(crate) fn milestone_of(&self, row: &Task) -> Option<(usize, &Milestone)> {
+        let goal = self.goals.get(&row.goal?)?;
+        let mut sequence = self.milestones.iter().enumerate();
+        sequence.find(|(_, m)| m.milestone_id == goal.milestone)
+    }
+
+    /// The milestone that the row waits for (F4-J3). A fix row waits for none: it repairs a
+    /// pull request that is there already, and that can still merge (F4-J105).
+    pub(crate) fn awaited_milestone(&self, row: &Task) -> Option<(usize, &Milestone)> {
+        let is_awaited = |m: &Milestone| m.state == MilestoneState::Pending && row.fix_of.is_none();
+        self.milestone_of(row).filter(|(_, m)| is_awaited(m))
+    }
+
+    pub(crate) fn milestone_hold(&self, row: &Task) -> Option<Binding> {
+        let (_, milestone) = self.awaited_milestone(row)?;
+        Some(Binding::Milestone {
+            goal_id: row.goal?,
+            milestone_id: milestone.milestone_id,
+        })
+    }
+
     #[must_use]
     pub fn next_milestone_id(&self) -> MilestoneId {
         let highest = self.milestones.iter().map(|m| m.milestone_id.0).max();

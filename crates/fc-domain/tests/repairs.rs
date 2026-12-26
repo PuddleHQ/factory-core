@@ -1015,6 +1015,7 @@ impl Walk {
                     BindingKind::Usage => "another row waits for the pool",
                     BindingKind::Backoff => "another row in backoff",
                     BindingKind::Deps
+                    | BindingKind::Milestone
                     | BindingKind::Repair
                     | BindingKind::Runtime
                     | BindingKind::Reservation => "another row waits for something else",

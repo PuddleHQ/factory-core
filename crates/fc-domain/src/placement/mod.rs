@@ -24,7 +24,7 @@ mod taken;
 mod waited_for;
 
 use crate::binding::{Binding, UsageHold, Waiter};
-use crate::ids::{HostId, PoolId, RepoName, RuntimeName, Size, Tags, TaskId, Timestamp};
+use crate::ids::{GoalId, HostId, PoolId, RepoName, RuntimeName, Size, Tags, TaskId, Timestamp};
 use crate::model::{RuntimeChoice, TaskClass, Taskless, Tier};
 use crate::pace::PaceHold;
 use crate::state::{Hold, Job, State, Task};
@@ -32,7 +32,7 @@ use host::HostRoom;
 pub use order::{Band, SortKey};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
-use taken::Taken;
+pub(crate) use taken::Taken;
 
 /// The state as one walk of the launch queue reads it. A launch changes the
 /// state, so the next walk needs a new board.
@@ -57,6 +57,8 @@ pub struct Board<'a> {
     sizes: Vec<(&'a TaskClass, Size)>,
     /// The classes whose runs are short.
     small: BTreeSet<&'a TaskClass>,
+    /// The goals of which a row was launched.
+    started: BTreeSet<GoalId>,
 }
 
 impl<'a> Board<'a> {
@@ -84,6 +86,7 @@ impl<'a> Board<'a> {
             waited_for: OnceCell::new(),
             sizes: size::measured(state),
             small: size::small(state),
+            started: order::started(state),
         }
     }
 

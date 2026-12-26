@@ -495,10 +495,10 @@ impl State {
             }
         }
         let known = |edge: &&Edge| self.tasks.contains_key(&edge.task_id);
-        match e.deps.iter().find(|edge| !known(edge)) {
-            Some(edge) => refuse(format!("dep {} is not a task", edge.task_id)),
-            None => Ok(()),
+        if let Some(edge) = e.deps.iter().find(|edge| !known(edge)) {
+            return refuse(format!("dep {} is not a task", edge.task_id));
         }
+        self.can_start_before_later_milestones(e)
     }
 
     fn admit_repo(&self, e: &RepoEnrolled) -> Result<(), Refused> {

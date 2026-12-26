@@ -1,6 +1,7 @@
 //! Flow 5 §1.2, §2.3, §5 and §6: accept, reject, start, results and briefs.
 
 mod common;
+use common::goals::{goal, milestone};
 use common::*;
 use fc_domain::binding::IdleReason;
 use fc_domain::brief::{Claim, LastFailure};
@@ -444,6 +445,23 @@ fn a_finish_that_needs_a_decision_hands_over_to_a_follow_up() {
         ]
     );
     assert_eq!(sim.task_state(2), queued(None));
+}
+
+#[test]
+fn a_follow_up_of_a_decision_has_the_goal_of_its_parent() {
+    let mut sim = Sim::ready();
+    sim.input(EventBody::MilestoneCreated(milestone(1, None)));
+    sim.input(EventBody::GoalCreated(goal(1, 1, &["it works"])));
+    let at = sim.start_row(TaskCreated {
+        goal: Some(GoalId(1)),
+        ..task(1, Priority::P2)
+    });
+    let undecided = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
+
+    sim.input(result(at, worker_payload(&undecided), None));
+
+    assert_eq!(sim.state.tasks[&TaskId(2)].goal, Some(GoalId(1)));
+    sim.assert_replays();
 }
 
 /// F5-J83: the follow-up works on a branch of its own, so its text says where
