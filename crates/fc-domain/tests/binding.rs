@@ -25,6 +25,13 @@ fn needs(decisions: &[&str]) -> Binding {
     }
 }
 
+fn milestone(goal: u64, milestone: u64) -> Binding {
+    Binding::Milestone {
+        goal_id: GoalId(goal),
+        milestone_id: MilestoneId(milestone),
+    }
+}
+
 fn repair(number: u64, hold: RepairHold) -> Binding {
     let repo = "acme/widgets".into();
     Binding::Repair {
@@ -151,6 +158,9 @@ fn reasons() -> Vec<Binding> {
         deps(&[1, 2]),
         needs(&["D-1"]),
         needs(&["D-2"]),
+        milestone(1, 2),
+        milestone(1, 3),
+        milestone(2, 2),
         repair(7, RepairHold::Unread),
         repair(8, RepairHold::Unread),
         repair(7, RepairHold::NotRed),
@@ -239,6 +249,19 @@ fn the_hold_of_a_pool_in_judge_has_one_stored_form() {
     let form = json!({"kind": "usage", "pool": "sub", "state": "judge", "reset_at": 7});
 
     assert_eq!(serde_json::to_value(&hold).ok(), Some(form.clone()));
+    assert_eq!(serde_json::from_value(form).ok(), Some(hold));
+}
+
+#[test]
+fn a_milestone_that_holds_has_one_stored_form_and_says_whose_it_is() {
+    let hold = milestone(1, 2);
+    let form = json!({"kind": "milestone", "goal_id": "GL-1", "milestone_id": "M-2"});
+
+    assert_eq!(serde_json::to_value(&hold).ok(), Some(form.clone()));
+    assert_eq!(
+        hold.words(&State::default(), |_| String::new()),
+        "waits until M-2 starts, the milestone of GL-1"
+    );
     assert_eq!(serde_json::from_value(form).ok(), Some(hold));
 }
 

@@ -4,6 +4,7 @@
 #![expect(clippy::panic, reason = "test support: a panic is how a test fails")]
 
 mod common;
+use common::goals::{goal, milestone};
 use common::*;
 use fc_domain::brief::LastFailure;
 use fc_domain::model::*;
@@ -312,22 +313,22 @@ fn with_follow_up(at: AttemptRef, outcome: &str, dep: &str) -> EventBody {
     )
 }
 
-/// A repair is `P0`. The work that it leaves is not.
+/// A repair is `P0`. The work that it leaves is not. T-1 is of GL-1, and T-2 names no goal.
 #[test]
 fn a_follow_up_of_a_fixer_has_the_priority_and_the_goal_of_the_row_it_repairs() {
     for outcome in ["finish", "checkpoint"] {
         let (mut sim, at) = repairing();
+        sim.input(EventBody::MilestoneCreated(milestone(1, None)));
+        sim.input(EventBody::GoalCreated(goal(1, 1, &["it works"])));
+        let owner = sim.state.tasks.get_mut(&TaskId(1));
+        owner.unwrap().goal = Some(GoalId(1));
 
         let decisions = sim.input(with_follow_up(at, outcome, "T-1"));
 
         let rows = rows(&decisions);
-        let owner = &sim.state.tasks[&TaskId(1)];
         assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (rows[0].priority, &rows[0].goal),
-            (owner.priority, &owner.goal)
-        );
         assert_eq!(rows[0].priority, Priority::P2);
+        assert_eq!(rows[0].goal, Some(GoalId(1)));
         assert_eq!(rows[0].source, TaskSource::FollowUp { parent: TaskId(2) });
         assert_eq!((rows[0].kind, &rows[0].fix_of), (TaskKind::Worker, &None));
     }

@@ -6,7 +6,10 @@
 //! needs an upcaster.
 //! A filter or gate brings its variant with it.
 
-use crate::ids::{DecisionId, JobId, PoolId, PrRef, RuntimeName, Size, Tags, TaskId, Timestamp};
+use crate::ids::{
+    DecisionId, GoalId, JobId, MilestoneId, PoolId, PrRef, RuntimeName, Size, Tags, TaskId,
+    Timestamp,
+};
 use crate::knobs;
 use crate::model::{StopScope, Subject};
 use crate::pace::{PaceHold, PaceMode};
@@ -45,6 +48,11 @@ pub enum Binding {
     },
     Needs {
         decisions: BTreeSet<DecisionId>,
+    },
+    /// The sequence of the milestones has not reached that of the row's goal.
+    Milestone {
+        goal_id: GoalId,
+        milestone_id: MilestoneId,
     },
     /// The row repairs `pr`, and a run would not help it now (flow 6 §9).
     Repair {
@@ -100,6 +108,7 @@ pub enum BindingKind {
     Backoff,
     Deps,
     Needs,
+    Milestone,
     Repair,
     Stop,
     Usage,
@@ -145,7 +154,11 @@ impl IdleReason {
                 | BindingKind::Reservation,
             ) => Self::Limit,
             Some(
-                BindingKind::Backoff | BindingKind::Deps | BindingKind::Needs | BindingKind::Repair,
+                BindingKind::Backoff
+                | BindingKind::Deps
+                | BindingKind::Needs
+                | BindingKind::Milestone
+                | BindingKind::Repair,
             )
             | None => Self::Shortage,
         }
@@ -269,6 +282,7 @@ impl Binding {
             Self::Backoff { .. } => BindingKind::Backoff,
             Self::Deps { .. } => BindingKind::Deps,
             Self::Needs { .. } => BindingKind::Needs,
+            Self::Milestone { .. } => BindingKind::Milestone,
             Self::Repair { .. } => BindingKind::Repair,
             Self::Stop { .. } => BindingKind::Stop,
             Self::Usage { .. } => BindingKind::Usage,
@@ -305,7 +319,7 @@ impl Binding {
             Self::Pace { pool, hold } => {
                 matches!(other, Self::Pace { pool: p, hold: h } if p == pool && h.same_state(*hold))
             }
-            Self::Repair { .. } | Self::Overlap { .. } => self == other,
+            Self::Milestone { .. } | Self::Repair { .. } | Self::Overlap { .. } => self == other,
             Self::AreaCap { area, running: _ } => {
                 matches!(other, Self::AreaCap { area: a, .. } if a == area)
             }
@@ -382,6 +396,10 @@ impl Binding {
             Self::Needs { decisions } => {
                 format!("waits for {}", state.decisions_in_words(decisions))
             }
+            Self::Milestone {
+                goal_id,
+                milestone_id,
+            } => format!("waits until {milestone_id} starts, the milestone of {goal_id}"),
             Self::Repair { pr, hold } => hold.words(pr),
             Self::Stop { scope, until } => format!("{scope} STOP until {}", time(*until)),
             Self::Usage { pool, hold } => match hold {

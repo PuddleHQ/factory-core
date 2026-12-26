@@ -48,14 +48,14 @@ the queue is dry and flow 11 consults the generators.
 
 **Binding**: the one constraint that holds a row or job, the first that fails
 in the order of §2 and then §4. The code has the bindings of the filters and gates that
-it has: `backoff`, `deps`, `needs`, `repair`, `stop`, `usage`, `pace`, `overlap`, `area-cap`,
+it has: `backoff`, `deps`, `needs`, `milestone`, `repair`, `stop`, `usage`, `pace`, `overlap`, `area-cap`,
 `runtime` and `reservation` (`crates/fc-domain/src/binding.rs`). Each other one comes with its gate.
 
 | binding | set by | carries |
 |---|---|---|
 | `backoff` | §2 | the time it ends |
 | `deps`, `needs` | §2 | the unfinished tasks, the unsettled decisions |
-| `milestone` | §2 | the milestone not reached yet |
+| `milestone` | §2 | the goal of the row, and its milestone, which is not reached yet |
 | `repair` | §2 | the PR that the row repairs, and why a run would not help it now (F6-J174) |
 | `stop` | §4 | the scope and the end |
 | `usage` | §4 | the pool, and `stop` (with its reset time, if one is known), `stale`, or `judge` with the reset of the 5 h window. Only a `frontier` job has the last one |
@@ -80,7 +80,7 @@ A row or job that fails a filter is *waiting*. It is not a candidate.
 | backoff | now is at or past `next_attempt_at` of the row or the job | confirmed (G12); for jobs **judgment** (F4-J1) |
 | `deps` | every edge is met: its task is `done` and is not a row of a replaced ruling, or has *ended* for an `ended` edge (below) | confirmed ([§1.9](../05-glossary.md#19-deps)); the rest **judgment** (F4-J19) |
 | `needs` | every needed decision is in force, which `defaulted` and `answered` with an option always are. A decision closed with no option leaves no need behind | confirmed (F4-Q1 A); "in force" is [flow 2 §1.1](flow-02-decisions.md#11-decision) (F2-J1). A need on an id that no decision has is never met, and no result can make one ([flow 2 §3](flow-02-decisions.md#3-raising-a-question), F2-J131). A need on a duplicate waits for the decision that replaced it (**judgment**, F4-J90). Built |
-| milestone | the row links no goal, or its goal's milestone has been reached | **judgment** (F4-J3) |
+| milestone | the row links no goal, or its goal's milestone has been reached, or it is a fix row (F4-J105) | **judgment** (F4-J3). Built |
 | repair | the row repairs no PR, or its PR needs a run now ([flow 6 §9](flow-06-landing.md#9-red-conflict-and-late-red)) | **judgment** (F6-J174, F6-J176) |
 
 **When the task behind a dep does not finish the work** (**judgment**, F4-J19). An
@@ -222,6 +222,19 @@ The first line that fits applies, and again if it fits the new task too:
     for it, since that would count as a death of a run that did its work.
   - A maintenance row that keeps no milestone may wait for a later one. It only waits, and
     its binding says for what.
+  - **Built** (2026-12-26, `later_milestone.rs`) for the rows of a goal, with the refusal of `core task add` and the alert.
+    No command can make a goal yet, so neither can happen. `core goal edit` brings its refusal, and the
+    research row of an item and the release rows come with units 13 and 15.
+    - The refusal looks at the state that the command would leave. So a dep on a task that handed its work on counts as
+      one on the task that has the work now.
+    - Every row that holds a file counts, and not only the one that `overlap` names. A `running` row can hold the
+      same file, and it would hide the other one until it ends.
+    - The alert names the later row that is the fewest steps away. It names `core task remove-dep` only for an edge that the
+      command takes.
+    - One pass goes over each edge once for each milestone that is kept, however long the chains are. Measured on
+      2026-12-26 with a release build, for a whole pass in which nothing changes (the median of 15): 1,000 rows in one chain take 1.3 ms
+      with goals and 1.0 ms without. With 10 deps each they take 4.7 ms and 4.0 ms. When 999 of those have the alert, it is
+      5.1 ms. 2,000 rows take twice as long.
 - [v1] The wait condition of a `paused` row on a dep follows the same table. Nothing in the
   MWE pauses a row, because the pause is a UI action
   ([flow 1 §2](flow-01-task-lifecycle.md#2-the-state-machine)) and the MWE's page shows
@@ -270,6 +283,10 @@ of a later milestone waits until the sequence has proceeded to it. A milestone i
 [flow 11 §8.1](flow-11-generators-goals.md#81-states), and not in `pending`.
 Maintenance rows never wait on a milestone.
 
+A fix row waits for none either, whatever its priority (**judgment**, F4-J105). Its goal can move to a later
+milestone while the pull request of its owner is open. That pull request is paid work and can still merge, so its repair
+goes on, and so do its reviews. The owner itself waits when it is `queued` again.
+
 **Not in the MWE** (confirmed, F4-Q1 A): `focus`, `goal_wip` and the import's
 unassigned list are [v1].
 
@@ -310,10 +327,10 @@ generated row (**judgment**, F4-J20). Without the second part, a follow-up of a 
 finding would outrank goal work.
 
 - **Milestone position** is the goal's place in the sequence. In band 2 a
-  maintenance row takes the active milestone's position (confirmed, J36). Bands 0
-  and 1 ignore this key.
+  maintenance row takes the active milestone's position (confirmed, J36). Once every milestone is
+  `done`, that is the place behind the last one. Bands 0 and 1 ignore this key.
 - **Goal not started** is true when no task of the row's goal was ever launched,
-  so work on a goal that is under way sorts first. It is false for a row with no
+  so work on a goal that is under way sorts first. A launch counts whatever became of it. It is false for a row with no
   goal (confirmed, J38). A generated row with no goal is the exception: for it the key is
   true (**judgment**, F4-J20). Such a row then competes by age with goals of its priority
   that have not started. Otherwise the daily findings at P3 would all go ahead of a P3 goal
@@ -907,7 +924,9 @@ has the events.
       gives none;
     - `repair` ends by itself while the checks of the PR run again, because the row ends after 2 h. Behind
       another repair it ends with the wait of that row. The other cases have none (F6-J174, F6-J176);
-    - `needs`, `runtime` and `reservation` have none. A row that needs a decision which is not in force
+    - `needs`, `milestone`, `runtime` and `reservation` have none. A milestone ends with a release run, and nobody knows
+      when that passes. **Known gap:** a row of a later milestone brings `idle` after 2 h also when each row of the current
+      one only waits for a known end, such as the next start that the pace allows. A row that needs a decision which is not in force
       has none under any binding, because `deps` and a backoff come first and hide it (F4-J93).
   - **A row at its pull request** has one when a landing STOP alone keeps the green head from its merge.
     A head that the STOP still takes out of the queue has none until GitHub shows that it is out.
@@ -1070,7 +1089,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
     F4-J21).
 14. **A `core task add` or `core goal edit` that makes a row wait for a later milestone than
     the one it keeps**: refused, except over a file. When the wait arises in another way, it raises
-    `dep-later-milestone` (F4-J22).
+    `dep-later-milestone` (F4-J22). Built for `core task add`.
 15. **Removing an `ended` edge by command, or any edge of a row that is not unstarted**:
     refused (F4-J23).
 16. **Dropping a row that is not unstarted by command, or any row without a reason**: refused. A
@@ -1463,6 +1482,11 @@ A row, an `unstick` or a review that the pace holds shows what is used, the line
   after a duplicate, as the table has it. So an edge first goes to the row that went on with the work, and from there to the new
   option. The alert `dep-dropped` names the old option, because the row can still run or be `done`, and "it ended" would
   then be wrong. Rejected: to leave an edge to a `done` row met, because its work is undone (F4-J19).
+- **F4-J105** (2026-12-26, builds F4-J3 and F4-J22): a fix row waits for no milestone. A row with a fix row in front of it
+  waits for work that can start, so it raises no `dep-later-milestone`. The milestone waits for the owner of the pull request,
+  which is a row of the same goal. The refusal of a command follows an edge to where the core would move it, and the
+  alert reads every holder of a file. Rejected: to hold the repair with its owner, because the pull request would stay red
+  until the milestone starts, and its branch would fall behind.
 
 All are reversible defaults.
 

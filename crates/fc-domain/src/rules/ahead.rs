@@ -76,9 +76,11 @@ fn end_of<'a>(state: &State, binding: &'a Binding) -> End<'a> {
             | RepairHold::Stopped
             | RepairHold::RedBranch { .. } => End::Unknown,
         },
-        Binding::Needs { .. } | Binding::Runtime { .. } | Binding::Reservation { .. } => {
-            End::Unknown
-        }
+        // A milestone ends with a release run, and nobody knows when that passes.
+        Binding::Milestone { .. }
+        | Binding::Needs { .. }
+        | Binding::Runtime { .. }
+        | Binding::Reservation { .. } => End::Unknown,
     }
 }
 

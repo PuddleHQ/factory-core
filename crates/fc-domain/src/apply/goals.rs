@@ -1,6 +1,5 @@
-//! The fold of the events of milestones and goals (flow 11 §11). An event that
-//! does not fit the state changes nothing: an id that is taken, a milestone
-//! that nobody made.
+//! The fold of the events of milestones and goals (flow 11 §11). An id that is
+//! taken changes nothing, and neither does a new state of an unknown milestone.
 
 use crate::goal::{Goal, Milestone, MilestoneState};
 use crate::payload::{GoalCreated, MilestoneCreated, MilestoneStateChanged};
