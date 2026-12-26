@@ -8,7 +8,9 @@
 use fc_domain::payload::RepoEnrolled;
 use fc_domain::state::STATE_VERSION;
 use fc_domain::{Actor, EventBody, State, Timestamp};
-use fc_store::{DatabaseName, NewEvent, Server, Store, StoreError, database_of, drop_statement};
+use fc_store::{
+    DatabaseName, Failed, NewEvent, Server, Store, StoreError, database_of, drop_statement,
+};
 use fc_testkit::{TestDb, TestServer, test_db};
 use std::time::{Duration, Instant};
 use tokio_postgres::{Client, NoTls};
@@ -94,6 +96,15 @@ fn a_url_says_which_database_it_means() {
     assert!(matches!(database_of("nonsense"), Err(StoreError::Url)));
 }
 
+fn refused(failed: Failed) -> String {
+    let Failed::Refused(error) = failed else {
+        unreachable!("{failed:?}")
+    };
+    let error = error.to_string();
+    let (_, why) = error.split_once("postgres: db error: ERROR: ").unwrap();
+    why.to_owned()
+}
+
 #[tokio::test]
 async fn a_new_database_is_made_and_renamed_and_never_in_the_place_of_another() {
     let server = TestServer::start().await;
@@ -126,15 +137,9 @@ async fn a_new_database_is_made_and_renamed_and_never_in_the_place_of_another() 
     drop(empty);
 
     let taken = beside.create(&first).await.unwrap_err();
-    assert_eq!(
-        taken.to_string(),
-        "postgres: db error: ERROR: database \"first\" already exists"
-    );
+    assert_eq!(refused(taken), "database \"first\" already exists");
     let taken = beside.rename(&first, &second).await.unwrap_err();
-    assert_eq!(
-        taken.to_string(),
-        "postgres: db error: ERROR: database \"second\" already exists"
-    );
+    assert_eq!(refused(taken), "database \"second\" already exists");
     beside.rename(&first, &name("third")).await.unwrap();
     assert_eq!(beside.name_of(made).await.unwrap().unwrap(), "third");
     // The name is right, and the database is another one.

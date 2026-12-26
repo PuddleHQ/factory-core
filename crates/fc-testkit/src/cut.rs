@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
 use tokio_postgres::Config;
 use tokio_postgres::config::Host;
 
@@ -34,6 +35,7 @@ struct Plan {
     at: AtomicU32,
     lost: Lost,
     seen: AtomicU32,
+    now: Notify,
 }
 
 /// Stands before a server, for all connections to [`Cut::url`]. It breaks one of
@@ -62,6 +64,7 @@ impl Cut {
             at: AtomicU32::new(at),
             lost,
             seen: AtomicU32::new(0),
+            now: Notify::new(),
         });
         let (to, planned) = (server.join(socket), plan.clone());
         tokio::spawn(async move {
@@ -77,6 +80,7 @@ impl Cut {
                     let broken = tokio::select! {
                         broken = requests(&mut from_client, to_server, &plan, &lost_at) => broken,
                         _ = answers(from_server, &mut to_client, &lost_at) => Ok(()),
+                        () = plan.now.notified() => return,
                     };
                     if broken.is_ok() && plan.lost == Lost::Unseen {
                         std::future::pending::<()>().await;
@@ -95,6 +99,18 @@ impl Cut {
     #[must_use]
     pub fn happened(&self) -> bool {
         self.plan.seen.load(Ordering::SeqCst) > self.plan.at.load(Ordering::SeqCst)
+    }
+
+    /// Breaks the connections that are there. Postgres goes on with what it got,
+    /// and sees only then that nobody waits for the answer.
+    pub fn now(&self) {
+        self.plan.now.notify_waiters();
+    }
+
+    /// As [`Self::now`], and nobody listens any more.
+    pub fn for_good(&self) {
+        std::fs::remove_dir_all(&self.dir).expect("the folder of the socket is there");
+        self.now();
     }
 
     /// Breaks the connection at the request that comes next.

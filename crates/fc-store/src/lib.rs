@@ -14,7 +14,7 @@ mod schema;
 
 pub use export::{Export, client_env, database_of};
 pub use limit::ANSWER_WITHIN;
-pub use restore::{DatabaseName, Made, Server, drop_statement};
+pub use restore::{DatabaseName, Failed, Made, Server, drop_statement};
 
 use deep::Deep;
 use fc_domain::payload::{InputRefused, TickClock, TickTrigger};

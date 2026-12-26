@@ -9,7 +9,7 @@ use crate::Error;
 use crate::config::Backup;
 use fc_domain::Timestamp;
 use fc_store::{
-    DatabaseName, Made, Server, Store, StoreError, client_env, database_of, drop_statement,
+    DatabaseName, Failed, Made, Server, Store, StoreError, client_env, database_of, drop_statement,
 };
 use std::fs::File;
 use std::io::Seek as _;
@@ -65,20 +65,32 @@ pub async fn restore(
     let (file, mark) = checked(backup, dump).await?;
 
     let mut signals = Signals::new()?;
-    let made = server.create(&made_as).await.map_err(|e| {
-        let made_as = made_as.as_str();
-        format!("the new database is not made: {e}. If the connection broke, look for {made_as}")
+    let made = server.create(&made_as).await.map_err(|failed| match failed {
+        // A database with the name can be one that another restore made.
+        Failed::Refused(e) => format!("the new database is not made: {e}"),
+        Failed::Unknown(e) => {
+            let made_as = made_as.as_str();
+            format!(
+                "it is not known whether the new database is made: {e}. Postgres can still make \
+                 {made_as}, also after this. This drops it: {}",
+                drop_statement(made_as)
+            )
+        }
     })?;
     let done = tokio::select! {
         done = fill(url, backup, &made_as, &file, &mark) => done,
         () = signals.any() => Err("a signal ended the restore".into()),
     };
-    let done = match done {
-        Ok(()) => server.rename(&made_as, &to).await.map_err(Into::into),
-        failed => failed,
+    let failed = match done {
+        Ok(()) => match server.rename(&made_as, &to).await {
+            Ok(()) => None,
+            Err(Failed::Refused(e)) => Some((e.into(), false)),
+            Err(Failed::Unknown(e)) => Some((e.into(), true)),
+        },
+        Err(error) => Some((error, false)),
     };
-    if let Err(error) = done {
-        give_up(url, &made_as, made, &to, error).await?;
+    if let Some((error, can_be_done)) = failed {
+        give_up(url, &made_as, made, &to, error, can_be_done).await?;
     }
     say(&format!(
         "restored the events up to {} from {} into the new database {into}\n\
@@ -223,32 +235,55 @@ async fn fill(
 }
 
 /// Drops what this run made. An answer can get lost with the connection, so it
-/// asks on a new one. `Ok` when the rename came through after all.
+/// asks on a new one.
+///
+/// `can_be_done` when Postgres got the rename and nobody knows what became of it.
+/// It is `Ok` when that came through after all. Without it the wanted name says
+/// nothing: somebody else gave it, and the database is not whole.
 async fn give_up(
     url: &str,
     made_as: &DatabaseName,
     made: Made,
     to: &DatabaseName,
     error: Error,
+    can_be_done: bool,
 ) -> Result<(), Error> {
-    let left = async {
-        let server = Server::connect(url).await?;
-        if server.name_of(made).await?.as_deref() == Some(to.as_str()) {
-            return Ok(true);
-        }
-        server.drop_made(made_as, made).await?;
-        Ok::<_, StoreError>(false)
-    };
-    let made_as = made_as.as_str();
-    match left.await {
-        Ok(true) => Ok(()),
-        Ok(false) => {
-            Err(format!("{error}. Nothing is restored, and nothing is left behind").into())
-        }
-        Err(e) => Err(format!(
-            "{error}. Nothing is restored, and the database {made_as} is left: {e}. This drops it: {}",
+    let left = left(url, made_as, made).await;
+    let (made_as, to) = (made_as.as_str(), to.as_str());
+    let end = match left {
+        Ok(None) => "Nothing is restored, and nothing is left behind".to_owned(),
+        Ok(Some((name, _))) if can_be_done && name == to => return Ok(()),
+        Ok(Some((name, why))) => format!(
+            "Nothing is restored, and the database {name} is left: {why}. This drops it: {}",
+            drop_statement(&name)
+        ),
+        Err(e) if can_be_done => format!(
+            "It is not known how the restore ended: {e}. If the database {to} is there with the \
+             table restore_pending, the restore is done. If {made_as} is there, nothing is \
+             restored, and this drops it: {}",
             drop_statement(made_as)
-        )
-        .into()),
-    }
+        ),
+        Err(e) => format!(
+            "Nothing is restored, and the database {made_as} is left: {e}. This drops it: {}",
+            drop_statement(made_as)
+        ),
+    };
+    Err(format!("{error}. {end}").into())
+}
+
+/// Drops the database that was `made`. When it is still there after that, its
+/// name and why. Postgres can still be at the rename, and the drop then waits for
+/// it and finds no such name. So the name is asked for after the drop.
+async fn left(
+    url: &str,
+    made_as: &DatabaseName,
+    made: Made,
+) -> Result<Option<(String, String)>, StoreError> {
+    let server = Server::connect(url).await?;
+    let why = match server.drop_made(made_as, made).await {
+        Ok(true) => return Ok(None),
+        Ok(false) => "somebody gave it this name".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    Ok(server.name_of(made).await?.map(|name| (name, why)))
 }
