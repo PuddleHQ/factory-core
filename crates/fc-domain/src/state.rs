@@ -4,6 +4,7 @@
 use crate::binding::{Binding, BindingKind, UsageHold, Waiter};
 use crate::brief::{Brief, LastFailure};
 use crate::decision::{Decision, Flag};
+use crate::goal::{Goal, Milestone};
 use crate::ids::{
     AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
     RuntimeName, Size, Span, Tags, TaskId, Timestamp,
@@ -32,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 57;
+pub const STATE_VERSION: u32 = 58;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -49,6 +50,11 @@ pub struct State {
     pub repos: BTreeMap<RepoName, Repo>,
     pub hosts: BTreeMap<HostId, Host>,
     pub pools: BTreeMap<PoolId, Pool>,
+    /// In the order in which they are worked on, for ever: those that are
+    /// `done`, the current one, those that wait (flow 11 §8.1).
+    pub milestones: Vec<Milestone>,
+    /// Every goal, for ever.
+    pub goals: BTreeMap<GoalId, Goal>,
     pub tasks: BTreeMap<TaskId, Task>,
     pub jobs: BTreeMap<JobId, Job>,
     /// Every judgment of the factory, for ever (flow 2 §1.4).

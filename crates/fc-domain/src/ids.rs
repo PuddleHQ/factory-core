@@ -77,6 +77,19 @@ numbered_id!(
     /// `V-<n>`, one above the highest number in the state (flow 2 §1.4).
     JudgmentId, "V-"
 );
+numbered_id!(
+    /// `M-<n>`, one above the highest number in the state (flow 11 §1.1). The
+    /// number says nothing about the place in the sequence.
+    MilestoneId, "M-"
+);
+numbered_id!(
+    /// `GL-<n>`, one above the highest number in the state (flow 11 §1.1).
+    GoalId, "GL-"
+);
+numbered_id!(
+    /// `a<n>`: an acceptance criterion, counted inside its goal.
+    CriterionId, "a"
+);
 
 /// `V-<n>.<k>`: the finding at place `k` of a judgment's `evidence`, counted
 /// from 1 (F2-J23). It is computed and never stored.
@@ -179,10 +192,6 @@ named_id!(
     /// An option of a decision, such as `A` (flow 2 §4). An option that is
     /// still the same in a new draft keeps its id.
     OptionId
-);
-named_id!(
-    /// A goal a task links (§1.19). No goal exists in the skeleton.
-    GoalId
 );
 
 pub type Tags = BTreeSet<String>;

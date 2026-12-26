@@ -12,6 +12,7 @@ pub mod deaths;
 pub mod decisions;
 pub mod drafts;
 pub mod gate_model;
+pub mod goals;
 pub mod red;
 
 use fc_domain::binding::*;

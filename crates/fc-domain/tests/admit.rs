@@ -83,8 +83,8 @@ fn a_task_takes_the_next_id_an_enrolled_repo_no_goal_and_known_deps() {
         "acme/gadgets is not an enrolled repo"
     );
     assert_eq!(
-        verdict(&sim, &with(|t| t.goal = Some("G-1".into()))),
-        "G-1 is not an open goal"
+        verdict(&sim, &with(|t| t.goal = Some(GoalId(1)))),
+        "GL-1 is not an open goal"
     );
     assert_eq!(
         verdict(

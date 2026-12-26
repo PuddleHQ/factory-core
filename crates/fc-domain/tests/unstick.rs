@@ -476,7 +476,7 @@ fn task_add_is_checked_against_the_board() {
     let mut unknown_repo = task(2, Priority::P1);
     unknown_repo.repo = "acme/other".into();
     let mut with_goal = task(2, Priority::P1);
-    with_goal.goal = Some("G-1".into());
+    with_goal.goal = Some(GoalId(1));
 
     assert_eq!(refusal(&sim, &add_task(2, Priority::P1)), "admitted");
     assert_eq!(
@@ -493,7 +493,7 @@ fn task_add_is_checked_against_the_board() {
     );
     assert_eq!(
         refusal(&sim, &EventBody::TaskCreated(with_goal)),
-        "G-1 is not an open goal"
+        "GL-1 is not an open goal"
     );
     assert_eq!(sim.state.next_task_id(), TaskId(2));
 }

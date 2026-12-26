@@ -50,7 +50,7 @@ fn asked_with(config: CoreConfig, defaults_apply: bool) -> Sim {
     sim.defaults_apply = defaults_apply;
     sim.input(host());
     sim.start_row(TaskCreated {
-        goal: Some("GL-3".into()),
+        goal: Some(GoalId(3)),
         priority: Priority::P1,
         ..without_area(1)
     });
@@ -208,7 +208,7 @@ fn a_steer_makes_one_research_row_and_the_decision_waits_for_it() {
                        find.\n\nThe proposal:\n\nwhy not a database?"
                     .into(),
                 kind: TaskKind::Research,
-                goal: Some("GL-3".into()),
+                goal: Some(GoalId(3)),
                 priority: Priority::P1,
                 footprint: Footprint::default(),
                 required_tags: [].into(),

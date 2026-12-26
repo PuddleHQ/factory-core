@@ -142,9 +142,9 @@ fn a_block_starts_one_round_in_its_own_pass_and_raises_nothing() {
         files: vec!["src/a.rs".into()],
         area: "core".into(),
     };
-    let goal = Some(GoalId::from("G-1"));
+    let goal = Some(GoalId(1));
     let at = sim.start_row(TaskCreated {
-        goal: goal.clone(),
+        goal,
         footprint: footprint.clone(),
         ..task(1, Priority::P2)
     });

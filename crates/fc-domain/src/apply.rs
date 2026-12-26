@@ -33,6 +33,7 @@ use crate::views::Intent;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod decisions;
+mod goals;
 
 impl State {
     pub fn apply(&mut self, event: &Event) {
@@ -173,6 +174,9 @@ impl State {
                     unproven: Vec::new(),
                 });
             }
+            EventBody::MilestoneCreated(e) => self.milestone_created(e),
+            EventBody::MilestoneStateChanged(e) => self.milestone_state_changed(e),
+            EventBody::GoalCreated(e) => self.goal_created(e),
             EventBody::TaskCreated(e) => self.task_created(seq, e),
             EventBody::TaskUnstuck(e) => {
                 if self.can_unstick(e.task_id).is_ok()
@@ -1303,7 +1307,7 @@ impl State {
             title: e.title.clone(),
             text: e.text.clone(),
             kind: e.kind,
-            goal: e.goal.clone(),
+            goal: e.goal,
             priority: e.priority,
             footprint: e.footprint.clone(),
             required_tags: e.required_tags.clone(),

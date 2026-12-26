@@ -759,6 +759,7 @@ pub(super) fn question_file(decision: &Decision) -> String {
 
 /// `what` says what the task is to the reader.
 pub(super) fn task_file(task: &Task, what: &str) -> String {
+    let goal = task.goal.map(|goal| goal.to_string());
     format!(
         "{}, {what}. {}\n\narea:\n{}tags:\n{}goal:\n{}title:\n{}\
          text:\n{}",
@@ -766,7 +767,7 @@ pub(super) fn task_file(task: &Task, what: &str) -> String {
         whose("text of the task"),
         quote(&task.footprint.area),
         quoted_list(task.required_tags.iter().map(String::as_str)),
-        quoted_list(task.goal.iter().map(|goal| goal.0.as_str())),
+        quoted_list(goal.as_deref()),
         quote(&task.title),
         quote(&task.text),
     )

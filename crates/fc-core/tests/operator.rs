@@ -1276,14 +1276,25 @@ async fn a_task_takes_its_priority_and_deps() {
 async fn a_task_on_a_goal_is_checked_against_the_open_goals() {
     let core = core().await;
     core.repo_add("repo", "acme/widgets").await.unwrap();
-    let on_goal = pb::TaskAddRequest {
-        lane: Some(pb::task_add_request::Lane::Goal("g-1".into())),
-        ..task("k1", "t")
-    };
-    assert_eq!(
-        refusal(core.task_add(on_goal).await),
-        (Code::FailedPrecondition, "g-1 is not an open goal".into())
-    );
+    for (goal, code, why) in [
+        ("GL-1", Code::FailedPrecondition, "GL-1 is not an open goal"),
+        (
+            "g-1",
+            Code::InvalidArgument,
+            "expected an id like GL-<n>, got \"g-1\"",
+        ),
+        (
+            "GL-01",
+            Code::InvalidArgument,
+            "\"GL-01\" is not an id: write GL-1",
+        ),
+    ] {
+        let on_goal = pb::TaskAddRequest {
+            lane: Some(pb::task_add_request::Lane::Goal(goal.into())),
+            ..task("k1", "t")
+        };
+        assert_eq!(refusal(core.task_add(on_goal).await), (code, why.into()));
+    }
 }
 
 #[tokio::test]

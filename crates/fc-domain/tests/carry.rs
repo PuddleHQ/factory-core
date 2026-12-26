@@ -285,7 +285,7 @@ fn a_carried_row_is_in_the_maintenance_lane_unless_it_goes_on_with_a_redesigned_
     let start = || {
         let mut sim = Sim::ready();
         let original = TaskCreated {
-            goal: Some("GL-3".into()),
+            goal: Some(GoalId(3)),
             priority: Priority::P3,
             ..without_area(1)
         };
@@ -299,9 +299,9 @@ fn a_carried_row_is_in_the_maintenance_lane_unless_it_goes_on_with_a_redesigned_
     default_of(&mut asked, question("D-1"), &rows());
     default_of(&mut redesigned, redesign("D-1", 1), &rows());
 
-    let got = |sim: &Sim| (row(sim, 3).goal.clone(), row(sim, 3).priority);
+    let got = |sim: &Sim| (row(sim, 3).goal, row(sim, 3).priority);
     assert_eq!(got(&asked), (None, Priority::P1));
-    assert_eq!(got(&redesigned), (Some("GL-3".into()), Priority::P3));
+    assert_eq!(got(&redesigned), (Some(GoalId(3)), Priority::P3));
 }
 
 /// F2-J20: the work goes on from T-1, so it waits for what T-1 waited for. Of

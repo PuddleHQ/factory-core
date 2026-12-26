@@ -16,8 +16,8 @@ flows 2, 4, 8 and 11. Build step 1, the walking skeleton, ran live on 2026-12-20
 ([record](docs/skeleton-run-2026-12-20.md)). The MWE has 24 units:
 
 - **done, 15:** 1 to 10 and 20 to 24;
-- **in work, 2:** 11 and 16;
-- **open, 7:** 12 to 15 and 17 to 19.
+- **in work, 3:** 11, 12 and 16;
+- **open, 6:** 13 to 15 and 17 to 19.
 
 **To take over:**
 
@@ -31,8 +31,8 @@ The driver's own notes are on the machine of the user and not in the repo, in
 `~/.claude/orchestrate/factory-core-mwe/`:
 
 - `progress.md`, a log by the minute. Its last lines are newer than this file;
-- `plan-replace.md` (unit 11), `plan-recovery.md` (unit 16) and `plan-decisions.md` (units 9 and 10), with the
-  tests of each part;
+- `plan-replace.md` (unit 11), `plan-goals.md` (unit 12), `plan-recovery.md` (unit 16) and `plan-decisions.md` (units 9
+  and 10), with the tests of each part;
 - `standing-orders.md` and `review-brief.md`, for the agents;
 - the scripts `land.sh`, `restack.sh`, `end-leftovers.sh`, `openpr.sh` and `waitq.sh`.
 
@@ -98,7 +98,7 @@ The numbers 148, 157 and 162 are issues. #153 and #171 were this file.
 
 ### In work
 
-`master` has `RULES_VERSION` 38, `STATE_VERSION` 57 and `PROTOCOL_MINOR` 4. The worktrees are in
+`master` has `RULES_VERSION` 38, `STATE_VERSION` 58 and `PROTOCOL_MINOR` 4. The worktrees are in
 `~/repos/factory-core-wt/`. The branches below exist on this machine alone.
 
 Heads and verdicts change by the hour. `git log -1 <branch>` gives the head, and the last lines of `progress.md` that name
@@ -106,7 +106,7 @@ the part give the verdict.
 
 | part | worktree and branch | next step |
 |---|---|---|
-| U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk. STATE 58 | `replace-ruling`, `mwe/replace-u2-next` | review |
+| U2 of unit 11: the undo of the old option, the copies of its rows, and the random walk. It takes the next free STATE | `replace-ruling`, `mwe/replace-u2-next` | review |
 | U3a of unit 11 | `replace-ruling`, `mwe/replace-u3a` | the build goes on |
 | R4 of unit 16: the record of a surgery | `recovery`, `mwe/recovery-r4` | the build goes on after R3 |
 
@@ -116,7 +116,7 @@ A worktree with `review` in its name belongs to a reviewer. `live-trial` holds t
 
 1. U2.
 2. Then the rest of unit 11 and the rest of unit 16, side by side. Parts that raise `STATE_VERSION` land one after the other.
-3. The live run of unit 10, with the user's yes. Units 12 and 17 have what they need. Unit 13 needs 11 and 12. Units 18 and 19
+3. The live run of unit 10, with the user's yes. Unit 17 has what it needs. Unit 13 needs 11 and 12. Units 18 and 19
    need nothing that is still open, so they can fill a free slot.
 4. When U2 has landed: put the 88 test binaries of `fc-domain` into 5 groups. The build of a mutant then costs less than half.
 
@@ -376,7 +376,7 @@ needs have merged. The units that are done are in the table [above](#done).
 | # | unit | builds | needs |
 |---|---|---|---|
 | 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. What becomes of the tasks, edges and holds of an old option is built, and nothing can replace a ruling yet | in work |
-| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22. An exit check that asks a question on every run needs a cap | 7, 10 |
+| 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22. An exit check that asks a question on every run needs a cap. The state has goals, and no command makes one yet | in work |
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |

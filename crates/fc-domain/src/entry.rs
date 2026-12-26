@@ -14,7 +14,7 @@ use crate::decision::{
     NoDuplicate, OptionRow, Rating, RowGoal, TooLong, UndoPlan, Words, is_word,
 };
 use crate::edges::EdgeState;
-use crate::ids::{DecisionId, GoalId, OptionId, TaskId};
+use crate::ids::{DecisionId, OptionId, TaskId};
 use crate::knobs::{
     DECISION_ENTRY_MAX, EFFORT_DAYS_MAX, MAX_FOLLOW_UPS, OPTION_ID_MAX, ROW_DEPS_MAX,
     ROW_FILES_MAX, ROW_NAME_MAX, ROW_TAGS_MAX,
@@ -608,7 +608,7 @@ impl<'s> Check<'s> {
             deps: deps?,
             goal: match goal?.as_str() {
                 "maintenance" => RowGoal::Maintenance,
-                goal => RowGoal::Goal(GoalId::from(goal)),
+                goal => RowGoal::Goal(goal.to_owned()),
             },
         })
     }

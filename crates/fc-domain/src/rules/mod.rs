@@ -33,6 +33,7 @@ pub(crate) mod hosts;
 pub(crate) mod investigator;
 pub(crate) mod judges;
 pub(crate) mod landing;
+mod milestones;
 pub(crate) mod old_rulings;
 mod raise;
 pub(crate) mod redesign;
@@ -134,6 +135,8 @@ pub(crate) const RULES: &[Rule] = &[
     // After every rule that blocks a task at its relaunch cap or takes it away
     // from there, and after the cancel, so that a task has one at a time.
     investigator::create,
+    // Before anything that launches a row.
+    milestones::start,
     // After everything that ends a row, and before anything that launches one.
     edges::moves,
     // After every rule that ends a row or takes a head on, and before the
