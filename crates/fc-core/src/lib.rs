@@ -46,6 +46,12 @@ pub(crate) fn diag(message: std::fmt::Arguments<'_>) {
     eprintln!("factory-core: {message}");
 }
 
+/// Writes one line of a command's answer to stdout.
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
+pub(crate) fn say(line: &str) {
+    println!("{line}");
+}
+
 /// Ends the process when `task` panics. The writer, the effect runner and
 /// the poller run for the life of the core: without one of them it would
 /// still answer and record or do nothing, so it stops, and the restart
