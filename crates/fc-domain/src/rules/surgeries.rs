@@ -101,5 +101,7 @@ fn bug(surgery: &Surgery, task_id: TaskId, before: &str) -> TaskCreated {
         source: TaskSource::Surgery { surgery_id: id },
         fix_of: None,
         rulings: Vec::new(),
+        covers: Vec::new(),
+        fault_of: None,
     }
 }

@@ -668,10 +668,17 @@ impl Page<'_> {
         self.say(format!(
             "{failed}If no option fits, `core decision redraft {id}` orders a new draft.{keeps}"
         ));
+        let steer = if self.state.why_no_research(decision).is_none() {
+            format!(
+                "To have another idea looked into first, run `core decision steer {id} \
+                 \"<proposal>\"`. "
+            )
+        } else {
+            String::new()
+        };
         self.say(format!(
-            "To have another idea looked into first, run `core decision steer {id} \
-             \"<proposal>\"`. To let a task end first, run `core decision defer {id} --until \
-             <task>`. A new draft is then made from what that task left."
+            "{steer}To let a task end first, run `core decision defer {id} --until <task>`. A new \
+             draft is then made from what that task left."
         ));
     }
 

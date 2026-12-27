@@ -4,10 +4,11 @@
 //! whose the decision is, and names only commands that this core has.
 
 use super::{
-    ClosedAs, Decision, DecisionState, Entry, Grade, Mark, MarkedBy, NoOption, Person, Ruling,
-    Whose, is_word,
+    ClosedAs, Decision, DecisionState, DecisionSubject, Entry, Grade, Mark, MarkedBy, NoOption,
+    Person, Ruling, Whose, is_word,
 };
 use crate::edges::EdgeState;
+use crate::goal::Behind;
 use crate::ids::{DecisionId, OptionId, TaskId};
 use crate::model::{TaskSource, TaskState, Until};
 use crate::needs::Awaited;
@@ -215,10 +216,15 @@ impl State {
     }
 
     /// Everybody may propose something else, whoever's the decision is: it stays that
-    /// person's (§8.1).
+    /// person's (§8.1). That the task for it could never start is told first, as for a
+    /// deferral.
     pub(crate) fn can_steer(&self, e: &DecisionSteered) -> Result<(), Refused> {
-        let command = format!("core decision steer {} \"<proposal>\"", e.decision_id);
-        self.can_hold(&e.decision_id, e.by, &command)
+        let id = &e.decision_id;
+        if let Some(why) = self.why_no_research(self.undecided(id)?) {
+            return refuse(format!("{why}. {}", self.standing(id, e.by)));
+        }
+        let command = format!("core decision steer {id} \"<proposal>\"");
+        self.can_hold(id, e.by, &command)
     }
 
     /// The task has not ended and does not wait for the decision (§2, F2-J9). That is
@@ -255,15 +261,38 @@ impl State {
             EdgeState::Lost => Some(format!(
                 "{it} has ended, and no task does its work, so {id} cannot wait for it"
             )),
-            EdgeState::Moves { .. } | EdgeState::Waiting if self.waits_for_decision(last, id) => {
-                Some(format!(
+            EdgeState::Moves { .. } | EdgeState::Waiting => match self.behind(last, id) {
+                Some(Behind::Itself) => Some(format!(
                     "{it} waits for {id} itself, by its own needs or through other tasks, so \
                      neither would ever go on. Name another task"
-                ))
-            }
-            EdgeState::Moves { .. } | EdgeState::Waiting => (last != until)
-                .then(|| format!("{last} goes on with the work of {until}. Name that one")),
+                )),
+                Some(Behind::Milestone(never)) => Some(format!(
+                    "{it} waits for {}, by its own goal or through other tasks. {}, so neither \
+                     would ever go on. Name another task",
+                    never.milestone.milestone_id,
+                    never.in_words(id)
+                )),
+                None => (last != until)
+                    .then(|| format!("{last} goes on with the work of {until}. Name that one")),
+            },
         }
+    }
+
+    /// Why no task can look into a proposal for the decision: it would be of the goal of the
+    /// task that asked, and wait for a milestone that waits for the decision.
+    pub(crate) fn why_no_research(&self, decision: &Decision) -> Option<String> {
+        let id = &decision.asked.decision_id;
+        let DecisionSubject::Task { task_id } = decision.asked.subject.as_ref()?;
+        let subject = self.tasks.get(task_id)?;
+        let goal = self.open_goal(subject)?;
+        let (place, _) = self.awaited_by_goal(goal)?;
+        let never = self.never_reached(place, id)?;
+        Some(format!(
+            "a task that looks into the proposal would be of {goal}, as {task_id} is, and wait \
+             for {}. {}, so neither would ever go on",
+            never.milestone.milestone_id,
+            never.in_words(id)
+        ))
     }
 
     /// Whether a person can hold the decision now. The end of a hold orders a draft,

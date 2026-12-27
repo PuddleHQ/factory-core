@@ -1,7 +1,8 @@
 //! Holds in any order beside answers, marks, redrafts, withdrawals, runs that die, tasks
-//! that end or hand their work on, a STOP and a core that restarts (flow 2 §2 and §8). A
-//! model says after each event which task each decision waits for, and which drafts were
-//! ordered.
+//! that end or hand their work on, goals that move between milestones or go, milestones that
+//! end, a STOP and a core that restarts (flow 2 §2 and §8). A model says after each event which
+//! task each decision waits for, which drafts were ordered, and which decisions each goal
+//! waits for.
 
 #![expect(
     clippy::indexing_slicing,
@@ -13,8 +14,10 @@
 mod common;
 use common::decisions::*;
 use common::drafts::*;
+use common::goals::*;
 use common::*;
 use fc_domain::decision::*;
+use fc_domain::goal::{GoalState, MilestoneState};
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::replay::fold;
@@ -25,6 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const IDS: [&str; 3] = ["D-1", "D-2", "D-3"];
 const PEOPLE: [Person; 2] = [Person::User, Person::Driver];
+/// GL-1 to GL-4. The boards start with GL-4 in M-1, and the others in the milestone of their
+/// number.
+const GOALS: [u64; 4] = [1, 2, 3, 4];
 
 fn config_with_frontier() -> CoreConfig {
     let mut config = config_with_complex(None);
@@ -74,8 +80,18 @@ impl Walk {
             defaulted_now: BTreeSet::new(),
             reached: BTreeMap::new(),
         };
+        for n in 1..=3 {
+            walk.sim
+                .input(EventBody::MilestoneCreated(milestone(n, None)));
+        }
+        for n in GOALS {
+            let of = if n == 4 { 1 } else { n };
+            walk.sim
+                .input(EventBody::GoalCreated(goal(n, of, &["it works"])));
+        }
         for n in 1..=4 {
-            walk.sim.input(a_row(n, &[], &[]));
+            let goal = walk.some_goal();
+            walk.sim.input(a_row(n, goal, &[], &[]));
         }
         for id in IDS {
             let named = (walk.dice.below(4) == 0).then(|| 1 + walk.dice.below(4));
@@ -144,31 +160,116 @@ impl Walk {
         None
     }
 
-    /// Whether T-`n` can go on only after an answer to `id`, by a search without memory
-    /// that is as deep as there are tasks.
-    fn stands_behind(&self, n: u64, id: &str, depth: usize) -> bool {
-        if depth == 0 || self.is_over(n) {
-            return false;
+    /// An open goal, or none.
+    fn some_goal(&mut self) -> Option<u64> {
+        let of = self.pick(&GOALS);
+        let is_open = self.sim.state.goals[&GoalId(of)].state == GoalState::Open;
+        (is_open && self.dice.below(2) == 0).then_some(of)
+    }
+
+    /// Whether the question of the decision has no answer yet.
+    fn is_unsettled(&self, decision: &Decision) -> bool {
+        let is_new = self.defaulted_now.contains(&decision.asked.decision_id.0);
+        !decision.is_closed() && (decision.in_force().is_none() || is_new)
+    }
+
+    /// The decisions about GL-`goal`: a row of it asked, or needs one, whatever became of the
+    /// row.
+    fn all_about(&self, goal: u64) -> BTreeMap<&str, &Decision> {
+        let goal = Some(GoalId(goal));
+        let state = &self.sim.state;
+        let decisions = IDS.into_iter().filter(|id| {
+            let subject = self.decision(id).asked.subject.as_ref();
+            let asked = subject
+                .is_some_and(|DecisionSubject::Task { task_id }| state.tasks[task_id].goal == goal);
+            let mut rows = state.tasks.values().filter(|row| row.goal == goal);
+            asked || rows.any(|row| row.needs.contains(&(*id).into()))
+        });
+        let last = decisions.filter_map(|id| state.needed_decision(&id.into()));
+        last.map(|it| (it.asked.decision_id.0.as_str(), it))
+            .collect()
+    }
+
+    /// The decisions that GL-`goal` waits for.
+    fn asked_about(&self, goal: u64) -> BTreeSet<String> {
+        let mut about = self.all_about(goal);
+        about.retain(|_, decision| self.is_unsettled(decision));
+        about.into_keys().map(ToOwned::to_owned).collect()
+    }
+
+    /// The place of the milestone of the goal, while its rows wait for it.
+    fn awaited(&self, goal: GoalId) -> Option<usize> {
+        let of = self.sim.state.goals[&goal].milestone;
+        let mut milestones = self.sim.state.milestones.iter().enumerate();
+        let (place, milestone) = milestones.find(|(_, it)| it.milestone_id == of)?;
+        (milestone.state == MilestoneState::Pending).then_some(place)
+    }
+
+    /// The first milestone that cannot end before an answer to `id`, when these tasks cannot
+    /// go on before it either.
+    fn first_held(&self, id: &str, behind: &BTreeSet<u64>) -> Option<usize> {
+        let state = &self.sim.state;
+        let mut milestones = state.milestones.iter();
+        milestones.position(|milestone| {
+            let mut goals = state.goals.values().filter(|goal| {
+                goal.milestone == milestone.milestone_id && goal.state == GoalState::Open
+            });
+            milestone.state != MilestoneState::Done
+                && goals.any(|goal| {
+                    let mut rows = behind.iter().map(|n| &state.tasks[&TaskId(*n)]);
+                    rows.any(|row| row.goal == Some(goal.goal_id))
+                        || self.asked_about(goal.goal_id.0).iter().any(|about| {
+                            let until = self.known[about.as_str()].held_until;
+                            about == id || until.is_some_and(|until| behind.contains(&until))
+                        })
+                })
+        })
+    }
+
+    /// The tasks that can go on only after an answer to `id`. It starts with none, and adds
+    /// those that wait for what it has, until there are no more.
+    fn all_behind(&self, id: &str) -> BTreeSet<u64> {
+        let mut behind = BTreeSet::new();
+        loop {
+            let first = self.first_held(id, &behind);
+            let rows = self.sim.state.tasks.values();
+            let more = rows.filter(|row| {
+                let by_a_task = row.deps.keys().any(|dep| behind.contains(&dep.0));
+                let by_a_need = row.needs.iter().any(|need| {
+                    let need = self.sim.state.needed_decision(need).unwrap();
+                    let of_it = need.asked.decision_id.0.as_str();
+                    let until = self.known[of_it].held_until;
+                    self.is_unsettled(need)
+                        && (of_it == id || until.is_some_and(|until| behind.contains(&until)))
+                });
+                let awaited = row.goal.and_then(|goal| self.awaited(goal));
+                let by_a_milestone = matches!(row.state, TaskState::Queued { .. })
+                    && awaited.is_some_and(|place| first.is_some_and(|first| first < place));
+                !self.is_over(row.task_id.0) && (by_a_task || by_a_need || by_a_milestone)
+            });
+            let more: BTreeSet<u64> = more.map(|row| row.task_id.0).collect();
+            if more.is_subset(&behind) {
+                return behind;
+            }
+            behind.extend(more);
         }
-        let row = &self.sim.state.tasks[&TaskId(n)];
-        let by_a_task = row
-            .deps
-            .keys()
-            .any(|dep| self.stands_behind(dep.0, id, depth - 1));
-        by_a_task
-            || row.needs.iter().any(|need| {
-                let need = self.sim.state.needed_decision(need).unwrap();
-                let of_it = need.asked.decision_id.0.as_str();
-                (need.in_force().is_none() || self.defaulted_now.contains(of_it))
-                    && (of_it == id
-                        || self.known[of_it]
-                            .held_until
-                            .is_some_and(|until| self.stands_behind(until, id, depth - 1)))
-            })
     }
 
     fn waits_for(&self, n: u64, id: &str) -> bool {
-        self.stands_behind(n, id, self.sim.state.tasks.len() + 1)
+        self.all_behind(id).contains(&n)
+    }
+
+    /// Whether a task that looks into a proposal for the decision would be of a goal whose
+    /// milestone never starts before the answer.
+    fn never_looks(&self, id: &str) -> bool {
+        let Some(DecisionSubject::Task { task_id }) = &self.decision(id).asked.subject else {
+            return false;
+        };
+        let goal = self.sim.state.tasks[task_id].goal;
+        let goal = goal.filter(|goal| self.sim.state.goals[goal].state == GoalState::Open);
+        let awaited = goal.and_then(|goal| self.awaited(goal));
+        let first = self.first_held(id, &self.all_behind(id));
+        awaited.is_some_and(|place| first.is_some_and(|first| first < place))
     }
 
     /// Ends or moves the holds whose task is over or waits for the decision.
@@ -189,12 +290,22 @@ impl Walk {
             known.held_until = None;
             if is_behind {
                 self.saw("a circle opens it");
+                self.note_a_milestone(until, "a circle over a milestone opens it");
             } else if is_done {
                 known.orders.push(known.asked_by);
                 self.saw("a task that is done orders a draft");
             } else {
                 self.saw("a task that is dropped opens it");
             }
+        }
+    }
+
+    /// Notes a wait of T-`n` that comes from its milestone and from nothing else.
+    fn note_a_milestone(&mut self, n: u64, what: &'static str) {
+        let row = &self.sim.state.tasks[&TaskId(n)];
+        let awaited = row.goal.and_then(|goal| self.awaited(goal));
+        if awaited.is_some() && row.deps.is_empty() && row.needs.is_empty() {
+            self.saw(what);
         }
     }
 
@@ -306,6 +417,20 @@ impl Walk {
             assert_eq!(lasting.count(), usize::from(held.is_some()), "{id}");
             self.saw(self.whose_turn(id));
         }
+        for n in GOALS {
+            let waits_for = self.sim.state.goal_waits_for(GoalId(n));
+            let waits_for: BTreeSet<String> =
+                waits_for.map(|it| it.asked.decision_id.0.clone()).collect();
+            assert_eq!(waits_for, self.asked_about(n), "GL-{n}");
+            let mut can_change = self.all_about(n);
+            can_change.retain(|_, decision| !decision.is_closed());
+            let needs = self.sim.state.needs_of_a_planned_row(GoalId(n));
+            let needs: Vec<&str> = needs.iter().map(|need| need.0.as_str()).collect();
+            assert_eq!(needs, can_change.into_keys().collect::<Vec<_>>(), "GL-{n}");
+            if !waits_for.is_empty() {
+                self.saw("a goal waits for a decision");
+            }
+        }
     }
 
     /// What a decision waits for: a task that can go on, a job, or a person who can see
@@ -353,7 +478,11 @@ impl Walk {
                 if decision.state == DecisionState::Open && decision.ruling.is_some() {
                     self.saw("a default that a mark stopped takes no hold");
                 }
-                if self.is_taken(&command, self.takes_a_hold(id, by)) {
+                let never_looks = self.never_looks(id);
+                if self.takes_a_hold(id, by) && never_looks {
+                    self.saw("a steer behind a milestone is refused");
+                }
+                if self.is_taken(&command, self.takes_a_hold(id, by) && !never_looks) {
                     self.is_held(id, by, next);
                     self.input(command);
                     self.saw("a steer");
@@ -371,6 +500,7 @@ impl Walk {
                 let can_wait = !self.is_over(until.0) && !is_behind;
                 if self.takes_a_hold(id, by) && is_behind {
                     self.saw("a circle is refused");
+                    self.note_a_milestone(until.0, "a circle over a milestone is refused");
                 }
                 if self.is_taken(&command, self.takes_a_hold(id, by) && can_wait) {
                     self.is_held(id, by, until.0);
@@ -446,7 +576,34 @@ impl Walk {
             .then(|| self.pick(&IDS))
             .into_iter()
             .collect();
-        self.input(a_row(next, deps, &needs));
+        let goal = self.some_goal();
+        self.input(a_row(next, goal, deps, &needs));
+    }
+
+    /// A goal goes to another milestone or is withdrawn, or the first milestone ends.
+    fn a_plan_changes(&mut self) {
+        let n = self.pick(&GOALS);
+        let command = match self.dice.below(12) {
+            0 => goal_withdrawn(n),
+            1 => {
+                let mut milestones = self.sim.state.milestones.iter();
+                let active = milestones.find(|it| it.state == MilestoneState::Active);
+                let Some(active) = active.map(|it| it.milestone_id.0) else {
+                    return;
+                };
+                self.saw("a milestone ends");
+                self.input(milestone_done(active));
+                return;
+            }
+            _ => EventBody::GoalChanged(GoalChanged {
+                milestone: Some(MilestoneId(1 + self.dice.below(3))),
+                ..goal_changed(n)
+            }),
+        };
+        if self.sim.state.admit(&command).is_ok() {
+            self.saw("a goal moves or goes");
+            self.input(command);
+        }
     }
 
     fn a_row_ends(&mut self) {
@@ -528,7 +685,8 @@ impl Walk {
     }
 
     fn step(&mut self) {
-        match self.dice.below(20) {
+        match self.dice.below(21) {
+            20 => self.a_plan_changes(),
             0..=6 => self.a_run_goes_on(),
             7..=13 => self.a_command(),
             14..=15 => self.a_row_comes(),
@@ -550,10 +708,11 @@ impl Walk {
 }
 
 /// A row that no host can take.
-fn a_row(n: u64, deps: &[u64], needs: &[&str]) -> EventBody {
+fn a_row(n: u64, goal: Option<u64>, deps: &[u64], needs: &[&str]) -> EventBody {
     let deps: BTreeSet<u64> = deps.iter().copied().collect();
     EventBody::TaskCreated(TaskCreated {
         required_tags: ["mars".to_owned()].into(),
+        goal: goal.map(GoalId),
         deps: deps.into_iter().map(|n| Edge::done(TaskId(n))).collect(),
         needs: needs.iter().map(|need| DecisionId::from(*need)).collect(),
         ..without_area(n)
@@ -577,19 +736,25 @@ fn walks(defaults_apply: bool) -> BTreeSet<&'static str> {
     reached.into_keys().collect()
 }
 
-const REACHED: [&str; 14] = [
+const REACHED: [&str; 20] = [
     "a circle is refused",
     "a circle opens it",
+    "a circle over a milestone is refused",
+    "a circle over a milestone opens it",
     "a decision waits for a task",
     "a decision waits for its answer",
     "a decision waits for its drafter",
     "a deferral",
     "a duplicate",
+    "a goal moves or goes",
+    "a goal waits for a decision",
     "a held decision is answered",
     "a hold moves",
+    "a milestone ends",
     "a person is told of a drafter that failed",
     "a question comes with a hold",
     "a steer",
+    "a steer behind a milestone is refused",
     "a task that is done orders a draft",
     "a task that is dropped opens it",
 ];

@@ -689,6 +689,8 @@ fn apply_worker(
                 },
                 fix_of: None,
                 rulings: once_each(task.rulings.iter().chain(&task.ran_with)),
+                covers: Vec::new(),
+                fault_of: task.fault_of,
             }));
             out.push(transition(
                 TaskState::Done {
@@ -777,6 +779,8 @@ pub(super) fn follow_up_rows(
                 },
                 fix_of: None,
                 rulings: rulings.clone(),
+                covers: Vec::new(),
+                fault_of: inherited.fault_of,
             })
         })
         .collect()

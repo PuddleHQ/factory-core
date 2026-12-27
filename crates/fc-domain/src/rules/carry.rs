@@ -2,9 +2,11 @@
 
 use super::replace::Old;
 use super::{Batch, redesign, undo};
-use crate::decision::{CarriedBy, Decision, DecisionSource, DecisionSubject, OptionRow, Ruling};
+use crate::decision::{
+    CarriedBy, Decision, DecisionSource, DecisionSubject, OptionRow, RowGoal, Ruling,
+};
 use crate::event::EventBody;
-use crate::ids::{Tags, TaskId};
+use crate::ids::{GoalId, ItemId, Tags, TaskId};
 use crate::model::{Edge, Footprint, Priority, RulingRef, TaskKind, TaskSource};
 use crate::payload::{DecisionCarried, TaskCreated};
 use crate::state::{State, Task};
@@ -29,7 +31,11 @@ pub(crate) fn rulings(state: &State) -> Batch {
     let old = Old::of(state, decision);
     let revert = old.as_ref();
     let revert = revert.map_or_else(Vec::new, |old| old.undo(&template, &mut ids));
-    let mut created = list(state, entries(decision, ruling), &template, &mut ids);
+    let entries = entries(decision, ruling);
+    let mut created = list(state, entries, &template, &mut ids);
+    for (row, entry) in created.iter_mut().zip(entries) {
+        (row.goal, row.covers) = goal_and_items(state, decision, entry);
+    }
     // The plan is new, and what the undo can bring back is the same.
     if let Some(old) = decision.redesign_of().and_then(|of| state.undoes(of)) {
         let leave_nothing = undo::leave_nothing(state, old);
@@ -68,13 +74,47 @@ fn entries<'s>(decision: &'s Decision, ruling: &Ruling) -> &'s [OptionRow] {
     option.map_or(&[], |option| &option.rows)
 }
 
+/// The task that the decision is about.
+fn subject<'s>(state: &'s State, decision: &Decision) -> Option<&'s Task> {
+    let DecisionSubject::Task { task_id } = decision.asked.subject.as_ref()?;
+    state.tasks.get(task_id)
+}
+
+/// The task whose work the rows of a redesign go on with (J10).
+fn original<'s>(state: &'s State, decision: &Decision) -> Option<&'s Task> {
+    let is_redesign = decision.asked.source == DecisionSource::Redesign;
+    subject(state, decision).filter(|_| is_redesign)
+}
+
+/// The goal that the row of the entry links: that of the original, or else the one that the
+/// entry names. It is maintenance when that goal takes no tasks, when it is of another repo and
+/// when nobody made it (F11-J39). In the goal of the subject the row covers what the subject
+/// covers, so nobody plans those items a second time.
+fn goal_and_items(
+    state: &State,
+    decision: &Decision,
+    entry: &OptionRow,
+) -> (Option<GoalId>, Vec<ItemId>) {
+    let named = || {
+        let RowGoal::Goal(name) = &entry.goal else {
+            return None;
+        };
+        let goal = state.goals.get(&name.parse().ok()?)?;
+        (goal.is_open() && goal.repo == decision.asked.repo).then_some(goal.goal_id)
+    };
+    let goal = match original(state, decision) {
+        Some(original) => state.open_goal(original),
+        None => named(),
+    };
+    let same = subject(state, decision).filter(|it| goal.is_some() && it.goal == goal);
+    (goal, same.map_or_else(Vec::new, |it| it.covers.clone()))
+}
+
 /// What each carried row gets (F2-J11, F2-J16, F2-J20). Its entry says the rest.
 fn template(state: &State, decision: &Decision, ruling: &Ruling) -> TaskCreated {
     let id = &decision.asked.decision_id;
-    let subject = decision.asked.subject.as_ref();
-    let subject = subject.and_then(|DecisionSubject::Task { task_id }| state.tasks.get(task_id));
-    // Its rows go on with the work of the original (J10).
-    let original = subject.filter(|_| decision.asked.source == DecisionSource::Redesign);
+    let subject = subject(state, decision);
+    let original = original(state, decision);
 
     let mut needs = vec![id.clone()];
     let mut rulings = vec![RulingRef {
@@ -99,9 +139,7 @@ fn template(state: &State, decision: &Decision, ruling: &Ruling) -> TaskCreated 
         title: String::new(),
         text: String::new(),
         kind: TaskKind::Worker,
-        // Nothing reads the goal that an entry names yet (F11-J39), so without an original
-        // the row is maintenance.
-        goal: original.and_then(|original| state.open_goal(original)),
+        goal: None,
         priority,
         footprint: Footprint::default(),
         required_tags: Tags::new(),
@@ -113,6 +151,8 @@ fn template(state: &State, decision: &Decision, ruling: &Ruling) -> TaskCreated 
         },
         fix_of: None,
         rulings,
+        covers: Vec::new(),
+        fault_of: original.and_then(|original| original.fault_of),
     }
 }
 

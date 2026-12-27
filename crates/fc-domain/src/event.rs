@@ -301,6 +301,15 @@ const UPCASTERS: &[Upcaster] = &[
             with_field(old, "rulings", Value::Array(Vec::new()))
         },
     },
+    // Flow 11: no v3 row was planned for a goal or came from an exit check.
+    Upcaster {
+        event_type: "task.created",
+        from_version: 3,
+        apply: |old| {
+            let old = with_field(old, "covers", Value::Array(Vec::new()));
+            with_field(old, "fault_of", Value::Null)
+        },
+    },
     // F4-J8: v1 had the scopes `hard` and `landing`, which v2 stores in the
     // same way. v3 added `repairs` (F4-J84). The version tells older code that
     // it cannot read the others.
@@ -400,7 +409,7 @@ catalogue! {
     Input    "goal.created"            v 1 => GoalCreated(GoalCreated),
     Input    "goal.changed"            v 1 => GoalChanged(GoalChanged),
     Input    "goal.withdrawn"          v 1 => GoalWithdrawn(GoalWithdrawn),
-    Input    "task.created"            v 3 => TaskCreated(TaskCreated),
+    Input    "task.created"            v 4 => TaskCreated(TaskCreated),
     Decision "task.dep_changed"        v 1 => TaskDepChanged(TaskDepChanged),
     Input    "task.drop_requested"     v 1 => TaskDropRequested(TaskDropRequested),
     Input    "task.priority_changed"   v 1 => TaskPriorityChanged(TaskPriorityChanged),

@@ -488,9 +488,54 @@ fn a_v2_row_repairs_nothing_and_comes_from_no_ruling() {
 
     assert_eq!(body, EventBody::TaskCreated(expected));
     let now = body.to_envelope();
-    assert_eq!(now.version, 3);
+    assert_eq!(now.version, 4);
     assert_eq!(now.payload["fix_of"], Value::Null);
     assert_eq!(now.payload["rulings"], json!([]));
+}
+
+/// Flow 11 §6.3 and §7.1.
+#[test]
+fn a_v3_row_covers_nothing_and_repairs_no_fault_of_a_goal() {
+    let mut old = row_v1(&json!([]));
+    old["fix_of"] = Value::Null;
+    old["rulings"] = json!([{"decision_id": "D-1", "ruling_no": 2}]);
+    old["goal"] = json!("GL-4");
+    let expected = TaskCreated {
+        goal: Some(GoalId(4)),
+        rulings: vec![RulingRef {
+            decision_id: "D-1".into(),
+            ruling_no: 2,
+        }],
+        ..task(3, Priority::P2)
+    };
+
+    let body = EventBody::from_envelope(stored("task.created", 3, old)).unwrap();
+
+    assert_eq!(body, EventBody::TaskCreated(expected));
+    let now = body.to_envelope();
+    assert_eq!(now.version, 4);
+    assert_eq!(now.payload["covers"], json!([]));
+    assert_eq!(now.payload["fault_of"], Value::Null);
+}
+
+#[test]
+fn a_row_is_stored_with_what_it_covers_and_with_the_goal_of_its_fault() {
+    let built = stored_row(TaskCreated {
+        goal: Some(GoalId(4)),
+        covers: vec![CriterionId(2).into(), "S-USER-3".into()],
+        source: TaskSource::FollowUp { parent: TaskId(1) },
+        ..task(3, Priority::P2)
+    });
+    let repairs = stored_row(TaskCreated {
+        fault_of: Some(GoalId(4)),
+        source: TaskSource::FollowUp { parent: TaskId(1) },
+        ..task(3, Priority::P2)
+    });
+
+    assert_eq!(built["covers"], json!(["a2", "S-USER-3"]));
+    assert_eq!(built["fault_of"], Value::Null);
+    assert_eq!(repairs["covers"], json!([]));
+    assert_eq!(repairs["fault_of"], json!("GL-4"));
 }
 
 /// `row` as the log keeps it, once it reads back as the same row.

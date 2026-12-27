@@ -11,8 +11,8 @@ use crate::decision::{
 };
 use crate::goal::{Criterion, ExitCheck, GoalSource, MilestoneState, Proceed, SpecItem};
 use crate::ids::{
-    AttemptRef, DecisionId, FindingId, GoalId, HostId, JobId, JudgmentId, MilestoneId, OptionId,
-    PoolId, PrRef, RepoName, RuntimeName, Size, SurgeryId, Tags, TaskId, Timestamp,
+    AttemptRef, DecisionId, FindingId, GoalId, HostId, ItemId, JobId, JudgmentId, MilestoneId,
+    OptionId, PoolId, PrRef, RepoName, RuntimeName, Size, SurgeryId, Tags, TaskId, Timestamp,
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
@@ -159,6 +159,11 @@ pub struct TaskCreated {
     pub fix_of: Option<FixOf>,
     /// The rulings that the row exists for (F2-J16).
     pub rulings: Vec<RulingRef>,
+    /// The items of `goal` that the row builds (flow 11 §6.2).
+    pub covers: Vec<ItemId>,
+    /// The goal whose exit check found the fault that the row repairs. It is no link to that
+    /// goal, which closed with the fault (F11-J19).
+    pub fault_of: Option<GoalId>,
 }
 
 /// The edge to `dep` moves to each task of `to`, since `dep` ended without

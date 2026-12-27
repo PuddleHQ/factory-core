@@ -81,6 +81,8 @@ fn bug_after(n: u64, surgery: u64, before: &str) -> EventBody {
         },
         fix_of: None,
         rulings: vec![],
+        covers: vec![],
+        fault_of: None,
     })
 }
 

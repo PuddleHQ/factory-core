@@ -79,6 +79,8 @@ impl Core {
             source: TaskSource::Cli,
             fix_of,
             rulings: vec![],
+            covers: vec![],
+            fault_of: None,
         }));
         let job = JobKind::from(kind);
         let task_id = TaskId(n);

@@ -231,6 +231,8 @@ async fn one_task_to_done() -> (Script, AttemptRef) {
         source: TaskSource::Cli,
         fix_of: None,
         rulings: Vec::new(),
+        covers: vec![],
+        fault_of: None,
     });
     assert_eq!(script.state.admit(&add), Ok(()));
     let dispatched = script.send(Actor::Driver, add).await;

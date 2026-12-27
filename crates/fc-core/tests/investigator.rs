@@ -56,6 +56,8 @@ fn task(n: u64) -> TaskCreated {
         source: TaskSource::Cli,
         fix_of: None,
         rulings: vec![],
+        covers: vec![],
+        fault_of: None,
     }
 }
 

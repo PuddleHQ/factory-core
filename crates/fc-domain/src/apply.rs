@@ -1371,6 +1371,8 @@ impl State {
             fix_of: e.fix_of.clone(),
             copy_of: None,
             rulings: e.rulings.clone(),
+            covers: e.covers.clone(),
+            fault_of: e.fault_of,
             ran_with: Vec::new(),
             state: TaskState::QUEUED,
             current_job: None,

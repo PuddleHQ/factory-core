@@ -6,7 +6,7 @@ use crate::brief::{Brief, LastFailure};
 use crate::decision::{Decision, Flag};
 use crate::goal::{Goal, Milestone};
 use crate::ids::{
-    AttemptRef, DecisionId, GoalId, HostId, JobId, JudgmentId, PoolId, PrRef, RepoName,
+    AttemptRef, DecisionId, GoalId, HostId, ItemId, JobId, JudgmentId, PoolId, PrRef, RepoName,
     RuntimeName, Size, Span, SurgeryId, Tags, TaskId, Timestamp,
 };
 use crate::knobs;
@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 66;
+pub const STATE_VERSION: u32 = 69;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -441,6 +441,10 @@ pub struct Task {
     pub copy_of: Option<TaskId>,
     /// The rulings that the row exists for (F2-J16).
     pub rulings: Vec<RulingRef>,
+    /// The items of `goal` that it builds.
+    pub covers: Vec<ItemId>,
+    /// The goal that closed with the fault which it repairs (F11-J19).
+    pub fault_of: Option<GoalId>,
     /// The rulings that a launch of the row followed: the one in force of each
     /// decision that it needed then (F2-J17).
     pub ran_with: Vec<RulingRef>,

@@ -4,6 +4,7 @@
 use super::page::{Page, TEXT_MAX};
 use crate::decision::{Decision, DecisionState, HeldFor, Hold, ReleaseOutcome, listed};
 use crate::edges::EdgeState;
+use crate::goal::Behind;
 use crate::ids::{TaskId, Timestamp};
 use crate::model::{TaskSource, TaskState, Until};
 use crate::rules::drafts;
@@ -107,10 +108,20 @@ impl Page<'_> {
                 format!("{first}. Draft {draft_no} {made}. {what_it_left}.")
             }
             _ if !is_as_it_was_left => return,
-            (ReleaseOutcome::Cycle, _) => format!(
-                "{id} waited for {task_id} first, and {task_id} came to wait for {id} itself. So \
-                 {id} is open again, with no new draft."
-            ),
+            (ReleaseOutcome::Cycle, _) => {
+                let why = match self.state.behind(task_id, id) {
+                    Some(Behind::Milestone(never)) => format!(
+                        ": it waits for {}. {}",
+                        never.milestone.milestone_id,
+                        never.in_words(id)
+                    ),
+                    Some(Behind::Itself) | None => String::new(),
+                };
+                format!(
+                    "{id} waited for {task_id} first, and {task_id} came to wait for {id} \
+                     itself{why}. So {id} is open again, with no new draft."
+                )
+            }
             (ReleaseOutcome::RulingReplaced, _) => format!(
                 "{id} waited for {task_id} first. {task_id} {}, and no single task has its work \
                  now. So {id} is open again, with no new draft.",

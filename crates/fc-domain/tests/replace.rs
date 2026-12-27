@@ -57,6 +57,8 @@ fn the_rows_of_the_undo_plan_come_first_and_wait_for_what_still_runs() {
         },
         fix_of: None,
         rulings: vec![],
+        covers: vec![],
+        fault_of: None,
     };
     let made = created(&decisions);
     assert_eq!(

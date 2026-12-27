@@ -907,6 +907,8 @@ async fn a_deferral_is_recorded_once_and_a_task_that_cannot_be_waited_for_is_ref
             source: TaskSource::Cli,
             fix_of: None,
             rulings: vec![],
+            covers: vec![],
+            fault_of: None,
         });
         let core = Core::on(&[open(), vec![row]].concat()).await;
         let before = core.last_seq();

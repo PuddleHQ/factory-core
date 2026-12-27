@@ -1233,6 +1233,8 @@ async fn a_task_is_created_with_the_next_id_once_per_key() {
                 source: TaskSource::Cli,
                 fix_of: None,
                 rulings: Vec::new(),
+                covers: vec![],
+                fault_of: None,
             })
         )
     );
@@ -1735,6 +1737,8 @@ fn creates_the_first_row_on_a_tick(
             source: TaskSource::Cli,
             fix_of: None,
             rulings: Vec::new(),
+            covers: vec![],
+            fault_of: None,
         });
         state.apply(&Event {
             seq: state.last_seq + 1,
@@ -3388,6 +3392,8 @@ async fn a_long_queue_is_cut_so_that_a_client_takes_the_answer() {
             source: TaskSource::Cli,
             fix_of: None,
             rulings: Vec::new(),
+            covers: vec![],
+            fault_of: None,
         })
     };
     let mut log: Vec<EventBody> = (1..=504).map(created).collect();
