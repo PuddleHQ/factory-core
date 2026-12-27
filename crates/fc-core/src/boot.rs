@@ -61,18 +61,28 @@ pub async fn connect(url: &str) -> Result<Store, StoreError> {
     }
 }
 
-/// `factory-core forget-projection` (F8-J12). It waits for nothing: a person stops the
-/// core first.
+/// `factory-core forget-projection` (F8-J12). It does not wait for the end of a core: a
+/// person stops it first.
 ///
 /// # Errors
 ///
-/// While a core holds the database, and when Postgres does not answer.
+/// While a core holds the database, when no core could boot afterwards, and when
+/// Postgres does not answer.
 pub async fn forget_projection(url: &str) -> Result<(), crate::Error> {
     let tried = tokio::time::timeout(ANSWER_WITHIN, Store::connect_as_core(url)).await;
-    let store = tried
-        .map_err(|_| format!("Postgres gives no answer in {} s", ANSWER_WITHIN.as_secs()))?
+    let mut store = tried
+        .map_err(|_| {
+            let secs = ANSWER_WITHIN.as_secs();
+            format!("nothing is deleted: Postgres gives no answer in {secs} s")
+        })?
         .map_err(|error| format!("nothing is deleted: {error}"))?;
-    let (forgotten, last) = store.forget_projections().await?;
+    store.on_fold(Box::new(|events| {
+        crate::diag(format_args!(
+            "first it folds the log of {events} events, as the next boot will. A long log takes \
+             minutes"
+        ));
+    }));
+    let (forgotten, last) = store.forget_projections(ANSWER_WITHIN).await?;
     for (name, seq) in &forgotten {
         crate::say(&format!("deleted {name}, the state at event {seq}"));
     }

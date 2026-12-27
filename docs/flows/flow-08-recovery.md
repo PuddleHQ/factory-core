@@ -413,6 +413,7 @@ repository and must not touch the running factory. So does the prompt of each ro
 that bug, a follow-up or a row of an option, over any number of steps, and that of a repair of its
 pull request. An ordinary row is such a row too, once that bug ended as a duplicate of it, or once a
 question of that bug closed as a duplicate of the one that the row came from.
+A run that is at work then reads it only in its next prompt.
 Such a row has a text of its own and no word on the surgery. The task that the runs on
 the bug and the reviewer read names each surgery for the fault, the newest first, and how far it is.
 When the surgeries are too long together, each is cut. Only above about 100 of them the oldest are
@@ -501,8 +502,8 @@ itself, it opens the PR and puts it in GitHub's merge queue. The required checks
 GitHub and needs no help from the core. `review` does not: the core posts it only
 for its own PRs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)). For its
 own PR the driver starts an independent reviewer, never the session that wrote the
-change, and posts the verdict with `scripts/post-review-status.sh` (**judgment**,
-F8-J10).
+change, and posts the verdict with `scripts/post-review-status.sh`, on the head and,
+with `--queue`, on the commit that the queue tests (**judgment**, F8-J10).
 
 - **The lander does not handle these PRs.** They have no task and no landing
   record, so the core neither arms nor disarms them, and the pre-checks of
@@ -562,8 +563,15 @@ driver runs `factory-core forget-projection --config <f>` before it starts the c
 damaged projection cannot survive the repair (**judgment**, F8-J12). The command deletes the rows
 of `projection` and nothing else, that of each version, because the driver can start another
 binary next. A core that runs would write its state back at its next pass, so the command is
-refused while one holds the database, and waits for nothing. It says at which event the log ends:
+refused while one holds the database. The stored state can also be the one thing that still lets a
+core boot. So the command refuses a restored database and a schema of a newer version, and it folds the
+log once before it deletes. When an event does not decode, it names that event and deletes nothing. All
+of it is one transaction. Another session that holds a lock, such as a `psql` with an open
+transaction, ends it after 10 s. Each error says that nothing is deleted. Only when the answer
+to the commit is lost does it say that nobody knows. It also says at which event the log ends:
 a driver who has the URL of another database sees it there. Run a second time it changes nothing.
+
+A boot that folds the log says so first, with the number of events, because a long log takes minutes.
 
 **Record it afterwards** (confirmed). As soon as the core takes commands, the
 driver runs `core surgery open --direct` with the start and end time, the steps,
@@ -576,7 +584,9 @@ What the record takes (**judgment**, F8-J26):
 - Each part is needed, and `--tried` is not, because a core that takes no commands leaves no
   ordinary action to try. A time without its offset from UTC is refused, and so is an end in the
   future. When there is no dump, `--dump` says why.
-- One repair can end several crash loops, so `--crash-loop` can be given more than once.
+- One repair can end several crash loops, so `--crash-loop` can be given more than once. A crash loop
+  stays with its first surgery. A second one that names it is taken, because a person can have more
+  to tell, and the answer names the first surgery and its bug.
 - The run on the bug reads the steps, the versions and what changed in the store. It does not read
   where the dump is: the path can have the name of a person in it, and a run must not open a dump.
 - The version is what the person writes, for example a commit. `core.booted` does not tell two builds
@@ -853,7 +863,9 @@ backoff, relaunched fresh (**judgment**, F8-J10).
 - **F8-J11** — the test for a core that takes no commands, the repair order, and
   the database role.
 - **F8-J12** — a rebuild from the events at the first boot after a direct
-  repair.
+  repair, and what the command for it refuses (§8). It folds the log itself, which doubles the time.
+  Rejected: to delete first and let the boot find out, because the driver then has a core that does
+  not boot in place of one that did.
 - **F8-J13** — the dump's schedule and age limit, and the restore with an id floor. The
   place was confirmed on 2026-12-22.
 - **F8-J14** — a restored core replaces every active job of the dump with a new one
@@ -898,7 +910,9 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   commit, because the lines about a landing are of no use without it.
 - **F8-J26**: what `core surgery open --direct` takes and what the run on the bug reads of it (§8). The
   state keeps the boots of the last 24 h by the clock of the events, and at most 50, because a crash
-  loop makes hundreds and the state is written whole at each pass (§13).
+  loop makes hundreds and the state is written whole at each pass (§13). A crash loop that has a
+  surgery can be named again, and the answer says so. Rejected: a refusal, because the core cannot
+  tell whether the second person has something new.
 
 ## 13. UI view
 

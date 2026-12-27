@@ -617,67 +617,81 @@ fn a_follow_up_of_the_bug_began_with_the_surgery_and_ordinary_work_did_not() {
     assert_eq!(began, [false, true, false, true, true]);
 }
 
-/// An ordinary row can get the work of a surgery: its bug ends as a duplicate of the row,
-/// or the question of its bug as a duplicate of the one that the row came from.
-#[test]
-fn a_row_that_takes_the_work_of_the_bug_as_a_duplicate_began_with_the_surgery() {
-    let ordinary = || {
-        let mut sim = Sim::ready();
-        sim.input(EventBody::TaskCreated(task(1, Priority::P2)));
-        sim
-    };
-    let began = |sim: &Sim, n| sim.state.began_with_a_surgery(&sim.state.tasks[&TaskId(n)]);
-    let duplicate_of = |sim: &mut Sim, n, of| {
-        let reason = DropReason::DuplicateOf {
-            task_id: TaskId(of),
-        };
-        let from = sim.task_state(n);
-        let ended = changed(
-            n,
-            from,
-            TaskState::Dropped { reason },
-            TransitionCause::Hold,
-        );
-        sim.input(ended);
-    };
+fn with_an_ordinary_task() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(EventBody::TaskCreated(task(1, Priority::P2)));
+    sim
+}
 
-    let mut sim = ordinary();
-    open(&mut sim, None);
-    assert!(!began(&sim, 1));
-    duplicate_of(&mut sim, 2, 1);
-    assert!(began(&sim, 1));
+/// An ordinary row can get the work of a surgery, when its bug ends as a duplicate of
+/// the row.
+#[test]
+fn a_row_whose_duplicate_was_the_bug_began_with_the_surgery() {
+    let began = |sim: &Sim, n| sim.state.began_with_a_surgery(&sim.state.tasks[&TaskId(n)]);
+    let dropped = |sim: &mut Sim, n, reason| {
+        let from = sim.task_state(n);
+        let to = TaskState::Dropped { reason };
+        sim.input(changed(n, from, to, TransitionCause::Hold));
+    };
+    let duplicate_of = |n| DropReason::DuplicateOf { task_id: TaskId(n) };
+    for (reason, expected) in [
+        (duplicate_of(1), true),
+        (duplicate_of(3), false),
+        (DropReason::User, false),
+        (DropReason::PrClosed, false),
+    ] {
+        let mut sim = with_an_ordinary_task();
+        open(&mut sim, None);
+        sim.input(EventBody::TaskCreated(task(3, Priority::P2)));
+        assert!(!began(&sim, 1));
+        dropped(&mut sim, 2, reason.clone());
+        assert_eq!(began(&sim, 1), expected, "{reason:?}");
+    }
 
     // A log can have a ring of two. The walk ends, and finds no surgery in it.
-    let mut sim = ordinary();
+    let mut sim = with_an_ordinary_task();
     sim.input(EventBody::TaskCreated(task(2, Priority::P2)));
-    duplicate_of(&mut sim, 2, 1);
-    duplicate_of(&mut sim, 1, 2);
+    dropped(&mut sim, 2, duplicate_of(1));
+    dropped(&mut sim, 1, duplicate_of(2));
     assert!(!began(&sim, 1));
+}
 
-    let mut sim = ordinary();
+/// The same when a question of the bug closes as a duplicate of the one that a row came
+/// from, over any number of steps.
+#[test]
+fn a_row_of_an_answer_that_the_bug_waited_for_too_began_with_the_surgery() {
+    let began = |sim: &Sim, n| sim.state.began_with_a_surgery(&sim.state.tasks[&TaskId(n)]);
+    let mut sim = with_an_ordinary_task();
     open(&mut sim, None);
-    let about = |id, n| {
-        let subject = Some(DecisionSubject::Task { task_id: TaskId(n) });
-        EventBody::DecisionRaised(DecisionRaised {
-            subject,
+    for (id, about) in [("D-1", 1), ("D-2", 1), ("D-3", 2)] {
+        let subject = DecisionSubject::Task {
+            task_id: TaskId(about),
+        };
+        sim.input(EventBody::DecisionRaised(DecisionRaised {
+            subject: Some(subject),
             ..question(id)
-        })
+        }));
+    }
+    let of_the_option = TaskSource::Decision {
+        decision_id: "D-1".into(),
+        option_id: "A".into(),
     };
-    sim.input(about("D-1", 1));
-    sim.input(about("D-2", 2));
-    let of_the_answer = |n, id: &str| {
-        EventBody::TaskCreated(TaskCreated {
-            source: TaskSource::Decision {
-                decision_id: id.into(),
-                option_id: "A".into(),
-            },
+    let of_a_steer = TaskSource::Steer {
+        decision_id: "D-1".into(),
+    };
+    for (n, source) in [(3, of_the_option), (4, of_a_steer)] {
+        sim.input(EventBody::TaskCreated(TaskCreated {
+            source,
             ..task(n, Priority::P2)
-        })
-    };
-    sim.input(of_the_answer(3, "D-1"));
-    assert!(!began(&sim, 3));
+        }));
+    }
+
+    sim.input(superseded("D-3", "D-2"));
+    let before = [3, 4].map(|n| began(&sim, n));
     sim.input(superseded("D-2", "D-1"));
-    assert!(began(&sim, 3));
+
+    assert_eq!(before, [false, false]);
+    assert_eq!([3, 4].map(|n| began(&sim, n)), [true, true]);
     assert!(!began(&sim, 1), "it asked, and gets none of the work");
 }
 

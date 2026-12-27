@@ -4312,6 +4312,35 @@ fn first_boot(core: &Core) -> pb::BootStatus {
     }
 }
 
+/// The state keeps the last 50, so at 50 there can have been more.
+#[tokio::test]
+async fn the_status_says_when_its_list_of_boots_is_full() {
+    let core = core_that_files_on(None).await;
+    let boot = core.writer.state().boot.clone().unwrap();
+    let booted = |n: usize| {
+        EventBody::CoreBooted(CoreBooted {
+            core_version: boot.core_version.clone(),
+            boot_id: format!("boot-{n}"),
+            at: boot.at,
+            config: CoreConfig::default(),
+            rules_version: boot.rules_version,
+        })
+    };
+    let listed = async || {
+        let status = core.status().await;
+        (status.boots.len(), status.more_boots)
+    };
+
+    for n in 2..50 {
+        core.submit(booted(n)).await;
+    }
+    assert_eq!(listed().await, (49, false));
+    for n in 50..52 {
+        core.submit(booted(n)).await;
+        assert_eq!(listed().await, (50, true));
+    }
+}
+
 fn whole_second(at: Timestamp) -> String {
     let whole = Timestamp(at.0 / 1_000 * 1_000);
     proto_time(whole).to_string()
@@ -4405,6 +4434,7 @@ async fn a_surgery_is_opened_once_per_key_and_added_to_the_bug_that_it_names() {
         duplicate,
         surgery_id: id.into(),
         bug_task: "T-2".into(),
+        repaired_before: vec![],
     };
     let [s1, s2] = [core.recorded("s1").await, core.recorded("s2").await];
     assert_eq!(
@@ -4502,19 +4532,22 @@ fn by_hand() -> pb::DirectRepair {
     }
 }
 
+fn crash_loop(failed_at: i64) -> EventBody {
+    EventBody::CoreCrashLooped(CoreCrashLooped {
+        failed_at: Timestamp(failed_at),
+        core_version: "0.1.0".into(),
+        exit_status: "70".into(),
+        journal_tail: String::new(),
+    })
+}
+
 /// Flow 8 §8. It is recorded afterwards, so there can be nothing that was tried before.
 #[tokio::test]
 async fn a_repair_by_hand_is_recorded_with_what_was_done() {
     let core = core_that_files_on(Some("acme/widgets")).await;
     core.ready().await;
     for failed_at in [7, 5, 6] {
-        let crash_loop = CoreCrashLooped {
-            failed_at: Timestamp(failed_at),
-            core_version: "0.1.0".into(),
-            exit_status: "70".into(),
-            journal_tail: String::new(),
-        };
-        core.submit(EventBody::CoreCrashLooped(crash_loop)).await;
+        core.submit(crash_loop(failed_at)).await;
     }
     let direct = pb::SurgeryOpenRequest {
         tried: String::new(),
@@ -4559,6 +4592,41 @@ async fn a_repair_by_hand_is_recorded_with_what_was_done() {
     let status = core.status().await;
     assert!(status.alerts.iter().all(|a| a.kind != "repair-unrecorded"));
     assert_eq!(status.surgeries[0].repaired, shown);
+}
+
+/// A second surgery on a crash loop files a second bug, and the answer says so. The first
+/// one keeps the crash loop.
+#[tokio::test]
+async fn a_crash_loop_that_has_a_surgery_already_is_told() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    for failed_at in [5, 6] {
+        core.submit(crash_loop(failed_at)).await;
+    }
+    let of = |key, crash_loops| pb::SurgeryOpenRequest {
+        crash_loops,
+        ..surgery(key)
+    };
+
+    let first = core.open(of("s1", vec![5])).await.unwrap();
+    let second = core.open(of("s2", vec![6, 5])).await.unwrap();
+    let [first_again, second_again] = [
+        core.open(of("s1", vec![5])).await.unwrap(),
+        core.open(of("s2", vec![6, 5])).await.unwrap(),
+    ];
+
+    let before = pb::RepairedBefore {
+        crash_loop: 5,
+        surgery_id: "S-1".into(),
+        bug_task: first.bug_task.clone(),
+    };
+    assert_ne!(first.bug_task, second.bug_task);
+    assert_eq!(
+        (first.repaired_before, first_again.repaired_before),
+        (vec![], vec![])
+    );
+    assert_eq!(second.repaired_before, [before]);
+    assert_eq!(second_again.repaired_before, second.repaired_before);
 }
 
 type Change = fn(&mut pb::DirectRepair);

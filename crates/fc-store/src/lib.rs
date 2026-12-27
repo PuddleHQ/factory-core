@@ -7,12 +7,14 @@
 
 mod deep;
 mod export;
+mod forget;
 mod limit;
 mod nul;
 mod restore;
 mod schema;
 
 pub use export::{Export, client_env, database_of};
+pub use forget::{ForgetError, OnFold};
 pub use limit::ANSWER_WITHIN;
 pub use restore::{DatabaseName, Failed, Made, Server, drop_statement};
 
@@ -50,7 +52,10 @@ pub enum StoreError {
     #[error("the database URL names no host")]
     NoHost,
     /// Only from [`Store::connect_as_core`].
-    #[error("another core holds this database, {holder}")]
+    #[error(
+        "another core holds this database, {holder}. Its process in Postgres is only a \
+         connection: stop the core itself, and do not end that process"
+    )]
     AnotherCore { holder: String },
     #[error(
         "the database has schema {found}, and this version knows schema {known} at most: \
@@ -221,6 +226,13 @@ async fn events_to(db: &impl GenericClient, to: u64) -> Result<Vec<Event>, Store
         .collect()
 }
 
+/// The last event of the log.
+async fn log_seq(db: &impl GenericClient) -> Result<u64, StoreError> {
+    let last = "select coalesce(max(seq), 0) from events";
+    let last: i64 = db.query_one(last, &[]).await?.get(0);
+    Ok(u64::try_from(last)?)
+}
+
 async fn projection(db: &impl GenericClient) -> Result<Option<(u64, State)>, StoreError> {
     let row = db
         .query_opt(
@@ -259,10 +271,7 @@ pub async fn append(
     {
         return Ok(Appended::Duplicate(first));
     }
-    let log_seq = tx
-        .query_one("select coalesce(max(seq), 0) from events", &[])
-        .await?;
-    let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
+    let log_seq = log_seq(tx).await?;
     let appended = 1 + decisions.len() as u64;
     if after.last_seq != log_seq + appended {
         let state_seq = after.last_seq.saturating_sub(appended);
@@ -399,6 +408,7 @@ pub struct Store {
     ended: mpsc::Receiver<tokio_postgres::Error>,
     before_commit: Option<BeforeCommit>,
     on_wait: Option<OnWait>,
+    on_fold: Option<OnFold>,
     step: Step,
     answer_within: Duration,
 }
@@ -496,6 +506,7 @@ impl Store {
             ended,
             before_commit: None,
             on_wait: None,
+            on_fold: None,
             step: fc_domain::step,
             answer_within: ANSWER_WITHIN,
         })
@@ -611,32 +622,11 @@ impl Store {
             tx.batch_execute("lock table events in row share mode")
                 .await?;
         }
-        let log_seq = tx
-            .query_one("select coalesce(max(seq), 0) from events", &[])
-            .await?;
-        let log_seq = u64::try_from(log_seq.get::<_, i64>(0))?;
+        let log_seq = log_seq(&tx).await?;
         match projection(&tx).await? {
             Some((seq, state)) if seq == log_seq => Ok(state),
-            _ => Ok(fc_domain::replay::fold(&events_to(&tx, u64::MAX).await?)),
+            _ => forget::folded(&tx, log_seq, self.on_fold.as_ref()).await,
         }
-    }
-
-    /// Deletes every stored state, so that the next start folds the log, whatever its
-    /// version is (F8-J12). Only on a store of [`Store::connect_as_core`]: a core that
-    /// runs would write its state back at its next pass. Returns the name of each and the
-    /// event at which it stood, and the last event of the log.
-    pub async fn forget_projections(&self) -> Result<(Vec<(String, u64)>, u64), StoreError> {
-        let forgotten = self
-            .client
-            .query("delete from projection returning name, seq", &[])
-            .await?;
-        let forgotten: Result<Vec<_>, StoreError> = forgotten
-            .iter()
-            .map(|row| Ok((row.get(0), u64::try_from(row.get::<_, i64>(1))?)))
-            .collect();
-        let last = "select coalesce(max(seq), 0) from events";
-        let last: i64 = self.client.query_one(last, &[]).await?.get(0);
-        Ok((forgotten?, u64::try_from(last)?))
     }
 
     /// The writer's pass for one input, in one transaction: a `tick.clock`

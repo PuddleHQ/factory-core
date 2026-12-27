@@ -943,7 +943,9 @@ async fn one_core_holds_a_database_until_its_connection_ends() {
         (refused.to_string(), refused.refuses_the_connection()),
         (
             format!(
-                "another core holds this database, with process {pid} of Postgres since {}Z",
+                "another core holds this database, with process {pid} of Postgres since {}Z. Its \
+                 process in Postgres is only a connection: stop the core itself, and do not end \
+                 that process",
                 since.replace(' ', "T")
             ),
             false

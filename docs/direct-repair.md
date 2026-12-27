@@ -6,34 +6,53 @@ an instance that `tools/dev-live.sh` runs. When the core gets its systemd units,
 start, stop and read the log change.
 
 Do the steps in their order. Stop at the first one after which the core boots and ticks, and go to
-[step 7](#7-record-it).
+[step 7](#7-record-it). When none helps, go to [step 8](#8-when-nothing-helps).
 
 ## Is this the right page?
 
-Run everything from the folder of the instance, the one that has `.local/live`, in one shell:
+Run everything from the folder of the instance, the one that has `.local/live`:
 
 ```sh
-live=$PWD/.local/live; cfg=$live/core.toml; bin=$PWD/target/debug
 tools/dev-live.sh cli status | grep '^last event'
-tail -n 20 "$live/core.log"
+tail -n 20 .local/live/core.log
 ```
+
+Take the first row that fits:
 
 | what you see | what to do |
 |---|---|
 | The status answers | This page is not for you. The core takes commands: [flow 8 §7](flows/flow-08-recovery.md#7-the-drivers-path-when-something-is-stuck) |
-| `the boot waits for Postgres` | Only Postgres is down. Run `tools/dev-live.sh postgres`. The core goes on by itself |
-| `another core holds this database` | A second core runs. The line names its process. End the one that should not run |
+| `another core holds this database`, also behind `the boot waits for Postgres` | A second core runs: [two cores](#two-cores) |
+| `the boot waits for Postgres` | Only Postgres is down. Run `tools/dev-live.sh postgres`. The core goes on by itself. If it does not, `database_url` can be wrong: go on with step 1 |
 | `waits in the migration of the schema` | A dump or another session holds a lock. Wait until it ends |
 | `keep: it ended with ... and stays down` | A crash loop. Go on with step 1 |
 | `core: transport error` from the status, and another last line in the log | Go on with step 1 |
 
+### Two cores
+
+```sh
+pgrep -af 'factory-core run'
+```
+
+Each line has the folder of its core. Find the wrong one, go to its folder, and run
+`tools/dev-live.sh stop core` there. The right one goes on by itself within half a minute.
+
+**Do not end the process of Postgres that the log names.** It is only the connection of a core. That core
+starts again and can take the database first, so the right one can be the one that stays out.
+
 ## 1. Stop the core
 
 ```sh
-date -u +%FT%TZ                      # note it: the start of the repair
+cat >.local/live/repair.sh <<EOF
+live="$PWD/.local/live"; cfg="$PWD/.local/live/core.toml"; bin="$PWD/target/debug"
+stamp=$(date -u +%Y%m%dT%H%M%SZ); started=$(date -u +%FT%TZ)
+EOF
+. .local/live/repair.sh
 tools/dev-live.sh stop core          # with the word `core`
 ```
 
+- **Write that file once for a repair, and load it in each new shell** with `. .local/live/repair.sh`. An
+  agent has a new shell for each call. The names and the two times in it are used below.
 - **Without the word `core` it stops Postgres and the daemon too**, and the daemon has the running
   jobs.
 - `keep` starts a core again 5 s after it ended. Without this step it does that in the middle of your
@@ -45,21 +64,35 @@ tools/dev-live.sh stop core          # with the word `core`
 No later step starts without the dump.
 
 ```sh
-stamp=$(date -u +%Y%m%dT%H%M%SZ)
+df -h "$live" /tmp                                        # 1 GB free, or make room first
+grep '^database_url' "$cfg" | grep -cF "\"$(cat "$live/pg/url")\""     # 1, or the URL is wrong
+cp -p "$cfg" "$cfg.$stamp"                                # before you edit it
 cp -p "$live/core.log" "$live/core.log.$stamp"
 cp -p "$bin/factory-core" "$live/factory-core.$stamp"     # a build overwrites it
 "$bin/factory-core" dump --config "$cfg"; echo "exit $?"
 ```
 
-- **`has no [backup] section`**: add one at the end of `core.toml`. Take a folder on another disk, and
-  make it first. An older binary refuses a config with this section.
+- **The disk is full**: the folder `target/` of another checkout can go. **Never delete anything in
+  `pg/data`**, also not a file that looks like a log. Those are the database.
+- **`has no [backup] section`**: add one at the end of `core.toml`, and make its folder first. The user has
+  yet to choose the folder (question 6 in [STATUS.md](../STATUS.md)). Until then take this one, which no
+  other account can read, and tell the user. It is on the same disk, so the loss of that disk takes the
+  database and the dump. An older binary refuses a config with this section.
+
+  ```sh
+  install -d -m 700 ~/.local/share/factory-core/dumps
+  ls -d ~/.theseus/postgresql/*/bin
+  ```
 
   ```toml
   [backup]
-  dir = "/<a folder on another disk>"
+  dir = "/<home>/.local/share/factory-core/dumps"
   pg_bin = "/<home>/.theseus/postgresql/<version>/bin"
   ```
 
+- **The `grep` says 0, or the dump says `relation "events" does not exist`**: `database_url` in `core.toml`
+  names another database. The right one is in `$live/pg/url`. Correct it, then make the dump. That can be
+  the whole fault. With the wrong one, this page would dump and repair the database of another factory.
 - **`parsing ...: line N`**: `core.toml` is broken, and that alone keeps a core down. Repair the line
   first, then make the dump.
 - **Exit 1, and a line that says `dumped`**: there is a dump, and the store has a hole or a changed
@@ -91,17 +124,25 @@ psql "$(cat "$live/pg/url")" -Atc \
 
 ## 3. Repair the environment
 
+**Read the last lines before `keep:`.** If they name a setting, correct it in `core.toml`. The dump and
+the check below do not find a wrong setting: they do not use it.
+
 ```sh
-df -h "$live" /tmp                   # a full disk
-ss -ltnp | grep -E ':(7443|54329) '  # who has the ports of the core and of Postgres
+grep -v '^keep:' "$live/core.log" | tail -n 3
+ss -ltnp | grep -E ':(7443|54329) '
 "$bin/fc-dev" replay-check --url-file "$live/pg/url"   # reads the log and changes nothing
 ```
 
+- **`ss` has one line now**, with `:54329` and `postgres`. Without it Postgres is down: run
+  `tools/dev-live.sh postgres`. A line with `:7443` is a program that has the port of the core:
+  `users:` names it, and the log says `Address already in use`.
 - **The check names an event that does not decode**: the fault is in the code or in the version, and no
   start helps. Go to step 4 or 5.
 - **`the stored projection differs from the state the events rebuild`**: the stored state is damaged.
   `forget-projection` repairs that, and it is a part of each start below. After it the check says
   `no projection is stored` until the core has booted, and that is right.
+- **`FAILED: the decisions after input <n> diverge`**: the rules decide something else today than the log
+  has. A core boots on such a log, so this is not why it is down. Note it for step 7.
 - **Do not delete the files in `tls/`.** The core would make a new CA, and no daemon trusts it.
 
 Then [start the core](#start-the-core).
@@ -113,18 +154,36 @@ Do this after each of the steps 3 to 6:
 ```sh
 "$bin/factory-core" forget-projection --config "$cfg"
 tools/dev-live.sh core
-tail -f "$live/core.log"             # until `listening on`; end it with Ctrl-C
-tools/dev-live.sh cli status | grep '^last event'; sleep 40; tools/dev-live.sh cli status | grep '^last event'
+for i in $(seq 50); do tools/dev-live.sh cli status 2>/dev/null | grep '^last event' && break; sleep 2; done
+tail -n 3 "$live/core.log"
+sleep 40; tools/dev-live.sh cli status | grep '^last event'
 ```
+
+The loop ends when the core answers, or after 100 s. Run the loop again while the last line of the log says
+that the boot folds.
 
 - `forget-projection` deletes the stored state, and the boot makes it again from the log. A damaged
   state would survive the repair without it. It deletes no event.
-- **Compare the last event that it prints with the one in the name of the dump.** A lower number means
-  that `database_url` names another database, where the core would boot as an empty factory. Correct the
-  URL before you start anything.
-- **`another core holds this database`**: a core still runs. If you have just stopped it, run the
-  command again.
-- The boot says nothing while it folds the log.
+- **Both fold the whole log, and say first how many events it has. Do not stop them.** With the debug
+  build that `tools/dev-live.sh` runs, count on up to a minute for each 100,000 events, for each of the two.
+- **`forget-projection` says at which event the log ends. Compare that with `events in all` of the check in
+  step 3**, which reads `$live/pg/url` and not `core.toml`. Another number means that `database_url` names
+  another database, where the core would boot as another factory. Correct the URL before you start anything.
+- **`nothing is deleted`**: the stored state is as it was, and the rest of the line says why.
+  - `another core holds this database`: a core still runs. If you have just stopped it, run the
+    command again.
+  - `stored event <n> does not decode`: this binary cannot make the state from the log. Go to step 4
+    or 5. A core that still has its stored state can boot all the same, so do not delete that by hand.
+  - `another session of Postgres holds a lock`: somebody left a transaction open. This names it, and
+    the end of that session ends the lock:
+
+    ```sh
+    psql "$(cat "$live/pg/url")" -c \
+      "select pid, application_name, state, query from pg_stat_activity where state like 'idle in%'"
+    ```
+
+  - `this database was restored`: go to [step 6](#6-repair-the-store).
+- **`nobody knows whether the stored state is deleted`**: run the command again.
 - The core ticks when the second number after `last event` is higher than the first. A core that
   answers and does not tick is not repaired.
 - `tools/dev-live.sh cli status` lists the boots of the last 24 h. One that is a minute old, and that
@@ -154,15 +213,12 @@ cargo build --manifest-path ../factory-core-before/Cargo.toml -p fc-core -p fc-c
   from before #185 none with `surgery.opened`. Go to step 5.
 - **`FAILED: the log has events and no projection is stored`** is no hindrance: the state that is stored
   belongs to the newer version. The check has read every event, and that is what you need to know.
-- A line that says that the rules decide something else now is no hindrance either. The other version
-  decided it.
+- **`FAILED: the decisions after input <n> diverge`** is no hindrance either. The other version decided it.
 
-Then take out of `core.toml` what the old binary does not know, and put it in place:
+Then copy `core.toml` as the new version has it, and take out of it what the old binary does not know:
 
 ```sh
-cp -p "$cfg" "$cfg.$stamp"
-"$bin/factory-core" forget-projection --config "$cfg"    # the old binary may not have the command
-install -m 755 ../factory-core-before/target/debug/{factory-core,core,fc-dev} "$bin/"
+cp -p "$cfg" "$cfg.new"
 ```
 
 | the binary is from before | take out |
@@ -172,16 +228,43 @@ install -m 755 ../factory-core-before/target/debug/{factory-core,core,fc-dev} "$
 | the marker of a crash loop (#191) | `state_dir` |
 | the page (#197) | the section `[page]` |
 
-A core that finds a key that it does not know names its line and does not start, so a key that you
-forget costs one start. Start the core as [above](#start-the-core), without `forget-projection` when the
-old binary does not have it. Put the keys back when a newer binary runs.
+A binary that finds a key that it does not know names its line and does nothing, so a key that you
+forget costs one try. Delete the stored state, and put the old binary in place:
+
+```sh
+../factory-core-before/target/debug/factory-core forget-projection --config "$cfg"
+install -m 755 ../factory-core-before/target/debug/{factory-core,core,fc-dev} "$bin/"
+```
+
+- **Use the command of the old binary.** The new one folds the log with its own code, and deletes nothing
+  when that is where the fault is.
+- **`unrecognized subcommand`**: the old binary is from before #200. Run the command of the new one, before
+  the `install` and with the new `core.toml`: `"$bin/factory-core" forget-projection --config "$cfg.new"`.
+  If that deletes nothing, go on without it.
+
+Then start the core as [above](#start-the-core), without its first line. Put the keys back when a newer
+binary runs.
 
 ## 5. Fix the code
 
-The pull request goes through the merge queue and the required checks. `gates` runs without the core.
-The driver has the change reviewed and posts `review`
-([flow 8 §7.3](flows/flow-08-recovery.md#73-a-code-fix-while-the-core-runs)). Then, on the merged
-commit:
+The pull request goes through the merge queue, and needs two checks: `gates`, which runs without the core,
+and `review`. An agent that did not write the change reviews it
+([flow 8 §7.3](flows/flow-08-recovery.md#73-a-code-fix-while-the-core-runs)). After a pass:
+
+```sh
+scripts/post-review-status.sh <head> success '<the verdict in one line>'
+gh pr merge <n> --auto --match-head-commit <head>
+scripts/post-review-status.sh --queue <n> success '<the same verdict>'
+```
+
+- `<head>` is the whole commit id that was reviewed.
+- **The third line is needed too.** The queue tests a commit of its own, and without `review` on that one the
+  pull request never lands. The command says `is not in the merge queue` until `gates` has passed on the
+  head. Run it again until it says `review: success on ...`.
+- The queue makes a new commit when a pull request in front of this one falls out. Then run the third line
+  again. `gh pr view <n> --json state` says `MERGED` at the end.
+
+Then, on the merged commit:
 
 ```sh
 git pull --ff-only
@@ -209,10 +292,11 @@ Do it only to look at the data, change nothing else, and bring it to the user.
 The core takes commands again. Record the repair now: without the record nobody looks for the cause.
 
 ```sh
+echo "ended=$(date -u +%FT%TZ)" >>"$live/repair.sh"; . "$live/repair.sh"     # once
 tools/dev-live.sh cli status         # the alerts `repair-unrecorded` have the numbers of the crash loops
 tools/dev-live.sh cli surgery open --direct \
   --reason '<what was wrong>' \
-  --started <the time of step 1> --ended "$(date -u +%FT%TZ)" \
+  --started "$started" --ended "$ended" \
   --step '<the first thing that you did>' --step '<the second>' \
   --from-version <commit> --to-version <commit> \
   --store-change projection-rebuilt \
@@ -221,10 +305,13 @@ tools/dev-live.sh cli surgery open --direct \
 tools/dev-live.sh cli surgery close <S-n> --outcome resolved
 ```
 
+- **When no answer comes, run the same command again with `--idem-key <the key that it printed>`.** With a new
+  key it files a second bug. That is why `$ended` is set once: another time under the same key is refused.
 - **A time needs its offset**, as `Z` or `+01:00`. A time of your clock with a `Z` behind it is an hour
   or two wrong, and is refused only when it lies in the future.
 - `--store-change` is `projection-rebuilt` when you ran `forget-projection`, else `none`.
 - Give `--crash-loop` once for each alert that this repair is for, and leave it out when there is none.
+  `crash loop <number> is in <S-n> already` in the answer means that it was recorded before.
 - `--tried` is for ordinary actions that you tried before. `--same-as <T-n>` adds the repair to the bug
   of an earlier one.
 - **No secret and no line of `core.log` goes into these texts.** The log of events keeps them for ever,
@@ -233,9 +320,21 @@ tools/dev-live.sh cli surgery close <S-n> --outcome resolved
   enrol. Do that, and run the command again.
 - A core from before this command does not know `--direct`. Keep your notes until a newer one runs.
 
+## 8. When nothing helps
+
+Leave the core down. That loses nothing: the log is in Postgres and in the dump, and work that a merge needs
+waits.
+
+```sh
+tools/dev-live.sh stop core
+```
+
+Then tell the user what you saw, with the lines of the log that matter and no secret in them, what you did in
+which order, and the path of the dump. Do not try a step that this page does not have.
+
 ## Never, also not now
 
-- Change or delete a row of `events`.
+- Change or delete a row of `events`, or a file in `pg/data`.
 - Start a job or merge a pull request by hand in place of the core.
 - Bypass a required check, or change the ruleset.
 - Do what cannot be undone, such as deleting the only copy of a database. Bring that to the user.

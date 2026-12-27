@@ -309,12 +309,21 @@ impl Operator for Scripted {
         &self,
         request: Request<pb::SurgeryOpenRequest>,
     ) -> Result<Response<pb::SurgeryOpenReply>, Status> {
+        let of_s1 = |bug: &str, crash_loop| pb::RepairedBefore {
+            crash_loop,
+            surgery_id: "S-1".into(),
+            bug_task: bug.into(),
+        };
+        let m = request.get_ref();
+        let bug = if m.same_as.is_empty() { "T-3" } else { "T-8" };
+        let repaired_before = m.crash_loops.iter().map(|at| of_s1(bug, *at)).collect();
         self.take(request)?;
         Ok(Response::new(pb::SurgeryOpenReply {
             event_seq: 14,
             duplicate: self.duplicate,
             surgery_id: "S-2".into(),
             bug_task: "T-8".into(),
+            repaired_before,
         }))
     }
 
@@ -2297,9 +2306,25 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
     let repaired = [&open[..], &loops].concat();
     let detailed = core.cli(&detail).await;
     let of_a_crash_loop = core.cli(&repaired).await.unwrap();
+    let of_the_same_bug = core.cli(&[&same[..], &loops].concat()).await.unwrap();
 
     assert_eq!(new, "opened S-2 as event 14. Its bug is T-8\n");
-    assert_eq!(of_a_crash_loop, new);
+    assert_eq!(
+        of_a_crash_loop,
+        format!(
+            "{new}crash loop 1797000000500 is in S-1 already, whose bug is T-3\n\
+             crash loop 1797000900000 is in S-1 already, whose bug is T-3\n\
+             When they are about one fault, T-8 is one bug too many: core task drop T-8 --reason \
+             <text>\n"
+        )
+    );
+    assert_eq!(
+        of_the_same_bug,
+        format!(
+            "{again}crash loop 1797000000500 is in S-1 already, whose bug is T-8\n\
+             crash loop 1797000900000 is in S-1 already, whose bug is T-8\n"
+        )
+    );
     assert_eq!(
         again,
         "opened S-2 as event 14. It is added to T-8, and the next run of T-8 reads it, cut when it \
@@ -2320,9 +2345,9 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
         crash_loops: vec![],
         direct: None,
     };
-    let of_loop = pb::SurgeryOpenRequest {
+    let of_loops = |same_as| pb::SurgeryOpenRequest {
         crash_loops: vec![1_797_000_000_500, 1_797_000_900_000],
-        ..opened("")
+        ..opened(same_as)
     };
     let closed = |outcome: &str, detail: &str| pb::SurgeryCloseRequest {
         idempotency_key: "k1".into(),
@@ -2337,7 +2362,8 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
             format!("{:?}", opened("T-8")),
             format!("{:?}", closed("resolved", "")),
             format!("{:?}", closed("escalated", "it is back")),
-            format!("{of_loop:?}"),
+            format!("{:?}", of_loops("")),
+            format!("{:?}", of_loops("T-8")),
         ]
     );
 }

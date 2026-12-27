@@ -53,6 +53,18 @@ fn a_limit_error_travels_as_a_runtime_event() {
     assert_eq!(received, sent);
 }
 
+/// A core from before the list has `optional int64 crash_loop = 5` and refuses a packed
+/// list there: `invalid wire type`.
+#[test]
+fn a_crash_loop_is_sent_as_the_core_from_before_the_list_reads_it() {
+    let one = operator::SurgeryOpenRequest {
+        crash_loops: vec![7],
+        ..operator::SurgeryOpenRequest::default()
+    };
+    // Field 5 as one number, and the number.
+    assert_eq!(one.encode_to_vec(), [5 << 3, 7]);
+}
+
 /// The service paths are the wire contract daemons and the CLI dial.
 #[test]
 fn the_services_keep_their_wire_names() {

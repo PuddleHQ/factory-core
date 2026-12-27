@@ -151,7 +151,9 @@ message SurgeryOpenRequest {
   string reason = 2;                   // at most 1000 characters
   string tried = 3;                    // the ordinary actions that did not help
   string same_as = 4;                  // the bug of an earlier surgery; empty = a new bug
-  repeated int64 crash_loops = 5;      // those that it repaired, as their alerts name them
+  // Those that it repaired, as their alerts name them. Not packed: a core from
+  // before the list reads one number here.
+  repeated int64 crash_loops = 5 [packed = false];
   DirectRepair direct = 6;             // when the core took no commands
 }
 // A repair by hand, recorded afterwards. Each time has its offset, as
@@ -166,7 +168,10 @@ message DirectRepair {
 message SurgeryOpenReply {
   uint64 event_seq = 1; bool duplicate = 2;
   string surgery_id = 3; string bug_task = 4;
+  repeated RepairedBefore repaired_before = 5; // of the crash loops that the request named
 }
+// A crash loop that an earlier surgery repaired already, with the bug of that one.
+message RepairedBefore { int64 crash_loop = 1; string surgery_id = 2; string bug_task = 3; }
 message SurgeryCloseRequest {
   string idempotency_key = 1;
   string surgery_id = 2;
@@ -336,7 +341,7 @@ message StatusReply {
   repeated SurgeryStatus surgeries = 10; // those that are open
   string no_surgery = 11;              // why none can be opened that needs a new bug, and what changes that
   repeated BootStatus boots = 12;      // of the last 24 h, the newest first
-  bool more_boots = 13;                // the core made more of them than the list has
+  bool more_boots = 13;                // the list is full, so there can have been more
 }
 message BootStatus {
   string at = 1; string core_version = 2; uint32 rules_version = 3;

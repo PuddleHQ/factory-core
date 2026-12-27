@@ -123,12 +123,25 @@ pub(crate) async fn run(
             } else {
                 format!("Its bug is {bug}")
             };
-            vec![format!(
+            let mut lines = vec![format!(
                 "opened {} as event {}{}. {filed}",
                 reply.surgery_id,
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )]
+            )];
+            lines.extend(reply.repaired_before.iter().map(|before| {
+                format!(
+                    "crash loop {} is in {} already, whose bug is {}",
+                    before.crash_loop, before.surgery_id, before.bug_task
+                )
+            }));
+            if reply.repaired_before.iter().any(|it| it.bug_task != *bug) {
+                lines.push(format!(
+                    "When they are about one fault, {bug} is one bug too many: core task drop {bug} \
+                     --reason <text>"
+                ));
+            }
+            lines
         }
         SurgeryCommand::Close {
             surgery,
