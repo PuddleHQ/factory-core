@@ -762,7 +762,9 @@ impl Walk {
             let ends_by_a_merge = row.how == How::WaitsForItsRedesign
                 && row.without != Without::MergedElsewhere
                 && has_a_closed_one;
-            row.is_unstarted() && row.pr.is_none() && !ends_by_a_merge
+            // The core still opens it after a retry, and then a merge ends the row.
+            let can_open_one = matches!(row.without, Without::Opening | Without::GivenUp);
+            row.is_unstarted() && row.pr.is_none() && !can_open_one && !ends_by_a_merge
         };
         !undo.is_empty() && undo.iter().all(comes_after_a_run)
     }

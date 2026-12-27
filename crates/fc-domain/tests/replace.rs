@@ -631,6 +631,37 @@ fn a_copy_that_ran_is_copied_again_and_an_edge_goes_to_the_newest() {
     assert_eq!(edges_of(&sim, 9), [done(5)]);
 }
 
+/// T-1 of option A of D-1 ended as a duplicate of T-3, which D-9 made for T-2. T-3 ran with A, and
+/// so did T-2. Their copies T-6 and T-5 ran with option B. Then D-9 left the option of T-3, so
+/// nobody asks for the work of T-1 or T-3 any more. When A comes back, it copies T-5 alone.
+#[test]
+fn work_that_only_options_from_before_the_last_one_asked_for_is_not_copied() {
+    let mut sim = with_default(&[row("r1")], &[]);
+    add(&mut sim, needing(2, &["D-1"]));
+    sim.input(EventBody::DecisionRaised(DecisionRaised {
+        subject: Some(DecisionSubject::Task { task_id: TaskId(2) }),
+        raised_by: None,
+        ..question("D-9")
+    }));
+    let options = [option_with_rows("A", &[row("s1")]), option("B", "easy")];
+    sim.input(drafted("D-9", 1, &options));
+    ends_as_a_duplicate(&mut sim, 1, 3);
+    finish(&mut sim, 3);
+    finish(&mut sim, 2);
+    assert_eq!(
+        copies(&next_default(&mut sim, 2, "B", &[])),
+        [(5, 2), (6, 3)]
+    );
+    for n in [4, 5, 6] {
+        finish(&mut sim, n);
+    }
+    assert_eq!(copies(&answer_b(&mut sim, "D-9")), []);
+
+    let decisions = next_default(&mut sim, 3, "A", &[row("r1")]);
+
+    assert_eq!(copies(&decisions), [(10, 5)]);
+}
+
 /// T-1 ran with D-1 and D-2. The first replacement gives its work to the copy, and the
 /// second has nothing to add.
 #[test]

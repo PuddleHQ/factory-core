@@ -47,8 +47,9 @@ impl State {
     /// The replaced options that the row worked for, and whose undo misses what comes to the
     /// integration branch for it now: a task that undoes the option has started already, or
     /// none does it any more. One with a pull request can end without a new run, because
-    /// somebody merges that. A blocked one ends so with the last that it had, also after a
-    /// close: somebody can open that again. One that merged into another branch ends nothing.
+    /// somebody merges that. The core can still open it, also after a refusal of GitHub. A
+    /// blocked one ends so with the last that it had, also after a close: somebody can open
+    /// that again. One that merged into another branch ends nothing.
     pub(crate) fn too_late_for<'s>(&'s self, row: &'s Task) -> impl Iterator<Item = &'s Replaced> {
         self.replaced_rulings(row).filter(|old| {
             let mut undo = self.have_the_undo(old).peekable();
@@ -57,7 +58,8 @@ impl State {
                 let last = self.prs_of(it).last();
                 let last = last.filter(|pr| pr.state != LandingState::MergedElsewhere);
                 let is_its_own = |pr: &LandingRecord| is_blocked || it.prs.contains(&pr.pr);
-                !it.state.is_unstarted() || last.is_some_and(is_its_own)
+                let can_end = it.pr_intent.is_some() || last.is_some_and(is_its_own);
+                !it.state.is_unstarted() || can_end
             };
             undo.peek().is_none() || undo.any(has_run)
         })

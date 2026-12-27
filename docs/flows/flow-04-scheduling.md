@@ -108,7 +108,7 @@ The first line that fits applies, and again if it fits the new task too:
   waiting row. The core does not guess, because only the one who dropped the task
   knows whether it is still needed. Both commands are built. GitHub can merge the pull request of a dropped task before the
   core closes it. The alert then names the merge in place of "no task does its work". It does the same for a row of a replaced option
-  whose work merged and that nobody undoes any more (F2-J180).
+  whose work merged and that nobody undoes any more (F2-J187).
   A row behind a follow-up that has `needs` has the same way out until the commands that answer a
   decision are built. That row gets no alert while other work runs (F4-J43).
 - **The rows that ended as a duplicate of a dropped task** (**judgment**, F4-J107). They have ended, so no edge and no status
@@ -116,7 +116,7 @@ The first line that fits applies, and again if it fits the new task too:
   row that ends as a duplicate of a task that was dropped before raises it on itself, with the rows that had ended as a
   duplicate of that row. A pull request of a dropped task that merged has the work, so there is no alert then, and one that
   stands ends. That of a replaced option counts only when nobody takes its work back
-  ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom), F2-J180). When the task had to undo an option, `option-not-undone` names these rows in place of this alert. The work of a repair is that of the
+  ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom), F2-J187). When the task had to undo an option, `option-not-undone` names these rows in place of this alert. The work of a repair is that of the
   row whose pull request it repairs: when the repair is dropped, nothing is lost until that row is dropped too.
 - **Successors that go round** (**judgment**, F4-J40). A result that names a duplicate is refused when
   the successors of that task lead back to the row (**judgment**, F4-J70). A log from before that rule

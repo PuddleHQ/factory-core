@@ -750,11 +750,14 @@ impl Decision {
     }
 
     /// Ruling `ruling_no`, once the one that replaced it is carried out. Until then the
-    /// pass has not made the rows that its work goes to.
+    /// pass has not made the rows that its work goes to. The rulings before it stay replaced
+    /// meanwhile, so that nobody takes the work of one for wanted.
     pub(crate) fn replaced(&self, ruling_no: u32) -> Option<&Replaced> {
-        let next = self.ruling.as_ref();
-        let is_settled = next.is_none_or(|next| next.carried_by.is_some());
-        let mut replaced = self.replaced.iter().filter(|_| is_settled);
+        let is_new = |next: &Ruling| next.carried_by.is_none();
+        let mut replaced = self.replaced.iter();
+        if self.ruling.as_ref().is_some_and(is_new) {
+            replaced.next_back();
+        }
         replaced.find(|old| old.ruling.ruling_no == ruling_no)
     }
 

@@ -955,7 +955,7 @@ stays, the work stays with it, and there is no copy. When the last one is *made*
 the last row on the way that no old option made. So a row that a person added is copied when it ended as a duplicate of a row of the
 option, and two rows that ended in the same one have one copy, if the later of them was copied. When the last row was `dropped`,
 somebody gave up what was left to do. What had merged by then, of that row or of one before it, was in the product all the same. So it is
-copied when this undo takes it back, and nothing else of a dropped row is (**judgment**, F2-J180). That is a copy of the row whose work merged,
+copied when this undo takes it back, and nothing else of a dropped row is (**judgment**, F2-J187). That is a copy of the row whose work merged,
 or of the last copy of that row when a person dropped that one. A row that the core dropped with `ruling-replaced` is not the last one when it or a row before it has a copy: the work went to that copy. The copy needs the decision, also when its original did not. The copy of a bug is about the same surgeries ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)).
 
 A row that a redesign ended left its work to the option of that decision. The rows of the option that applies now have it, so the row
@@ -1014,7 +1014,7 @@ be undone, and the rows elsewhere that needed it. The driver adds what still mat
 
 **The undo of an option** is every task that has to take its work back: the revert rows, and each row that went on with the work of one
 of them, after a question, in a redesign or as a copy. What a run of one of them leaves in `follow_ups[]` is a part of the undo too, with or without a
-`needs` of its own (**judgment**, F2-J181). The worker lands what stands and leaves the part that waits for an answer there, and nothing tells the core that an entry is
+`needs` of its own (**judgment**, F2-J188). The worker lands what stands and leaves the part that waits for an answer there, and nothing tells the core that an entry is
 about something else. The decision keeps all these rows with the replaced ruling. A task has the undo of one option at
 most. Of two undos the one whose revert rows came later is the newer one. Two rows have none: what goes on from a row that was dropped with its own option,
 because that replacement has provided for its work, also when a person answers an older question about such a row. And a follow-up of a
@@ -1099,16 +1099,17 @@ any more. It stays, and names the option and what a person can do. There is one 
 - **A dropped task with an undo**, whoever dropped it. When other tasks have or did a part of that undo, the alert names them. It
   names a PR of the task that merged before the drop, because only a run that finishes says that nothing of the option is left. It also names
   the rows that ended as a duplicate of the task, so `duplicates-dropped` does not come as well. No alert comes when another task has the undo of the
-  dropped one: a copy, or the rows of another option of its redesign. When such a task comes after the drop, the alert ends (F2-J180).
+  dropped one: a copy, or the rows of another option of its redesign. When such a task comes after the drop, the alert ends (F2-J187).
 - **A PR of an old row that merges too late.** Somebody opened it again, or no poll could read it for a while. The undo that
   finds its work has to start after the merge. So the core looks at the tasks with the undo when it sees the merge. If one of them has started or is
   done, or none is left, the alert comes. One that is blocked with a pull request of its own counts as started, also after a close, because it is `done`
-  when somebody opens that again and merges it. Until the merge `pr-still-open` says what a person can do, and whether the undo takes back what merges now. A row can have worked for two replaced options. Then
+  when somebody opens that again and merges it. So does one whose pull request the core is still to open, because `core effect retry` can open
+  it long after GitHub refused it. Until the merge `pr-still-open` says what a person can do, and whether the undo takes back what merges now. A row can have worked for two replaced options. Then
   the merge can be too late for one of them, while the undo of the other still finds the work. The alert comes all the same, because a task that needs the
   first decision does not wait for that undo. It names the tasks that need the decision and have started, and those with the undo that is to come, which a
   person waits for first.
 
-**Whether work stays in the product** (**judgment**, F2-J180) is read from the merges, and not from how a row ended. `State::merge_that_stays` answers
+**Whether work stays in the product** (**judgment**, F2-J187) is read from the merges, and not from how a row ended. `State::merge_that_stays` answers
 for the copies, for both alerts and for the edges. The work of a merged PR stays, unless the undo of a replaced option of its row takes it back. That undo
 misses what merged too late for it. It takes nothing back any more when each task with it was dropped and nothing of them merged.
 
@@ -2255,7 +2256,8 @@ Fourteen of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-
 
 - **F2-J160**: a decision keeps each ruling that another one replaced, with its draft and its option, and the next number follows from the
   last of them. A row is one of an old ruling only once the ruling after it is carried out, in the same pass. Before that the rows
-  that the work goes to are not there, and an edge would be lost for the length of a step. Rejected: only a counter, because the undo
+  that the work goes to are not there, and an edge would be lost for the length of a step. The rows of the rulings before that one stay
+  old in that step. Otherwise the replacement copies work that nobody asks for. Rejected: only a counter, because the undo
   plan and the pages need the old option, and only the log would have it.
 - **F2-J161**: one rule drops every unstarted row of an old ruling, on each pass, and not the event of the replacement. So a run that
   dies later meets the same rule as a row that waited. The rule stands before those that launch a row, move an edge or ask a question. A
@@ -2292,7 +2294,7 @@ Fourteen of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-
   source `revert` that names the decision and the ruling. What they wait for is F2-J177. A `dep` of the plan on a
   task outside of the plan is left out. That task could need the decision, and then neither would ever start. A revert row has the
   priority that a row of the new option gets, because those rows wait for it. It had the goal of these rows too, which F2-J179 replaces.
-- **F2-J168** (changes F2-J17, narrowed by F2-J180): a copy is for work that the undo takes back and that no option asked for, wherever that work ended (§7.1). F2-J17 copied
+- **F2-J168** (changes F2-J17, narrowed by F2-J187): a copy is for work that the undo takes back and that no option asked for, wherever that work ended (§7.1). F2-J17 copied
   each *ran* row. So a task that a person asked for was lost when it had ended as a duplicate of a row of the option, and one that had gone on in
   another *ran* row was built twice. A copy of a `blocked` row is `queued` until a redesign can go on with a copy, and does not need that
   decision: it would wait for an answer about its original, whose option would then do the same work. A row that a redesign ended gets no copy while the option rows of that
@@ -2314,7 +2316,7 @@ Fourteen of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-
 - **F2-J172** (widened with F2-J177): `option-not-undone` tells of every dropped task that had to undo an option, whoever dropped it. Before, the
   drop of a revert row raised none, because its title says what it undoes. The title of a row from an undo plan is the drafter's, and can say anything. Nor did a
   row that something else than `core task drop` ended. No alert comes for a row whose undo a copy or a later option has. A person who
-  followed it would add the same undo twice. For a row whose pull request had merged there was none either, until F2-J180. When other rows have or did a part of that work, the alert names them, so that a person adds only what is missing.
+  followed it would add the same undo twice. For a row whose pull request had merged there was none either, until F2-J187. When other rows have or did a part of that work, the alert names them, so that a person adds only what is missing.
 - **F2-J173** (replaced by F2-J177): the waits for the end of a row read all PRs of the row, by the row that the core recorded for the PR. That stays. The edges of
   a revert row were fixed when it came, so a PR that somebody opened again before the undo started was not waited for. Now it is. The rest stays too: the core does not
   close such a PR, because whoever opened it wants it. The undo does not wait for a pull request that GitHub made for a row that has ended and that no
@@ -2342,8 +2344,23 @@ Fourteen of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-
   row was dropped with it (F11-J40) and the old option stayed. Rejected: an alert at that drop, because a person would then add the same task by hand. The copy of
   a row whose goal was withdrawn is maintenance. §7.1 had no copy there. But that work was done before the withdrawal, or by a run that the withdrawal left alone, and it
   stays in the product (F11-J28). Without a copy the undo would take it away, and nobody would be told. A row that was dropped with its goal gets no copy, as
-  after `core task drop`, except for work that had merged (F2-J180). **For the part that closes goals:** the revert rows do not keep a goal or a milestone open, so an exit check can read a branch that still has the old option.
-- **F2-J180** (2026-12-26, changes F2-J168, F2-J172, F2-J178 and F4-J107): what became of the work of a row is read from the merges, and not from how the row
+  after `core task drop`, except for work that had merged (F2-J187). **For the part that closes goals:** the revert rows do not keep a goal or a milestone open, so an exit check can read a branch that still has the old option.
+
+Two of 2026-12-27, for the door of the page ([§12](#12-ui-view)). Both are reversible defaults.
+
+- **F2-J180**: the page is off until the config has `[page]`, and a page that cannot be served leaves the factory at work. Its files
+  come from a build of their own, so a removed folder would otherwise keep the core down. Rejected: to end the start. The one
+  exception is an address that other machines reach, because that is a fault in the config and no fault of the build.
+- **F2-J181**: the page speaks plain HTTP on a loopback address, and checks `Host`, `Origin` and `Sec-Fetch-Site`. A browser treats that
+  address as safe. Rejected: TLS with the development CA, because the user's browser would have to trust that CA, and whoever
+  has its key could then imitate any site. Rejected: `SameSite` cookies, because a browser takes two ports of one address for the same site.
+- **F2-J185**: the core gives the policy of the page itself, with the hashes of the scripts in `index.html`. Rejected: to refuse an `index.html`
+  that has no policy, because the core would then have to judge whether that policy is good enough. What the core takes for a
+  script and the browser does not, such as one in a comment, only lets a text run that the build itself wrote. One that it misses does not run.
+
+Two more of 2026-12-26 and 2026-12-27, for the undo of a replaced option (§7.2):
+
+- **F2-J187** (2026-12-26, changes F2-J168, F2-J172, F2-J178 and F4-J107): what became of the work of a row is read from the merges, and not from how the row
   ended (§7.2). A person can drop a row after a pull request of it merged: somebody opened a closed one again and merged it, and the row was to run once more.
   Such a row counted as given up. The undo of its option took the merged work away, with no copy and no alert, also for the rows that had ended as a duplicate
   of it. In the same way a merge for a replaced option counted as lost when nobody undid that option any more.
@@ -2359,22 +2376,10 @@ Fourteen of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-
   The alert asks who has the undo now, and not whether the ruling of the dropped task is old. A person can drop a task that left a part of its undo to a
   follow-up, and that part can then end with its own option. No option and no copy has it. `follow-ups-dropped` comes for it as well, because the
   core cannot tell what a follow-up is about.
-- **F2-J181** (2026-12-27, widens F2-J177): each follow-up of a task with an undo has the undo too (§7.2). A worker leaves the part that waits for an answer
+- **F2-J188** (2026-12-27, widens F2-J177): each follow-up of a task with an undo has the undo too (§7.2). A worker leaves the part that waits for an answer
   to a follow-up. That part had no undo, so the new option started on the old work, and a drop of it told nobody. Rejected: only a follow-up with a need that
   its task lacks, because a run can split its work for another reason, and the new option would then start too early. The cost: one that is about something else
   holds up the tasks of the new option until it ends or a person drops it.
-
-Two of 2026-12-27, for the door of the page ([§12](#12-ui-view)). Both are reversible defaults.
-
-- **F2-J180**: the page is off until the config has `[page]`, and a page that cannot be served leaves the factory at work. Its files
-  come from a build of their own, so a removed folder would otherwise keep the core down. Rejected: to end the start. The one
-  exception is an address that other machines reach, because that is a fault in the config and no fault of the build.
-- **F2-J181**: the page speaks plain HTTP on a loopback address, and checks `Host`, `Origin` and `Sec-Fetch-Site`. A browser treats that
-  address as safe. Rejected: TLS with the development CA, because the user's browser would have to trust that CA, and whoever
-  has its key could then imitate any site. Rejected: `SameSite` cookies, because a browser takes two ports of one address for the same site.
-- **F2-J185**: the core gives the policy of the page itself, with the hashes of the scripts in `index.html`. Rejected: to refuse an `index.html`
-  that has no policy, because the core would then have to judge whether that policy is good enough. What the core takes for a
-  script and the browser does not, such as one in a comment, only lets a text run that the build itself wrote. One that it misses does not run.
 
 ## 14. Open questions
 

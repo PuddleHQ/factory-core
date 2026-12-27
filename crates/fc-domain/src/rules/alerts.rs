@@ -6,7 +6,7 @@
 //! [`AlertKind::OptionNotUndone`] on a task. One on a job
 //! ends with a later job of its subject. One on a host ends when that host shows that it is over. One on a
 //! decision ends once the decision does not wait for the draft that failed. That on lost duplicates ends
-//! when their work merges after all (F4-J107), and that on a dropped undo when another task has it (F2-J180).
+//! when their work merges after all (F4-J107), and that on a dropped undo when another task has it (F2-J187).
 
 use super::reviews::{self, NoReview};
 use super::rounds::{self, NoRound};

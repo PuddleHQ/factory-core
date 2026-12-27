@@ -565,6 +565,77 @@ fn an_alert_on_work_that_merges_late_names_the_tasks_that_started_and_the_undo_t
     );
 }
 
+/// GitHub refused to open the pull request of the undo T-2, which then waits for its redesign. Pull
+/// request 7 of T-1 merges. After `core effect retry` the one of T-2 opens and merges too, so T-2
+/// ends without another run and has not seen the work of T-1.
+#[test]
+fn an_alert_tells_of_work_that_merges_when_the_pull_request_of_the_undo_can_still_open() {
+    let mut sim = with_default(&[row("r1")], &[]);
+    open_pr(&mut sim, 1, 7, HEAD);
+    answer_b(&mut sim, "D-1");
+    show_closed(&mut sim, 7);
+    let at = sim.start_task(2);
+    let opens_one = worker_payload(&json!({
+        "outcome": "finish",
+        "branch": {"name": "task/T-2", "head_sha": HEAD},
+        "pr": {"title": "undo it", "body_md": "done"},
+    }));
+    sim.input(result(at, opens_one, Some(attestation("task/T-2", HEAD))));
+    let task_id = TaskId(2);
+    sim.input(EventBody::EffectFailed(EffectFailed {
+        effect: Effect::OpenPr { task_id, at },
+        refusals: 10,
+        failing_s: 900,
+        reason: "GitHub answered 422: Validation Failed".into(),
+    }));
+    sim.input(EventBody::DecisionRaised(DecisionRaised {
+        source: DecisionSource::Redesign,
+        subject: Some(DecisionSubject::Task { task_id }),
+        raised_by: None,
+        ..question("D-5")
+    }));
+    let reason = BlockedReason::Redesign;
+    let blocked = TaskState::Blocked { reason };
+    sim.input(changed(2, RUNS, blocked, TransitionCause::Redesign));
+    show_open(&mut sim, 7);
+
+    show_merged(&mut sim, 7);
+
+    let kind = AlertKind::OptionNotUndone;
+    assert_eq!(told(&sim, kind), MERGED_AFTER_THE_UNDO);
+    let reason = "GitHub works again".into();
+    sim.input(EventBody::EffectRetried(EffectRetried { reason }));
+    sim.input(EventBody::PrOpened(PrReadBack {
+        task_id,
+        repo: REPO.into(),
+        number: 8,
+        head_sha: HEAD.into(),
+    }));
+    show_merged(&mut sim, 8);
+    assert_eq!(sim.task_state(2), DONE);
+    assert_eq!(told(&sim, kind), MERGED_AFTER_THE_UNDO);
+}
+
+/// T-2 runs on with option A of D-1. A person dropped the undo T-3, so the copy T-4 of T-2 runs
+/// with option B, and only that one can miss that the work of T-1 is there.
+#[test]
+fn an_alert_on_work_that_merges_late_names_no_running_task_of_the_old_option() {
+    let mut sim = with_default(&[row("r1")], &[]);
+    add(&mut sim, needing(2, &["D-1"]));
+    sim.start(sim.current(2));
+    open_pr(&mut sim, 1, 7, HEAD);
+    assert_eq!(copies(&answer_b(&mut sim, "D-1")), [(4, 2)]);
+    sim.input(drop_task(3));
+    assert_eq!([2, 4].map(|n| sim.task_state(n)), [RUNS, RUNS]);
+
+    show_merged(&mut sim, 7);
+
+    let on_a_pr = |alert: &&Alert| matches!(alert.subject, Subject::Pr { .. });
+    let of_the_pr = sim.state.alerts.iter().find(on_a_pr).unwrap();
+    let started = "These tasks need D-1 and have started: T-4. ";
+    assert!(of_the_pr.detail.contains(started), "{of_the_pr:?}");
+}
+
 /// A person dropped T-2 after its part of the undo had merged. So that part does not find what
 /// merges now, and T-3 has its own part still to do.
 #[test]
@@ -1086,6 +1157,46 @@ fn a_lost_edge_names_the_merge_of_an_old_option_once_nobody_undoes_it() {
          `core task remove-dep T-9 T-1` lets it go on"
     );
     assert_eq!(told(&sim, AlertKind::DepDropped), stays);
+}
+
+/// The undo T-10 asked a question, and a person dropped T-11, which went on with it. Or pull
+/// request 8 of T-10 merged before the drop of T-10, and can have taken the work of T-1 back.
+#[test]
+fn a_lost_edge_names_no_merge_of_an_old_option_when_a_part_of_its_undo_merged() {
+    for has_merged in [false, true] {
+        let mut sim = with_default(&[row("r1")], &[]);
+        open_pr(&mut sim, 1, 7, HEAD);
+        sim.input(from_nobody("D-9"));
+        let waits = TaskCreated {
+            deps: vec![done(1)],
+            ..needing(9, &["D-9"])
+        };
+        add(&mut sim, waits);
+        show_merged(&mut sim, 7);
+        answer_b(&mut sim, "D-1");
+        if has_merged {
+            open_pr(&mut sim, 10, 8, HEAD);
+            sim.input(red::stop(StopScope::Hard));
+            show_closed(&mut sim, 8);
+            show_open(&mut sim, 8);
+            show_merged(&mut sim, 8);
+            sim.input(drop_task(10));
+        } else {
+            assert_eq!(goes_on_with(&mut sim, 10, "D-9"), 11);
+            sim.input(drop_task(11));
+        }
+
+        let rest = if has_merged {
+            "and no task does its work"
+        } else {
+            "but acme/widgets#7 merged with work of it. If T-9 needs no more than that, `core task \
+             remove-dep T-9 T-1` lets it go on"
+        };
+        assert_eq!(
+            told(&sim, AlertKind::DepDropped),
+            format!("T-1 was for option \"A\" of D-1, which another option replaced, {rest}")
+        );
+    }
 }
 
 /// D-5 split the undo T-2 between T-10, T-11 and T-12, and a person gives up two of them.
