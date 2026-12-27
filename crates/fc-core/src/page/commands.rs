@@ -1,11 +1,12 @@
 //! The commands of a person as JSON (flow 2 §8). Each one calls the function that the
 //! gRPC server calls, so a command and its refusal are the same at both doors. An
-//! answer leaves out the `standing` of gRPC, which names commands of the CLI.
+//! answer leaves out the `standing` of gRPC, because the page reads the decision again.
+//! A refusal and `goes_on` come as they are, and can name a command of the CLI.
 
-use super::{Door, Refused};
+use super::{Door, Id, Refused};
 use crate::config::OperatorActor;
 use crate::decisions;
-use axum::extract::{Extension, FromRequest, Path, Request, State};
+use axum::extract::{Extension, FromRequest, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
@@ -41,6 +42,10 @@ impl<T: DeserializeOwned> FromRequest<Door> for Given<T> {
         let late = |_| bad("the command did not come in within 10 seconds".into());
         let body = body.map_err(late)?;
         let body = body.map_err(|_| bad(format!("a command has at most {BODY_MAX} bytes")))?;
+        // Serde also takes the fields by their order, from an array.
+        if body.trim_ascii_start().first() != Some(&b'{') {
+            return Err(bad("a command is a JSON object".into()));
+        }
         let command = serde_json::from_slice(&body).map_err(|why| bad(why.to_string()))?;
         Ok(Self(command))
     }
@@ -91,7 +96,7 @@ fn done(reply: &Value) -> Response {
 
 pub(super) async fn answer(
     State(door): State<Door>,
-    Path(decision_id): Path<String>,
+    Id(decision_id): Id,
     Extension(by): Extension<OperatorActor>,
     Given(command): Given<Answer>,
 ) -> Outcome {
@@ -111,7 +116,7 @@ pub(super) async fn answer(
 
 pub(super) async fn withdraw(
     State(door): State<Door>,
-    Path(decision_id): Path<String>,
+    Id(decision_id): Id,
     Extension(by): Extension<OperatorActor>,
     Given(command): Given<Reasoned>,
 ) -> Outcome {
@@ -128,7 +133,7 @@ pub(super) async fn withdraw(
 
 pub(super) async fn steer(
     State(door): State<Door>,
-    Path(decision_id): Path<String>,
+    Id(decision_id): Id,
     Extension(by): Extension<OperatorActor>,
     Given(command): Given<Steer>,
 ) -> Outcome {
@@ -145,7 +150,7 @@ pub(super) async fn steer(
 
 pub(super) async fn defer(
     State(door): State<Door>,
-    Path(decision_id): Path<String>,
+    Id(decision_id): Id,
     Extension(by): Extension<OperatorActor>,
     Given(command): Given<Defer>,
 ) -> Outcome {
@@ -164,7 +169,7 @@ pub(super) async fn defer(
 pub(super) fn mark(event: decisions::Mark) -> MethodRouter<Door> {
     post(
         async move |State(door): State<Door>,
-                    Path(decision_id): Path<String>,
+                    Id(decision_id): Id,
                     Extension(by): Extension<OperatorActor>,
                     Given(command): Given<Reasoned>|
                     -> Outcome {
@@ -183,7 +188,7 @@ pub(super) fn mark(event: decisions::Mark) -> MethodRouter<Door> {
 
 pub(super) async fn redraft(
     State(door): State<Door>,
-    Path(decision_id): Path<String>,
+    Id(decision_id): Id,
     Extension(by): Extension<OperatorActor>,
     Given(command): Given<Redraft>,
 ) -> Outcome {
@@ -200,7 +205,7 @@ pub(super) async fn redraft(
 
 pub(super) async fn flag(
     State(door): State<Door>,
-    Path(judgment_id): Path<String>,
+    Id(judgment_id): Id,
     Extension(by): Extension<OperatorActor>,
     Given(command): Given<Reasoned>,
 ) -> Outcome {
