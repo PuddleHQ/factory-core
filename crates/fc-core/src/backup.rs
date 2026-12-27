@@ -102,13 +102,17 @@ async fn dump_checked(url: &str, backup: &Backup, now: Timestamp) -> Result<(), 
     })?;
     let env = fc_store::client_env(url)?;
     let mut store = Store::connect(url).await?;
-    if !store.lock_for_dump().await? {
-        return Err("another dump of this database runs".into());
-    }
-    let done = dump_locked(&mut store, env, &folder, backup, now).await;
-    let unlocked = store.unlock_for_dump().await;
-    done?;
-    Ok(unlocked?)
+    let watch = store.watch();
+    let dumped = async {
+        if !store.lock_for_dump().await? {
+            return Err("another dump of this database runs".into());
+        }
+        let done = dump_locked(&mut store, env, &folder, backup, now).await;
+        let unlocked = store.unlock_for_dump().await;
+        done?;
+        Ok(unlocked?)
+    };
+    watch.over("the dump", dumped).await
 }
 
 async fn dump_locked(

@@ -1,7 +1,7 @@
 //! `factory-core forget-projection` (F8-J12): the deletion of the stored states. And the
 //! fold of the whole log, which a start after it does.
 
-use crate::{Store, StoreError, events_to, log_seq, restore, schema, whole};
+use crate::{Store, StoreError, events_to, log_seq, restore, schema};
 use fc_domain::State;
 use fc_domain::replay::fold;
 use std::time::Duration;
@@ -20,9 +20,9 @@ pub enum ForgetError {
     Locked,
     #[error(
         "nobody knows whether the stored state is deleted, because the answer to the commit did \
-         not come: {}. Run this again: a second time does no harm", whole(.0)
+         not come: {0}. Run this again: a second time does no harm"
     )]
-    Unknown(tokio_postgres::Error),
+    Unknown(StoreError),
 }
 
 /// Called with the number of events before the store folds the whole log. A long one
@@ -56,20 +56,28 @@ impl Store {
     ///
     /// It deletes nothing where no core could start afterwards: it refuses what
     /// [`Store::migrate`] refuses, and folds the log once. It waits for a lock of
-    /// another session for `wait` at most.
+    /// another session for `wait` at most, and for everything else as long as an answer
+    /// can come (F8-J25).
     pub async fn forget_projections(
         &mut self,
         wait: Duration,
     ) -> Result<(Vec<(String, i64)>, u64), ForgetError> {
-        let tx = self.client.transaction().await.map_err(StoreError::from)?;
-        let forgotten = forget(&tx, wait, self.on_fold.as_ref()).await;
-        if let Err(StoreError::Postgres(why)) = &forgotten
+        let watch = self.watch();
+        let deleted = async {
+            let tx = self.client.transaction().await?;
+            let forgotten = forget(&tx, wait, self.on_fold.as_ref()).await?;
+            Ok((tx, forgotten))
+        };
+        let deleted = watch.over("the deletion", deleted).await;
+        if let Err(StoreError::Postgres(why)) = &deleted
             && why.code() == Some(&SqlState::LOCK_NOT_AVAILABLE)
         {
             return Err(ForgetError::Locked);
         }
-        let forgotten = forgotten?;
-        tx.commit().await.map_err(ForgetError::Unknown)?;
+        let (tx, forgotten) = deleted?;
+        let committed = async { Ok(tx.commit().await?) };
+        let committed = watch.over("the commit", committed).await;
+        committed.map_err(ForgetError::Unknown)?;
         Ok(forgotten)
     }
 }

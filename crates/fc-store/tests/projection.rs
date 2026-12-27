@@ -246,6 +246,48 @@ async fn an_error_says_that_nothing_is_deleted_only_when_that_is_so() {
     }
 }
 
+/// The deletion on a store whose connection Postgres loses at the request number `at` after
+/// it was made, and a proxy hides that (F8-J25). What it says, and whether the row is there.
+async fn deletion_that_gets_no_answer_at(at: u32) -> Option<(String, bool)> {
+    let db = test_db().await;
+    let (_, _, sql, _) = booted(&db).await;
+    let cut = Cut::new(&db.url, u32::MAX, Lost::Unseen);
+    let mut store = Store::connect_as_core(&cut.url).await.unwrap();
+    cut.after(at);
+    let tried = store.forget_projections(WAIT).await;
+    if !cut.happened() {
+        tried.unwrap();
+        return None;
+    }
+    let there = !stored(&sql).await.is_empty();
+    Some((tried.unwrap_err().to_string(), there))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deletion_that_gets_no_answer_at_any_request_ends_and_says_what_it_did() {
+    let mut deletions = tokio::task::JoinSet::new();
+    for at in 0..20 {
+        deletions.spawn(deletion_that_gets_no_answer_at(at));
+    }
+    let ended = deletions.join_all().await;
+
+    let never = "can come any more: Postgres has ended its session";
+    let kept = format!("nothing is deleted: no answer from Postgres to the deletion {never}");
+    let unknown = format!(
+        "{NOBODY_KNOWS}no answer from Postgres to the commit {never}. Run this again: a second \
+         time does no harm"
+    );
+    let (at_the_commit, before): (Vec<_>, Vec<_>) =
+        ended.into_iter().flatten().partition(|it| it.0 == unknown);
+    assert!(before.len() > 5, "{before:?}");
+    assert!(
+        before.iter().all(|it| *it == (kept.clone(), true)),
+        "{before:?}"
+    );
+    // A lost commit is not carried out here, and the command cannot know that.
+    assert!(!at_the_commit.is_empty() && at_the_commit.iter().all(|it| it.1));
+}
+
 #[tokio::test]
 async fn a_schema_that_a_newer_version_made_is_refused_and_not_changed() {
     let db = test_db().await;

@@ -39,10 +39,12 @@ pub(crate) mod old_rulings;
 mod raise;
 pub(crate) mod redesign;
 pub(crate) mod repair_holds;
+mod replace;
 mod research;
 pub(crate) mod reviews;
 pub(crate) mod rounds;
 pub(crate) mod surgeries;
+mod undo;
 
 pub(crate) type Batch = Vec<EventBody>;
 
@@ -65,6 +67,10 @@ pub(crate) type Rule = fn(&State) -> Batch;
 ///
 /// After a raise the same test asks for a new recording.
 pub const RULES_VERSION: u32 = 40;
+
+/// The whole command, because a person copies it out of an alert.
+const ADD_A_TASK: &str = "`core task add --repo <repo> --title <title> --maintenance --priority \
+                          <priority> --footprint-area <area> --text-file <file>`";
 
 /// The version that brought `BRIEF_MAX_BYTES`. What an older core accepted
 /// stays in its brief. It stands here because a branch that moves to another
@@ -132,6 +138,8 @@ pub(crate) const RULES: &[Rule] = &[
     // After every rule that ends a row, which then no longer waits for the
     // decision, and before the launch, so that the rows of an option compete.
     carry::rulings,
+    // After every rule that drops a row, and after the copies of what a replacement drops.
+    undo::left_over,
     // After every rule that raises a decision, ends one or orders a draft, and
     // after the rows of an option, which can wait for the decision too.
     drafts::create,

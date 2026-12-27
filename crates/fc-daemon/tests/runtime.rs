@@ -9,13 +9,16 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
 
 use common::*;
 use fc_daemon::config::RuntimeConfig;
-use fc_daemon::runtime::{ClaudeCli, Runtime, claude_args};
+use fc_daemon::runtime::{ClaudeCli, Runtime, Runtimes, claude_args};
 use fc_proto::hostlink::v1::{Assign, RuntimeInfo};
 
 fn script(path: &Path, body: &str) -> PathBuf {
@@ -29,12 +32,17 @@ fn claude_printing(dir: &Path, version: &str) -> PathBuf {
     script(&dir.join("claude"), &format!("echo '{version}'"))
 }
 
-fn detect(bin: &Path) -> ClaudeCli {
-    ClaudeCli::detect(&RuntimeConfig {
+async fn detect(bin: &Path) -> ClaudeCli {
+    detect_within(Duration::from_secs(60), bin).await
+}
+
+async fn detect_within(limit: Duration, bin: &Path) -> ClaudeCli {
+    let config = RuntimeConfig {
         enabled: true,
         bin: Some(bin.to_owned()),
         slots: 3,
-    })
+    };
+    ClaudeCli::detect(&config, limit).await
 }
 
 fn info(available: bool, version: &str, detail: String) -> RuntimeInfo {
@@ -47,23 +55,68 @@ fn info(available: bool, version: &str, detail: String) -> RuntimeInfo {
     }
 }
 
-#[test]
-fn claude_from_2_1_348_on_is_available_and_older_or_unreadable_is_not() {
-    let detected = |version: &str| {
+#[tokio::test]
+async fn a_claude_that_does_not_answer_is_not_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = script(&dir.path().join("claude"), "sleep 100");
+
+    let hung = detect_within(Duration::from_secs(1), &bin).await;
+
+    let why = format!("{} --version: no answer in 1s", bin.display());
+    assert_eq!(hung.info(), &info(false, "", why));
+}
+
+/// A `claude` that was slow once is asked again, and one that comes later is found.
+#[tokio::test]
+async fn claude_is_looked_for_again_until_it_is_available_and_then_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("claude");
+    let config = RuntimeConfig {
+        enabled: true,
+        bin: Some(bin.clone()),
+        slots: 3,
+    };
+    let missing: Arc<dyn Runtime> = Arc::new(detect(&bin).await);
+    let runtimes = Runtimes::from(BTreeMap::from([("claude-cli".to_owned(), missing)]));
+    let why = "claude not found".to_owned();
+    assert_eq!(runtimes.infos(), [info(false, "", why)]);
+    assert!(runtimes.available("claude-cli").is_none());
+
+    claude_printing(dir.path(), "2.1.353 (Claude Code)");
+    runtimes
+        .keep_asking(&config, Duration::from_millis(20))
+        .await;
+    let found = info(true, "2.1.353", bin.display().to_string());
+    assert_eq!(runtimes.infos(), std::slice::from_ref(&found));
+    assert_eq!(runtimes.available("claude-cli").unwrap().info(), &found);
+
+    // Not all the time, and at a new session also when it begins during a look.
+    let mut wait = std::pin::pin!(runtimes.time_to_ask(Duration::from_secs(1000)));
+    let early = tokio::time::timeout(Duration::from_millis(10), &mut wait).await;
+    assert!(early.is_err());
+    let next = runtimes.time_to_ask(Duration::from_secs(1000));
+    runtimes.session_begins();
+    wait.await;
+    next.await;
+}
+
+#[tokio::test]
+async fn claude_from_2_1_348_on_is_available_and_older_or_unreadable_is_not() {
+    let detected = async |version: &str| {
         let dir = tempfile::tempdir().unwrap();
         let bin = claude_printing(dir.path(), version);
-        (detect(&bin).info().clone(), bin.display().to_string())
+        (detect(&bin).await.info().clone(), bin.display().to_string())
     };
-    let (at_min, bin) = detected("2.1.348 (Claude Code)");
+    let (at_min, bin) = detected("2.1.348 (Claude Code)").await;
     assert_eq!(at_min, info(true, "2.1.348", bin));
-    let (newer, bin) = detected("2.2.0 (Claude Code)");
+    let (newer, bin) = detected("2.2.0 (Claude Code)").await;
     assert_eq!(newer, info(true, "2.2.0", bin));
-    let (older, bin) = detected("2.1.347 (Claude Code)");
+    let (older, bin) = detected("2.1.347 (Claude Code)").await;
     assert_eq!(
         older,
         info(false, "2.1.347", format!("{bin} is older than 2.1.348"))
     );
-    let (garbled, bin) = detected("Claude Code");
+    let (garbled, bin) = detected("Claude Code").await;
     assert_eq!(
         garbled,
         info(
@@ -72,21 +125,26 @@ fn claude_from_2_1_348_on_is_available_and_older_or_unreadable_is_not() {
             format!("{bin} --version answered \"Claude Code\"")
         )
     );
-    let missing = detect(Path::new("/nonexistent/claude"));
+    // The core gets the reason with each heartbeat.
+    let (long, bin) = detected(&"x".repeat(5000)).await;
+    let first = "x".repeat(200);
+    let why = format!("{bin} --version answered \"{first}\"");
+    assert_eq!(long, info(false, "", why));
+    let missing = detect(Path::new("/nonexistent/claude")).await;
     assert_eq!(
         missing.info(),
         &info(false, "", "claude not found".to_owned())
     );
 }
 
-#[test]
-fn the_adapter_runs_the_resolved_binary_with_the_claude_argv_and_the_retry_watchdog() {
+#[tokio::test]
+async fn the_adapter_runs_the_resolved_binary_with_the_claude_argv_and_the_retry_watchdog() {
     let dir = tempfile::tempdir().unwrap();
     let bin = claude_printing(dir.path(), "2.1.353 (Claude Code)");
     let link = dir.path().join("links/claude");
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&bin, &link).unwrap();
-    let cli = detect(&link);
+    let cli = detect(&link).await;
     let assign = Assign {
         model: "claude-haiku-5-5".into(),
         ..Assign::default()

@@ -4,7 +4,6 @@
 
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
     reason = "test support: a panic is how a test fails"
@@ -12,8 +11,8 @@
 
 mod common;
 
+use common::page::{Page, START, bearer, build, core_with, write};
 use common::{CI, Harness, OPERATOR_TOKEN, USER_TOKEN};
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -22,122 +21,12 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
-/// Its two scripts have line ends of both kinds, which a browser takes for the same.
-const START: &str = "<!doctype html><title>factory</title>\
-                     <script>\r\nstart()\n</script><SCRIPT type=module>go()</SCRIPT>";
 /// The policy with the hash of `"\nstart()\n"` and that of `go()`.
 const POLICY: &str = "default-src 'self'; script-src 'self' \
     'sha256-Vr57vMWq2hNgrKy/aFxYtLAB3PwHlV8B/NfZeGEgedw=' \
     'sha256-5KYv+PUboo5h+0+YAtGRPbwv5d/QxzHslP4YGnUaxRw='; style-src-attr 'unsafe-inline'; \
     frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; \
     frame-ancestors 'none'";
-
-struct Answer {
-    status: u16,
-    headers: BTreeMap<String, String>,
-    body: String,
-}
-
-impl Answer {
-    fn header(&self, name: &str) -> &str {
-        self.headers.get(name).map_or("", String::as_str)
-    }
-
-    /// The status, the type and the body.
-    fn seen(&self) -> (u16, &str, &str) {
-        (self.status, self.header("content-type"), &self.body)
-    }
-}
-
-/// A core with a page of a few files, and the address of the page.
-struct Page {
-    core: Harness,
-    address: String,
-}
-
-fn write(dir: &Path, name: &str, content: &str) {
-    let path = dir.join(name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, content).unwrap();
-}
-
-fn build(dir: &Path) {
-    write(dir, "index.html", START);
-    write(dir, "_app/version.json", "{}");
-    write(dir, "_app/immutable/entry/start.js", "start()");
-    write(dir, "_app/immutable/assets/page.css", "a{}");
-    write(dir, "icon.svg", "<svg/>");
-}
-
-/// A core that is configured for a page in `dir`, and runs.
-async fn core_with(dir: &Path) -> Harness {
-    let config = format!(
-        "[page]\nlisten = \"127.0.0.1:0\"\ndir = \"{}\"\n",
-        dir.display()
-    );
-    let mut core = Harness::with_config(CI, &config).await;
-    core.start(None).await;
-    core
-}
-
-impl Page {
-    async fn start() -> Self {
-        let built = tempfile::tempdir().unwrap();
-        build(built.path());
-        Self::of(built.path()).await
-    }
-
-    async fn of(dir: &Path) -> Self {
-        let core = core_with(dir).await;
-        let log = core.log();
-        let address = log
-            .lines()
-            .find_map(|line| line.strip_prefix("factory-core page at http://"))
-            .unwrap_or_else(|| panic!("the core has no page:\n{log}"))
-            .to_owned();
-        // The core read the files at its start, so the folder can go.
-        Self { core, address }
-    }
-
-    fn port(&self) -> &str {
-        self.address.strip_prefix("127.0.0.1:").unwrap()
-    }
-
-    /// Sends exactly these lines, and what a browser would add is not added.
-    async fn send(&self, request: &str, headers: &[&str]) -> Answer {
-        let mut lines = vec![format!("{request} HTTP/1.1")];
-        lines.extend(headers.iter().map(|header| (*header).to_owned()));
-        lines.push("Connection: close\r\n\r\n".to_owned());
-        let mut socket = TcpStream::connect(&self.address).await.unwrap();
-        socket
-            .write_all(lines.join("\r\n").as_bytes())
-            .await
-            .unwrap();
-        let mut answer = String::new();
-        socket.read_to_string(&mut answer).await.unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
-        let mut head = head.lines();
-        let status = head.next().unwrap().split(' ').nth(1).unwrap();
-        Answer {
-            status: status.parse().unwrap(),
-            headers: head
-                .map(|line| line.split_once(": ").unwrap())
-                .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
-                .collect(),
-            body: body.to_owned(),
-        }
-    }
-
-    /// As the page itself asks, with `more` headers.
-    async fn own(&self, request: &str, more: &[&str]) -> Answer {
-        let host = format!("Host: {}", self.address);
-        self.send(request, &[&[host.as_str()], more].concat()).await
-    }
-}
-
-fn bearer(token: &str) -> String {
-    format!("Authorization: Bearer {token}")
-}
 
 const JSON: &str = "application/json";
 const HTML: &str = "text/html; charset=utf-8";
@@ -411,7 +300,7 @@ async fn connections_that_read_nothing_are_ended() {
     // More than the kernel keeps for a client that does not read.
     let large = std::fs::File::create(built.path().join("large.js")).unwrap();
     large.set_len(8 * 1024 * 1024).unwrap();
-    let page = Page::of(built.path()).await;
+    let page = Page::of(built.path(), &[]).await;
     let request = format!("GET /large.js HTTP/1.1\r\nHost: {}\r\n\r\n", page.address);
     let mut unread = Vec::new();
     for _ in 0..64 {
@@ -505,7 +394,7 @@ async fn an_address_that_other_machines_reach_ends_the_start() {
 
 /// What the core says of a page that it cannot open. The factory works on.
 async fn no_page(dir: &Path) -> String {
-    let core = core_with(dir).await;
+    let core = core_with(dir, &[]).await;
     assert_eq!(listening(&core), [core.port]);
     let log = core.log();
     let said = log
@@ -583,7 +472,7 @@ async fn a_core_whose_page_cannot_be_served_says_why_and_works_on() {
     let room = 33_554_432 - u64::try_from(others).unwrap();
     let large = std::fs::File::create(dir.join("_app/large.js")).unwrap();
     large.set_len(room).unwrap();
-    assert_eq!(Page::of(dir).await.own("GET /", &[]).await.status, 200);
+    assert_eq!(Page::of(dir, &[]).await.own("GET /", &[]).await.status, 200);
     large.set_len(room + 1).unwrap();
     assert_eq!(
         no_page(dir).await,

@@ -2445,6 +2445,7 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
                 name: "work-1".into(),
                 state: "online".into(),
                 live_attempts: 1,
+                unavailable: Vec::new(),
             }],
             pools: vec![pb::PoolStatus {
                 pool: "sub".into(),
@@ -2462,6 +2463,34 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
             boots: vec![first_boot(&core)],
             more_boots: false,
         }
+    );
+}
+
+#[tokio::test]
+async fn the_status_says_why_a_host_cannot_start_a_runtime() {
+    let core = core().await;
+    core.ready().await;
+    let runtime = |name: &str, available, detail: &str| RuntimeInfo {
+        runtime: RuntimeName(name.into()),
+        version: String::new(),
+        available,
+        slots: 1,
+        probe_detail: detail.into(),
+    };
+    let why = "/bin/claude --version: no answer in 60s";
+    core.submit(EventBody::HostHeartbeat(HostHeartbeat {
+        host_id: host(),
+        load: HostLoad::default(),
+        runtimes: vec![
+            runtime("claude-cli", false, why),
+            runtime("fake", true, "/bin/fake"),
+        ],
+    }))
+    .await;
+
+    assert_eq!(
+        core.status().await.hosts[0].unavailable,
+        ["claude-cli: /bin/claude --version: no answer in 60s"]
     );
 }
 

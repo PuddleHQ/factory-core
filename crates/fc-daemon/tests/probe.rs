@@ -366,6 +366,25 @@ async fn a_session_that_answers_no_prompt_is_reported_twice_and_restarted() {
     );
 }
 
+/// A call of tmux has 10 s. The first one, which ends an old session, has no answer
+/// either and is not reported.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tmux_that_does_not_answer_is_reported() {
+    let mut core = Core::start().await;
+    let bin = tempfile::tempdir().unwrap();
+    let tmux = fake_claude(bin.path(), "#!/bin/sh\nexec sleep 1000\n");
+    std::fs::rename(tmux, bin.path().join("tmux")).unwrap();
+    let host = Host::new(&core);
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", bin.path().display());
+
+    let env = [("PATH", std::path::Path::new(&path))];
+    let (_daemon, mut link) = probing_in(&mut core, &host, &env).await;
+
+    let why = "tmux starts no session: no answer in 10s".to_owned();
+    assert_eq!(reports(&mut link, 1).await, [(State::Down, why)]);
+}
+
 /// Records how it was started, and takes no prompt.
 const RECORDER: &str = "#!/bin/bash\n\
     printf '%s\\n' \"$@\" > \"$0.args.tmp\"\n\
@@ -483,14 +502,43 @@ async fn a_probe_that_tmux_starts_no_session_for_is_down_at_once_with_the_reason
 #[tokio::test(flavor = "multi_thread")]
 async fn a_probe_without_claude_or_its_files_is_down() {
     let mut core = Core::start().await;
-    let host = Host::with_config(
-        &core,
-        "[runtimes.claude-cli]\nbin = \"/nonexistent/claude\"\n",
-    );
-    let (_daemon, mut link) = probing(&mut core, &host).await;
+    let bin = tempfile::tempdir().unwrap();
+    let at = |name: &str| bin.path().join(name);
+    // The `claude` on the PATH is a shim, and mise knows of none behind it yet.
+    std::fs::create_dir(at("shims")).unwrap();
+    std::fs::write(at("shims/claude"), "").unwrap();
+    let script = "#!/bin/sh\ncat \"$0.knows\"\necho >> \"$0.calls\"\n";
+    std::fs::rename(fake_claude(bin.path(), script), at("mise")).unwrap();
+    let asked = || std::fs::read(at("mise.calls")).map_or(0, |calls| calls.len());
+    let dirs = [at("shims"), bin.path().to_owned()].into_iter();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(dirs.chain(std::env::split_paths(&path))).unwrap();
+    let host = Host::with_config(&core, "[probe]\ninterval_s = 1\n");
+    let _tmux = host.probe_tmux();
+    let env = [("PATH", std::path::Path::new(&path))];
+    let (_daemon, mut link) = probing_in(&mut core, &host, &env).await;
+    let told = "no claude binary for the probe: claude not found".to_owned();
+    assert_eq!(reports(&mut link, 1).await, [(State::Down, told.clone())]);
+
+    // It is looked for at the next session, and the same reason is told once.
+    drop(link);
+    core.register().await;
+    let link = core.reply(register_reply(2)).await;
+    while asked() < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // At the one after that it is there.
+    let claude = fake_claude(bin.path(), SHORT_LIVED);
+    std::fs::write(at("mise.knows"), claude.display().to_string()).unwrap();
+    drop(link);
+    core.register().await;
+    let mut link = core.reply(register_reply(3)).await;
+    let gone = "the tmux session or claude is gone".to_owned();
     assert_eq!(
-        reports(&mut link, 1).await,
-        [(State::Down, "no claude binary for the probe".to_owned())]
+        reports(&mut link, 2).await,
+        // Nobody acked the first one, so it comes again.
+        [(State::Down, told), (State::Down, gone)]
     );
 
     let mut core = Core::start().await;
@@ -528,7 +576,10 @@ async fn only_a_host_with_a_pool_runs_the_probe() {
     // `reports` fails on a report of another pool.
     assert_eq!(
         reports(&mut link, 1).await,
-        [(State::Down, "no claude binary for the probe".to_owned())]
+        [(
+            State::Down,
+            "no claude binary for the probe: claude not found".to_owned()
+        )]
     );
 }
 

@@ -9,6 +9,7 @@
 
 mod common;
 use common::goals::*;
+use common::replaced::{answer_b, copies, default_a, finish, finish_with, needing};
 use common::*;
 use fc_domain::binding::*;
 use fc_domain::goal::MilestoneState;
@@ -750,6 +751,43 @@ fn an_edge_that_moves_to_a_later_milestone_raises_an_alert_until_somebody_remove
     assert_eq!(alerts(&sim), []);
     assert!(is_running(&sim, 3));
     sim.assert_replays();
+}
+
+/// T-4 undoes option A of D-1, and leaves a part to T-6, which builds on T-2 of M-2. T-3 of M-1
+/// needs D-1, so it waits for that part, and no command takes that wait away.
+#[test]
+fn a_row_that_waits_for_an_undo_behind_a_later_milestone_raises_the_alert() {
+    let mut sim = board();
+    default_a(&mut sim, "D-1", &[], &json!({}), &[]);
+    add(&mut sim, needing(1, &["D-1"]));
+    finish(&mut sim, 1);
+    add(&mut sim, row(2, Some(2), &[]));
+    let first = row(3, Some(1), &[]);
+    let needs = vec!["D-1".into()];
+    sim.input(red::stop(StopScope::Hard));
+    add(&mut sim, TaskCreated { needs, ..first });
+    assert_eq!(copies(&answer_b(&mut sim, "D-1")), [(5, 1)]);
+    let scope = StopScope::Hard;
+    sim.input(EventBody::StopCleared(StopCleared { scope }));
+    assert_eq!(stuck_rows(&sim), [0; 0]);
+
+    let part = json!({"name": "drop the table", "text": "", "required_tags": [],
+        "footprint": {"files": [], "area": ""}, "deps": ["T-2"]});
+    finish_with(
+        &mut sim,
+        4,
+        &json!({"outcome": "finish", "follow_ups": [part]}),
+    );
+
+    assert_eq!(
+        alerts(&sim),
+        [(
+            3,
+            "it waits for T-6, and through T-6 for T-2. T-2 is of M-2, which cannot start before \
+             M-1 is done, and M-1 cannot be done before T-3 is. What ends the wait: both goals in \
+             one milestone, or a `core task drop` of one of the tasks"
+        )]
+    );
 }
 
 /// The core made the edge, and no command removes it.

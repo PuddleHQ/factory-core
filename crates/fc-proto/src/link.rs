@@ -1,4 +1,5 @@
-//! How large one message of the host link may be (flow 5 §3.2, F5-J53).
+//! How large one message of the host link may be (flow 5 §3.2, F5-J53), and how
+//! long a connection to the core may take.
 //!
 //! gRPC ends a stream on a message over the reader's limit, and the reader
 //! never learns which message it was. A daemon would send that message
@@ -12,6 +13,46 @@ use crate::hostlink::v1::{
     Cause, DaemonMsg, Death, Result as RunResult, daemon_msg::Body, runtime_event::Kind,
 };
 use prost::Message;
+use std::time::Duration;
+use tonic::transport::{Channel, Endpoint};
+
+/// How long a connection to the core may take, with its TLS. Both ends hold the
+/// other to it.
+pub const CONNECT_WITHIN: Duration = Duration::from_secs(30);
+
+/// A connection to the core. `Endpoint::connect_timeout` ends before the TLS begins,
+/// and a core that stands still takes the connection.
+///
+/// # Errors
+///
+/// Why there is no connection, with the address of the core.
+pub async fn connect(endpoint: &Endpoint) -> Result<Channel, String> {
+    let core = endpoint.uri();
+    match tokio::time::timeout(CONNECT_WITHIN, endpoint.connect()).await {
+        Ok(connected) => {
+            connected.map_err(|e| format!("no connection to the core at {core}: {}", whole(&e)))
+        }
+        Err(_) => Err(format!(
+            "no connection to the core at {core}: no answer in {} s",
+            CONNECT_WITHIN.as_secs()
+        )),
+    }
+}
+
+/// `error` with its causes. Alone it is `transport error`, whatever went wrong.
+pub fn whole(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let why = error.to_string();
+        // Some errors say what their cause says.
+        if !text.ends_with(&why) {
+            text = format!("{text}: {why}");
+        }
+        cause = error.source();
+    }
+    text
+}
 
 /// The most bytes of one message that either end of the link reads. It is
 /// 16 times what a daemon may send, so that the core reads the message of a

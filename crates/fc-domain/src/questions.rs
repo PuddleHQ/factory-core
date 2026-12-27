@@ -155,16 +155,16 @@ impl State {
             TaskSource::Cli | TaskSource::Surgery { .. } => return None,
             TaskSource::FollowUp { parent } | TaskSource::NeedsDecision { parent } => *parent,
             TaskSource::Fix => row.fix_of.as_ref()?.task_id,
-            TaskSource::Decision { decision_id, .. } | TaskSource::Steer { decision_id } => {
-                asked_in(self.decisions.get(decision_id)?)?
-            }
+            TaskSource::Decision { decision_id, .. }
+            | TaskSource::Steer { decision_id }
+            | TaskSource::Revert { decision_id, .. } => asked_in(self.decisions.get(decision_id)?)?,
         };
         self.tasks.get(&before)
     }
 
-    /// Each row whose work goes on in `row`: the one that it came from, those that
-    /// ended as its duplicate, and those whose question closed as a duplicate of the
-    /// one that `row` came from.
+    /// Each row whose work goes on in `row`: the one that it came from or is a copy of,
+    /// those that ended as its duplicate, and those whose question closed as a duplicate
+    /// of the one that `row` came from. And each one whose work `row` takes back.
     pub(crate) fn rows_before<'a>(&'a self, row: &'a Task) -> impl Iterator<Item = &'a Task> {
         let duplicate = TaskState::Dropped {
             reason: DropReason::DuplicateOf {
@@ -182,8 +182,13 @@ impl State {
             stands_for.is_some_and(|it| it.asked.decision_id == *decision_id)
         });
         let asked = answers.filter_map(|decision| self.tasks.get(&asked_in(decision)?));
+        let original = row.copy_of.and_then(|of| self.tasks.get(&of));
+        let undone = self.undoes(row.task_id).into_iter();
+        let undone = undone.flat_map(|old| self.tasks.values().filter(|it| old.has(it)));
         self.came_from(row)
             .into_iter()
+            .chain(original)
+            .chain(undone)
             .chain(duplicates)
             .chain(asked)
     }
@@ -260,7 +265,8 @@ impl State {
                 TaskSource::Cli
                 | TaskSource::Fix
                 | TaskSource::Steer { .. }
-                | TaskSource::Surgery { .. } => false,
+                | TaskSource::Surgery { .. }
+                | TaskSource::Revert { .. } => false,
             };
             has_a_part && !rows.contains(&row.task_id)
         })

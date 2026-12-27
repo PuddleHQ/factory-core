@@ -98,7 +98,7 @@ The numbers 148, 157 and 162 are issues. #153 and #171 were this file.
 
 ### In work
 
-`master` has `RULES_VERSION` 40, `STATE_VERSION` 65 and `PROTOCOL_MINOR` 4. The worktrees are in
+`master` has `RULES_VERSION` 40, `STATE_VERSION` 66 and `PROTOCOL_MINOR` 4. The worktrees are in
 `~/repos/factory-core-wt/`. The branches below exist on this machine alone.
 
 Heads and verdicts change by the hour. `git log -1 <branch>` gives the head, and the last lines of `progress.md` that name
@@ -384,13 +384,13 @@ needs have merged. The units that are done are in the table [above](#done).
 
 | # | unit | builds | needs |
 |---|---|---|---|
-| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. What becomes of the tasks, edges and holds of an old option is built, and nothing can replace a ruling yet | in work |
+| 11 | `replace-ruling` | flow 2 §7: replacing a ruling, with a random-walk test, and its edges in flow 4 §2. What becomes of the tasks, edges and holds of an old option is built, with its undo and the copies of its work. Nothing can replace a ruling yet | in work |
 | 12 | `goals` | flow 11 §6 to §8: goals, milestones, the planner, the exit check; in flow 4 the milestone filter, the milestone and goal keys of the order, and the refusal and the alert of F4-J22. An exit check that asks a question on every run needs a cap. The state has goals, and no command makes one yet | in work |
 | 13 | `ingest` | flow 11 §5, and its research rows in the test of F4-J22 | 11, 12 |
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
 | 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema, the lock of one core for one database, `factory-core restore`, the record of a surgery, the commands that need one, and the marker of a crash loop are built. The boot on a restored database is not. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
-| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12). The door in the core is built. After it: the commands and the reads as JSON, the login, and then the page, which waits for question 23 | in work |
+| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12). The door in the core and the commands as JSON are built. After them: the reads as JSON, the login, and then the page, which waits for question 23 | in work |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
 

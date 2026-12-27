@@ -35,6 +35,7 @@ struct Plan {
     at: AtomicU32,
     lost: Lost,
     seen: AtomicU32,
+    connections: AtomicU32,
     now: Notify,
 }
 
@@ -64,12 +65,14 @@ impl Cut {
             at: AtomicU32::new(at),
             lost,
             seen: AtomicU32::new(0),
+            connections: AtomicU32::new(0),
             now: Notify::new(),
         });
         let (to, planned) = (server.join(socket), plan.clone());
         tokio::spawn(async move {
             loop {
                 let (client, _) = listener.accept().await.expect("a new connection");
+                planned.connections.fetch_add(1, Ordering::SeqCst);
                 let server = UnixStream::connect(&to).await.expect("the server runs");
                 let ((mut from_client, mut to_client), (from_server, to_server)) =
                     (client.into_split(), server.into_split());
@@ -101,6 +104,12 @@ impl Cut {
         self.plan.seen.load(Ordering::SeqCst) > self.plan.at.load(Ordering::SeqCst)
     }
 
+    /// How many connections were made so far, also those that Postgres refused.
+    #[must_use]
+    pub fn connections(&self) -> u32 {
+        self.plan.connections.load(Ordering::SeqCst)
+    }
+
     /// Breaks the connections that are there. Postgres goes on with what it got,
     /// and sees only then that nobody waits for the answer.
     pub fn now(&self) {
@@ -115,8 +124,13 @@ impl Cut {
 
     /// Breaks the connection at the request that comes next.
     pub fn at_the_next(&self) {
+        self.after(0);
+    }
+
+    /// Breaks the connection at the request that comes after `requests` more.
+    pub fn after(&self, requests: u32) {
         let next = self.plan.seen.load(Ordering::SeqCst);
-        self.plan.at.store(next, Ordering::SeqCst);
+        self.plan.at.store(next + requests, Ordering::SeqCst);
     }
 }
 

@@ -1,6 +1,6 @@
-//! Step 1 of the boot (flow 8 §2): the first connection to Postgres. And
-//! `factory-core forget-projection`, after which a boot folds the log, and the list of
-//! the last boots.
+//! Steps 1 and 2 of the boot (flow 8 §2): the first connection to Postgres, the
+//! schema and the state. And `factory-core forget-projection`, after which a boot folds
+//! the log, and the list of the last boots.
 
 use crate::stops::utc;
 use fc_domain::{Span, State};
@@ -19,6 +19,54 @@ pub fn retry_after(failed: u32) -> Duration {
 
 /// A boot that migrates for longer waits for a lock, or has much to do.
 const SAY_AFTER: Duration = Duration::from_secs(2);
+
+/// Steps 1 and 2 of the boot: a connection that holds the database, the schema and
+/// the state. Nothing is recorded yet, so a boot that loses its connection begins
+/// again, as [`connect`] waits for an outage (F8-J2). An exit would count against
+/// the start limit of the supervisor.
+///
+/// # Errors
+///
+/// What no other connection puts right.
+pub async fn load(url: &str) -> Result<(Store, State), StoreError> {
+    let mut failed = 0;
+    loop {
+        let mut store = connect(url).await?;
+        let lost = match read(&mut store).await {
+            Ok(state) => return Ok((store, state)),
+            Err(error) if error.lost_the_connection() => error,
+            Err(error) => return Err(error),
+        };
+        drop(store);
+        let wait = retry_after(failed);
+        crate::diag(format_args!(
+            "the boot begins again in {} s: {lost}",
+            wait.as_secs()
+        ));
+        tokio::time::sleep(wait).await;
+        failed = failed.saturating_add(1);
+    }
+}
+
+/// Migrates and reads the state. Both wait for a lock as long as it takes, and end
+/// when no answer can come any more (F8-J25).
+async fn read(store: &mut Store) -> Result<State, StoreError> {
+    let watch = store.watch();
+    watch.over("the migration", migrate(store)).await?;
+    store.on_wait(Box::new(|| {
+        crate::diag(format_args!(
+            "the boot waits until another core's open pass ends"
+        ));
+    }));
+    store.on_fold(Box::new(|events| {
+        crate::diag(format_args!(
+            "the boot folds the log of {events} events. A long log takes minutes"
+        ));
+    }));
+    watch
+        .over("the read of the state", store.load_state())
+        .await
+}
 
 /// Migrates the schema, and says when that takes long. `pg_dump` holds a lock on
 /// every table, and a migration that alters one waits until it has ended.

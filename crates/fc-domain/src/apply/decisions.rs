@@ -4,16 +4,16 @@
 
 use crate::decision::{
     ClosedAs, Dates, Decision, DecisionSource, DecisionState, DecisionSubject, Draft, Flag,
-    HeldFor, Hold, HoldCause, Mark, MarkedBy, NoOption, Person, Rating, RulingSource,
+    HeldFor, Hold, HoldCause, Mark, MarkedBy, NoOption, Person, Rating, Ruling, RulingSource,
 };
 use crate::ids::{DecisionId, JobId};
-use crate::model::RulingRef;
+use crate::model::{DropReason, RulingRef, TaskSource, TaskState};
 use crate::payload::{
     DecisionAnswered, DecisionCarried, DecisionClosed, DecisionDefaulted, DecisionHeld,
     DecisionMarked, DecisionPosted, DecisionRaised, DecisionRedraft, DecisionReleased,
-    DecisionWithdrawn, Judged, JudgmentFlagged, JudgmentRecorded,
+    DecisionWithdrawn, Judged, JudgmentFlagged, JudgmentRecorded, TaskCreated,
 };
-use crate::state::State;
+use crate::state::{State, Task};
 use std::collections::btree_map::Entry;
 
 impl State {
@@ -171,11 +171,46 @@ impl State {
     /// An answer closes the decision before it is carried out, so a closed one
     /// takes this event.
     pub(super) fn decision_carried(&mut self, e: &DecisionCarried) {
-        let decision = self.decisions.get_mut(&e.decision_id);
-        if let Some(ruling) = decision.and_then(|decision| decision.ruling.as_mut())
-            && (ruling.ruling_no, &ruling.option_id) == (e.ruling_no, &e.option_id)
-        {
-            ruling.carried_by = Some(e.carried_by.clone());
+        let Some(decision) = self.decisions.get_mut(&e.decision_id) else {
+            return;
+        };
+        let is_it = |it: &&mut Ruling| (it.ruling_no, &it.option_id) == (e.ruling_no, &e.option_id);
+        let Some(ruling) = decision.ruling.as_mut().filter(is_it) else {
+            return;
+        };
+        ruling.carried_by = Some(e.carried_by.clone());
+        if let Some(old) = decision.replaced.last_mut() {
+            old.undone_by.clone_from(&e.revert_tasks);
+        }
+        for copy in &e.copies {
+            if let Some(row) = self.tasks.get_mut(&copy.task_id) {
+                row.copy_of = Some(copy.copy_of);
+                row.state = copy.state.clone();
+            }
+        }
+    }
+
+    /// A row that goes on with the work of one that undoes an option undoes it too. Nothing
+    /// goes on from a row that was dropped with its option: that replacement has provided for
+    /// its work, and a person can still answer an older question about it. A repair does not
+    /// undo the option, so neither does what it leaves.
+    pub(super) fn hands_the_undo_on(&mut self, e: &TaskCreated) {
+        self.has_undos |= matches!(e.source, TaskSource::Revert { .. });
+        let ended_with_its_option = |row: &Task| {
+            matches!(
+                row.state,
+                TaskState::Dropped {
+                    reason: DropReason::RulingReplaced { .. }
+                }
+            )
+        };
+        let before = self.goes_on_from(&e.source);
+        let before = before.filter(|it| !self.tasks.get(it).is_some_and(ended_with_its_option));
+        let replaced = self.decisions.values_mut().flat_map(|it| &mut it.replaced);
+        for old in replaced {
+            if before.is_some_and(|before| old.undone_by.contains(&before)) {
+                old.undone_by.push(e.task_id);
+            }
         }
     }
 

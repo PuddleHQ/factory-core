@@ -166,7 +166,8 @@ the row otherwise:
 - `rulings[]` [MWE]: the rulings the row exists for, set by the core only
   ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out); **judgment**, F2-J16).
   Each launch adds to a second list, `ran_with[]`, the rulings that it follows. A copy
-  names its original in `copy_of` (**judgment**, F2-J17).
+  names its original in `copy_of` (**judgment**, F2-J17). A row that undoes an option has the source `revert`, with the decision
+  and the ruling (F2-J167).
 - `deps` / `needs` ([§1.9](../05-glossary.md#19-deps)): every named id must exist; a cycle anywhere in the graph
   is a refusal — no row in a cycle is eligible, and the cycle is reported with its
   members (**judgment**, J73).

@@ -598,8 +598,8 @@ async fn a_clean_tree_git_cannot_remove_is_kept_with_the_reason() {
     // mirror that is not there.
     let mirror = host.dir.path().join("mirrors/.git");
     let reason = format!(
-        "remove failed: git worktree remove {} in {m}: fatal: cannot change to '{m}': No such file or directory",
-        clone.display(),
+        "remove failed: git worktree move {c} {c}.gone in {m}: fatal: cannot change to '{m}': No such file or directory",
+        c = clone.display(),
         m = mirror.display()
     );
     assert_eq!(c.kept, vec![kept(&clone, &reason)]);
@@ -633,6 +633,24 @@ async fn a_socket_path_that_is_taken_is_logged_and_the_link_still_runs() {
             "mcp socket: Address already in use (os error 98)",
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_other_user_can_read_the_state_and_the_mirrors() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let mirrors = host.dir.path().join("mirrors");
+    std::fs::create_dir(&mirrors).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&mirrors, mode).unwrap();
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+
+    for dir in [host.dir.path().join("state"), mirrors] {
+        let mode = std::fs::metadata(&dir).unwrap().permissions();
+        let mode = std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777;
+        assert_eq!(mode, 0o700, "{}", dir.display());
+    }
 }
 
 #[test]
@@ -699,6 +717,34 @@ async fn each_runtime_registers_as_its_adapter_detects_it() {
             },
         ]
     );
+}
+
+/// F5-J7: at each new session the daemon looks again for a `claude` that it had not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_that_comes_later_is_in_a_heartbeat_of_the_next_session() {
+    let mut core = Core::start().await;
+    let bin = tempfile::tempdir().unwrap();
+    let claude = bin.path().join("claude");
+    let config = format!("[runtimes.claude-cli]\nbin = \"{}\"\n", claude.display());
+    let host = Host::with_config(&core, &config);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    let (reg, _) = core.register().await;
+    assert!(!reg.runtimes[0].available);
+    std::fs::write(&claude, "#!/bin/sh\necho 2.1.353\n").unwrap();
+    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&claude, executable).unwrap();
+
+    let mut reply = register_reply(1);
+    reply.heartbeat_s = 1;
+    let mut link = core.reply(reply).await;
+    let has_claude =
+        |body: &Body| matches!(body, Body::Heartbeat(beat) if beat.runtimes[0].available);
+    let beats = link.until(has_claude).await;
+
+    let Some(Body::Heartbeat(beat)) = &beats.last().unwrap().body else {
+        unreachable!()
+    };
+    assert_eq!(beat.runtimes[0].version, "2.1.353");
 }
 
 /// F5-J53: the daemon reads a command of up to `link::MESSAGE_MAX`, four

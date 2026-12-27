@@ -1,12 +1,12 @@
 //! The edges between tasks (flow 4 §2): what one waits for, and what becomes
 //! of it when the task behind it ends without doing the work.
 
-use crate::decision::{CarriedBy, Decision, DecisionState};
+use crate::decision::{Decision, DecisionState, Ruling};
 use crate::ids::{DecisionId, TaskId};
 use crate::model::{DepCause, DropReason, TaskSource, TaskState, Until};
 use crate::state::{LandingRecord, Refused, State, Task};
 use std::collections::{BTreeMap, BTreeSet};
-use std::slice;
+use std::{iter, slice};
 
 /// Where an edge stands. The waiting filter, the move and the alert all read
 /// it from [`State::edge_state`], so an edge that moves or is lost is never
@@ -47,6 +47,12 @@ fn successor(task: &Task) -> Option<(&TaskId, DepCause)> {
         | TaskState::Paused { .. }
         | TaskState::Blocked { .. } => None,
     }
+}
+
+/// The task that a row ended as a duplicate of.
+fn duplicated(row: &Task) -> Option<&TaskId> {
+    let named = successor(row).filter(|(_, cause)| *cause == DepCause::Duplicate);
+    named.map(|(to, _)| to)
 }
 
 /// Whether a PR of a task that ended is open. The core opens no other one for it
@@ -94,39 +100,95 @@ impl State {
         }
     }
 
-    /// Every task that does the work of another one: the one that it names, or all rows of
-    /// the option that its redesign carried out (flow 4 §2). For a row of a replaced
-    /// ruling that names none, whatever its state, all rows of the option that applies now
-    /// (flow 2 §7.2).
+    /// Every task that does the work of another one: its copy, or the one that it names, or
+    /// all rows of the option that its redesign carried out (flow 4 §2). For a row of a
+    /// replaced ruling that names none, whatever its state, [`State::heirs`].
     pub(crate) fn successors(&self, task: &Task) -> Option<(Vec<TaskId>, DepCause)> {
-        let Some((first, cause)) = successor(task) else {
-            let rows = self.rows_of_the_new_options(task);
-            return (!rows.is_empty()).then_some((rows, DepCause::RulingReplaced));
-        };
+        if let Some(copy) = self.copy(task) {
+            return Some((vec![copy.task_id], DepCause::RulingReplaced));
+        }
+        self.named(task).or_else(|| {
+            let rows = self.heirs(task);
+            (!rows.is_empty()).then_some((rows, DepCause::RulingReplaced))
+        })
+    }
+
+    /// The task that the row names for its work, or all rows of the option that its redesign
+    /// carried out.
+    pub(crate) fn named(&self, task: &Task) -> Option<(Vec<TaskId>, DepCause)> {
+        let (first, cause) = successor(task)?;
         let of_the_option = || {
             let TaskSource::Decision { decision_id, .. } = &self.tasks.get(first)?.source else {
                 return None;
             };
             let decision = self.decisions.get(decision_id)?;
             let is_of_it = decision.redesign_of() == Some(task.task_id);
-            match &decision.ruling.as_ref()?.carried_by {
-                Some(CarriedBy::Tasks { tasks }) if is_of_it => Some(&tasks[..]),
-                _ => None,
-            }
+            let ruling = decision.ruling.as_ref().filter(|_| is_of_it);
+            ruling.map(Ruling::tasks).filter(|rows| !rows.is_empty())
         };
         let to = of_the_option().unwrap_or_else(|| slice::from_ref(first));
         Some((to.to_vec(), cause))
     }
 
-    /// The rows that carry out each decision of which another option replaced the one
-    /// that `row` follows, in the order of their ids.
-    fn rows_of_the_new_options(&self, row: &Task) -> Vec<TaskId> {
-        let mut rows = BTreeSet::new();
-        for (decision, _) in self.replaced_rulings(row) {
-            let ruling = decision.ruling.as_ref();
-            let carried_by = ruling.and_then(|ruling| ruling.carried_by.as_ref());
-            if let Some(CarriedBy::Tasks { tasks }) = carried_by {
-                rows.extend(tasks);
+    /// The copy of a row, which another option took along when it replaced one.
+    pub(crate) fn copy(&self, row: &Task) -> Option<&Task> {
+        // Every edge asks this, and most tasks can have none.
+        if duplicated(row).is_none() && !self.is_of_a_replaced_ruling(row) {
+            return None;
+        }
+        self.any_copy(row)
+    }
+
+    /// The same for a row that a person dropped too. Its edges stay, and the alert on them.
+    pub(crate) fn any_copy(&self, row: &Task) -> Option<&Task> {
+        let mut later = self.tasks.range(row.task_id..).map(|(_, it)| it);
+        later.find(|it| it.copy_of == Some(row.task_id))
+    }
+
+    /// The tasks that the work of the row went to: those that it names, the copy of each of
+    /// them or those that it names, and so on. The copy of the row itself is not one of them.
+    fn went_to(&self, row: &Task) -> BTreeSet<TaskId> {
+        let named = |it: &Task| self.named(it).map_or_else(Vec::new, |(to, _)| to);
+        let mut found = BTreeSet::new();
+        let mut open = named(row);
+        while let Some(at) = open.pop() {
+            if let Some(it) = self.tasks.get(&at).filter(|_| found.insert(at)) {
+                let copy = self.copy(it).map(|copy| vec![copy.task_id]);
+                open.extend(copy.unwrap_or_else(|| named(it)));
+            }
+        }
+        found
+    }
+
+    /// Who has the work of a row of a replaced ruling (flow 2 §7.2), in the order of their
+    /// ids: the copy of the nearest row that it was split off from, or else every row that
+    /// carries out the decision of such a ruling now. Beside these the copy of each row
+    /// whose work went to this one, since a task that waited for that work waits here now.
+    fn heirs(&self, row: &Task) -> Vec<TaskId> {
+        if !self.is_of_a_replaced_ruling(row) {
+            return Vec::new();
+        }
+        let split_off_from = |it: &&Task| {
+            let (TaskSource::FollowUp { parent } | TaskSource::NeedsDecision { parent }) =
+                it.source
+            else {
+                return None;
+            };
+            // Each step goes to an older row, so the walk ends.
+            self.tasks.get(&parent).filter(|_| parent < it.task_id)
+        };
+        let mut from = iter::successors(split_off_from(&row), split_off_from);
+        let copy = from.find_map(|it| self.copy(it));
+        let mut rows: BTreeSet<TaskId> = copy.iter().map(|copy| copy.task_id).collect();
+        for old in self.replaced_rulings(row).filter(|_| copy.is_none()) {
+            let decision = self.decisions.get(&old.decision_id);
+            let next = decision.and_then(|decision| decision.ruling.as_ref());
+            rows.extend(next.map_or(&[][..], Ruling::tasks));
+        }
+        for copy in self.tasks.values() {
+            let of = copy.copy_of.and_then(|of| self.tasks.get(&of));
+            if of.is_some_and(|of| self.went_to(of).contains(&row.task_id)) {
+                rows.insert(copy.task_id);
             }
         }
         rows.into_iter().collect()
@@ -183,10 +245,11 @@ impl State {
         while seen.insert(last)
             && let Some(task) = self.tasks.get(&last)
         {
-            last = match successor(task) {
-                Some((to, _)) => *to,
-                None if !self.is_of_a_replaced_ruling(task) => break,
-                None => match self.rows_of_the_new_options(task)[..] {
+            last = match (self.copy(task), successor(task)) {
+                (Some(copy), _) => copy.task_id,
+                (None, Some((to, _))) => *to,
+                (None, None) if !self.is_of_a_replaced_ruling(task) => break,
+                (None, None) => match self.heirs(task)[..] {
                     [only] => only,
                     _ => return None,
                 },
@@ -203,17 +266,9 @@ impl State {
         waited_for.filter_map(|dep| Some((dep, dep.brief.findings.as_deref()?)))
     }
 
-    /// The tasks of the row's edges that are not met.
-    pub(crate) fn unmet_deps(&self, row: &Task) -> BTreeSet<TaskId> {
-        row.deps
-            .iter()
-            .filter(|(dep, until)| self.edge_state(**dep, **until) != EdgeState::Met)
-            .map(|(dep, _)| *dep)
-            .collect()
-    }
-
     /// The checks of `core task remove-dep`: a `done` edge of a row that has
-    /// not started. An `ended` edge is the core's own (F4-J23).
+    /// not started. An `ended` edge is the core's own (F4-J23), and so is a wait for the undo
+    /// of an option, or of an undo.
     pub(crate) fn can_remove_dep(&self, task_id: TaskId, dep: TaskId) -> Result<(), Refused> {
         let Some(task) = self.tasks.get(&task_id) else {
             return Err(Refused(format!("{task_id} is not a task")));
@@ -227,7 +282,13 @@ impl State {
                 "the core set the dep of {task_id} on {dep}, which ends once {dep} has ended: \
                  no command removes it"
             ),
-            None => format!("{task_id} has no dep on {dep}"),
+            None => match self.tasks.get(&dep) {
+                Some(on) if self.waits_on(task).contains(&dep) => format!(
+                    "{task_id} waits for {dep}, and no command removes that. {}",
+                    self.how_it_ends(on)
+                ),
+                _ => format!("{task_id} has no dep on {dep}"),
+            },
         };
         Err(Refused(why))
     }
@@ -258,7 +319,7 @@ impl State {
                 | DecisionState::Defaulted
                 | DecisionState::Answered { .. } => None,
             });
-            let next = row.deps.keys().copied().chain(held_on);
+            let next = self.waits_on(row).into_iter().chain(held_on);
             open.extend(next.filter(|task| seen.insert(*task)));
         }
         false
@@ -269,15 +330,26 @@ impl State {
     /// The edges of a `running` row count too. It can return to `queued`, and
     /// no move would then look for the cycle.
     pub(crate) fn waits_for(&self, task_id: TaskId) -> BTreeSet<TaskId> {
+        self.all_from(task_id, |row| row.deps.keys().copied().collect())
+    }
+
+    /// `task_id`, and every task that `next` leads to, over any number of rows that have not
+    /// ended.
+    pub(crate) fn all_from(
+        &self,
+        task_id: TaskId,
+        mut next: impl FnMut(&Task) -> BTreeSet<TaskId>,
+    ) -> BTreeSet<TaskId> {
         let mut found = BTreeSet::from([task_id]);
         let mut open = vec![task_id];
         while let Some(at) = open.pop() {
             let live = self.tasks.get(&at).filter(|task| !task.state.is_terminal());
-            for dep in live.into_iter().flat_map(|task| task.deps.keys()) {
-                if found.insert(*dep) {
-                    open.push(*dep);
-                }
-            }
+            open.extend(
+                live.map(&mut next)
+                    .into_iter()
+                    .flatten()
+                    .filter(|it| found.insert(*it)),
+            );
         }
         found
     }

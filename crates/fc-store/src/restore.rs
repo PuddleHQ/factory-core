@@ -1,11 +1,13 @@
 //! What a restore needs of Postgres (flow 8 §9, F8-J20): a new database under a
 //! name of its own, the mark that no core boots on, and the rename.
 
+use crate::limit::{Watch, connected};
 use crate::{
     CORE_LOCK, SESSION, Store, StoreError, cores, nul, projection, projection_name, schema,
 };
 use tokio_postgres::error::{DbError, Severity};
-use tokio_postgres::{Client, GenericClient};
+use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, Config, GenericClient, Row};
 
 /// No core writes to a database with this. The trigger also stops a version that
 /// does not know the mark: the boot records its first event before it serves.
@@ -80,6 +82,20 @@ pub enum Failed {
     Unknown(StoreError),
 }
 
+impl From<StoreError> for Failed {
+    /// An answer that did not come.
+    fn from(error: StoreError) -> Self {
+        Self::Unknown(error)
+    }
+}
+
+impl From<Failed> for StoreError {
+    fn from(failed: Failed) -> Self {
+        let (Failed::Refused(error) | Failed::Unknown(error)) = failed;
+        error
+    }
+}
+
 impl Failed {
     /// Of a statement that changes a database. An error ends the statement, and
     /// what is worse ends the connection.
@@ -96,29 +112,76 @@ impl Failed {
 /// A connection beside the databases of the core, in the one named `postgres`.
 pub struct Server {
     client: Client,
+    config: Config,
+    pid: i32,
 }
 
 impl Server {
     pub async fn connect(url: &str) -> Result<Self, StoreError> {
         let mut config = Store::config(url)?;
         config.dbname("postgres");
-        let client = Store::open(&config).await?.client;
-        // It is quiet for as long as `pg_restore` runs.
-        client.batch_execute("set idle_session_timeout = 0").await?;
-        Ok(Self { client })
+        connected(async {
+            let Store { client, pid, .. } = Store::open(&config).await?;
+            // It is quiet for as long as `pg_restore` runs.
+            let quiet = "set idle_session_timeout = 0";
+            client.batch_execute(quiet).await?;
+            Ok(Self {
+                client,
+                pid,
+                config: config.clone(),
+            })
+        })
+        .await
+    }
+
+    /// Watches over a call that has no limit, on this connection.
+    #[must_use]
+    pub fn watch(&self) -> Watch {
+        Watch {
+            config: self.config.clone(),
+            pid: self.pid,
+        }
+    }
+
+    /// Watches over a call on another connection to this server. Its looks go
+    /// beside the database of `store`, which nobody else may be on when it gets
+    /// another name.
+    #[must_use]
+    pub fn watch_of(&self, store: &Store) -> Watch {
+        Watch {
+            config: self.config.clone(),
+            pid: store.pid,
+        }
+    }
+
+    async fn rows(
+        &self,
+        call: &str,
+        sql: &str,
+        values: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, StoreError> {
+        let asked = async { Ok(self.client.query(sql, values).await?) };
+        self.watch().over(call, asked).await
+    }
+
+    /// Carries out a statement that can wait for a lock of another session.
+    async fn change(&self, call: &str, sql: &str) -> Result<(), Failed> {
+        let asked = async { self.client.batch_execute(sql).await.map_err(Failed::of) };
+        self.watch().over(call, asked).await
     }
 
     /// The names of all databases.
     pub async fn databases(&self) -> Result<Vec<String>, StoreError> {
         let sql = "select datname::text from pg_database order by 1";
-        let rows = self.client.query(sql, &[]).await?;
+        let rows = self.rows("the list of the databases", sql, &[]).await?;
         Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
     /// Each database that a core or a restore holds, with who does, also when it
     /// takes no connection.
     pub async fn cores(&self) -> Result<Vec<(String, String)>, StoreError> {
-        cores(&self.client).await
+        let asked = cores(&self.client);
+        self.watch().over("the list of the cores", asked).await
     }
 
     /// The clients that are on `database`, besides this one and a core that has
@@ -135,7 +198,8 @@ impl Server {
                      and (classid::bigint << 32) + objid::bigint = $2)
              order by backend_start"
         );
-        let rows = self.client.query(&sql, &[&database, &CORE_LOCK]).await?;
+        let values: [&(dyn ToSql + Sync); 2] = [&database, &CORE_LOCK];
+        let rows = self.rows("the list of the sessions", &sql, &values).await?;
         Ok(rows.iter().map(|row| row.get(0)).collect())
     }
 
@@ -146,25 +210,27 @@ impl Server {
             "create database {} template template0 encoding 'UTF8'",
             name.quoted()
         );
-        self.client.batch_execute(&sql).await.map_err(Failed::of)?;
+        self.change("`create database`", &sql).await?;
         let sql = "select oid from pg_database where datname = $1";
-        let row = self.client.query_one(sql, &[&name.0]).await;
         // The database is there by now, whatever the error is.
-        let row = row.map_err(|e| Failed::Unknown(e.into()))?;
-        Ok(Made(row.get(0)))
+        let asked = async { Ok(self.client.query_one(sql, &[&name.0]).await?) };
+        let row = self.watch().over("its number", asked).await;
+        Ok(Made(row.map_err(Failed::Unknown)?.get(0)))
     }
 
     /// The name that a database has now. `None` when it is gone.
     pub async fn name_of(&self, made: Made) -> Result<Option<String>, StoreError> {
         let sql = "select datname::text from pg_database where oid = $1";
-        let row = self.client.query_opt(sql, &[&made.0]).await?;
-        Ok(row.map(|row| row.get(0)))
+        let rows = self
+            .rows("the name of the database", sql, &[&made.0])
+            .await?;
+        Ok(rows.first().map(|row| row.get(0)))
     }
 
     /// Postgres refuses when the new name is taken, also when that happens now.
     pub async fn rename(&self, from: &DatabaseName, to: &DatabaseName) -> Result<(), Failed> {
         let sql = format!("alter database {} rename to {}", from.quoted(), to.quoted());
-        self.client.batch_execute(&sql).await.map_err(Failed::of)
+        self.change("`alter database`", &sql).await
     }
 
     /// Drops the database `name` when it is still the one that was `made`, and
@@ -173,7 +239,7 @@ impl Server {
         let ours = self.name_of(made).await?.as_ref() == Some(&name.0);
         if ours {
             let sql = format!("drop database {} with (force)", name.quoted());
-            self.client.batch_execute(&sql).await?;
+            self.change("`drop database`", &sql).await?;
         }
         Ok(ours)
     }
@@ -184,7 +250,7 @@ impl Store {
     pub async fn connect_beside(url: &str, name: &DatabaseName) -> Result<Self, StoreError> {
         let mut config = Self::config(url)?;
         config.dbname(&name.0);
-        Self::open(&config).await
+        connected(Self::open(&config)).await
     }
 
     /// Ends a restore: brings the schema to this version, writes the state that

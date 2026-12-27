@@ -151,7 +151,7 @@ fn has_passed(state: &State, waiter: Waiter, binding: &Binding) -> bool {
             Waiter::Task { task_id } => state
                 .tasks
                 .get(&task_id)
-                .is_none_or(|row| state.unmet_deps(row).is_disjoint(tasks)),
+                .is_none_or(|row| state.waits_on(row).is_disjoint(tasks)),
             // A job has no edges.
             Waiter::Job { .. } => true,
         },

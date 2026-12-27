@@ -217,9 +217,11 @@ F5-J6; the same rule as the restart order,
 ### 1.5 Runtime availability
 
 Per host and runtime: `{runtime, version, available, slots, probe}`.
-`claude-cli` is available when the binary answered `claude --version` at
-`Register`; the daemon does not probe auth, since a probe spends usage
-(**judgment**, F5-J7). `opencode-local` [v1] is available while llama-server's
+`claude-cli` is available when the binary answered `claude --version`; the daemon
+does not probe auth, since a probe spends usage (**judgment**, F5-J7). It asks at its
+start. While the runtime is not available it asks again at each new session and every
+5 min, so a `claude` that was slow once needs no restart of the daemon. The next
+heartbeat tells the core, and `core status` shows the reason beside the host. `opencode-local` [v1] is available while llama-server's
 `/health` answers on every heartbeat, and has one slot (confirmed, G18). The
 daemon may start OpenCode's server, never the model server (confirmed, round 6).
 
@@ -290,7 +292,8 @@ subscription pool runs the probe:
   one, then reports `UsageProbe{state: RESTARTED}`; restarts back off 1, 2, 4 …
   up to 10 min (confirmed: the daemon restarts a dead probe; the schedule
   **judgment**, J97). A session that tmux does not start is tried 5 times, 200 ms
-  apart, and is then `DOWN` with the error of tmux (**judgment**, F5-J106).
+  apart, and is then `DOWN` with the error of tmux (**judgment**, F5-J106). A call of tmux
+  that has no answer in 10 s is ended and counts as an error.
 - **Start.** `claude` asks once whether to trust the probe's own folder, with
   "No, exit" selected. The daemon sends the arrow key, and Enter only once the
   pane has the mark of the selection (`❯` or `>`) before "Yes" and not before
@@ -755,6 +758,12 @@ The core replies with a new `session_epoch`, the acked cursors, the command
 resend point and a disposition per running attempt. Messages carrying an old
 epoch are refused (refusal 4).
 
+A connection that is not there with its TLS after 30 s is a failed try. The daemon also gives up
+a session in which the core says nothing for 10 min (**judgment**, F5-J160). The core acks each heartbeat,
+so a core that stands still or a connection that was lost without a word shows. 10 min is
+`HOST_LOST` (§3.6): by then the core has given up the runs of the host. An earlier `Register` would
+kill runs that the core still wants (§3.5), because of a short fault in the network.
+
 ### 3.5 Re-attach (protocol) vs kill-and-relaunch (MWE policy)
 
 - **The protocol carries re-attach from the start** (confirmed 2026-12-19, batch
@@ -870,7 +879,8 @@ that never saw it.
 - A `Kill` that comes while the daemon places the attempt (§3.10) waits until the
   placement is over. Then the daemon sends the `Accept` and the `Death`, and starts no
   runtime. A placement that fails ends in its `Reject`. For a judged head the wait is at
-  most about `judged_placement_s` (300 s). A worker's placement has no limit. Before the
+  most about `judged_placement_s` (300 s). A worker's placement has no limit on its time, and
+  a git in it that does nothing for 4 min is ended (§3.10). Before the
   placement the daemon can wait for an earlier attempt of the job (F6-J151). A `Kill` ends that
   wait at once: the daemon sends the `Death` alone, and places nothing.
 - `Interrupt` [v1]: OpenCode only — abort the current generation and keep the
@@ -1008,6 +1018,52 @@ branch, every other worktree of the mirror that holds it lets go of it, whicheve
   again.
 
 The same branch in another repo is in another mirror, and stays where it is.
+
+**A git that stands still is ended** (**judgment**, F5-J159). A clone of a big repo over a slow line can take
+long, so the placement of a worker has no limit on its time. The daemon looks every 10 s at what the
+process group of each git did, in `/proc`: the bytes that its processes read and wrote, also those of
+the disk, and their CPU time. A group with a process that waits for a disk at that moment counts as busy:
+an `fsync` of a big pack moves no byte. After 4 min in which no byte moved, and the group used less than
+a hundredth of a CPU, it ends the group: SIGTERM, and SIGKILL for what is left after 5 s. A git that gets
+SIGTERM removes its lock files. One that is only killed leaves them, and then every later placement in the
+mirror fails. The attempt is then a `Reject` with `WORKTREE_FAILED` that names the command. Without that, a
+silent clone would keep the mirror, and with it every later attempt of the repo on this host. The
+same goes for a hook or a filter that a run wrote into the config of the mirror, and for the git of
+a cleanup.
+
+- **The files of a worktree are deleted under another name**, and not by git. The deletion of files moves no
+  byte and needs next to no CPU, so on a slow disk it looks like a git that stands still. A removal that is cut
+  off can leave a worktree without its `.git`, and nobody can tell that one from a worktree with work in it. So
+  `git worktree move` first gives `a1` the name `a1.gone`. Git refuses that for a worktree that somebody
+  locked, or that has submodules. Then git's record and the branch go, and the files last, for as long as that
+  takes. No other git of the mirror waits for them. When the daemon stops meanwhile, the core sends the cleanup
+  again, and the next daemon finishes it.
+- **A removal asks the keep rules again** once no other git of the mirror runs. Its wait for one can take long,
+  and `git worktree move` takes a changed file along, where `git worktree remove` refused. It also keeps the
+  worktree of an attempt that still runs: one can have been placed there meanwhile.
+- **A placement that fails after `git worktree add` began** removes the worktree again, half or whole. The
+  core learns a path from `Started` only, so no cleanup would come for it.
+- **A clone gets the name of the mirror once it is whole**, so one that was ended leaves none. A mirror
+  without `HEAD` or without the refspec of origin is not whole, and the next placement replaces it. It does
+  so only when the folder holds nothing but what a clone makes. Else the placement fails and names what is
+  in the way, because `worktrees` or `logs` can belong to work that is nowhere else. When only the refspec is
+  missing, it names the command that puts it back.
+- **A placement that waits for the mirror is named in the log** after 10 s. Another git has the mirror, and a
+  git that waits for a disk is not ended (flow 8 §3).
+- **No URL of a remote has a login** (**judgment**, F5-J161). It goes into the log, into the name of the mirror and
+  to the core, which records it for good. So the core refuses at its start a URL in `[remotes]` that has one, and
+  the daemon one in `repo_url_template`: over HTTP any user, with every scheme a password, and also a query or a
+  fragment. The user name alone in `ssh://git@host/path` and `git@host:path` is no secret. An `@` in the path of
+  an HTTP URL looks like the end of a login, and is written `%40`.
+- **What git needs instead.** Over HTTP it gets the token of the attempt from the daemon's credential helper (§3.9),
+  and the daemon has it ask no other helper. A server that does not take that token needs `ssh` with a key.
+- **A login that git adds itself** is cut from what git says before that goes into the log or to the core. A
+  person's own git config can put one into a URL (`url.<base>.insteadOf`).
+- **Only the user of the daemon can read `mirror_root`** and `state_dir` (mode 0700). A mirror has all of a private
+  repo.
+
+Git also gets no program that asks for a password (`GIT_ASKPASS` is empty), because its
+window would wait for a person.
 
 **The mirror is written to by the daemon and by the runs** (**judgment**, F5-J158). Its worktrees share
 one config and the refs of origin. A `git push -u` of a run writes both, and git fails when another
@@ -1409,7 +1465,7 @@ checks" and "findings checked"; the profile values are **judgment**, F5-J18):
 - **The CLI version.** Work hosts run Claude Code **2.1.348 or newer**
   (confirmed 2026-12-20, "pin 2.1.348 or newer"; verified the same day: the
   work host runs 2.1.353). The daemon reports `claude-cli` unavailable when
-  `claude --version` at register is older (**judgment**, J103; F5-J7).
+  `claude --version` is older (**judgment**, J103; F5-J7).
 - **Usage-limit detection** (G33): the exit code of a usage stop is
   undocumented, and there is no headless usage API (verified absent, round 10).
   The 12-12 shape was an HTTP 429 with "You've hit your weekly limit · resets
@@ -1606,7 +1662,7 @@ typed field):
 | `hold` | `running → blocked` with `not-reproducible` (the check recorded as a structured field) or `duplicate` (the original must exist) | confirmed (round 4) |
 | `finish-needs-decision` | follow-up carrying the context with `needs` on the decision, and where the pushed work is; original `done` with `finished_by`. A name that stands for no decision, or for one that closed with no option, is refused as `unusable-decision` | confirmed (Q1, 2026-12-13); the refusal **judgment** (F2-J131) |
 | `questions[]` | one decision per entry, and its id in place of the key. A result that asks more than the work of its task has left is refused as `question-cap`, which does not count when only the questions of other runs since the launch used them up (F2-J140) | **judgment** (F2-J2, F2-J132) |
-| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone, and its `needs` and `rulings[]`, with the rulings that the parent ran with added [MWE] ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)). If the parent's goal is no longer `open`, the row goes to the maintenance lane instead of being refused ([flow 11 §6.1](flow-11-generators-goals.md#61-states)). At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; `needs` and `rulings[]` **judgment** (F2-J16, F2-J17); the maintenance lane **judgment** (F11-J28); the cap **judgment** (J123) |
+| `follow_ups[]` | one row per entry, inheriting the parent's priority, goal and milestone, and its `needs` and `rulings[]`, with the rulings that the parent ran with added [MWE] ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)), and the undo of an option that the parent has ([flow 2 §7.2](flow-02-decisions.md#72-who-waits-for-whom)). If the parent's goal is no longer `open`, the row goes to the maintenance lane instead of being refused ([flow 11 §6.1](flow-11-generators-goals.md#61-states)). At most `MAX_FOLLOW_UPS` = 20 entries: a result with more is refused as a `schema` refusal and creates no row | confirmed (round 4) for the source; inheritance J10; `needs` and `rulings[]` **judgment** (F2-J16, F2-J17); the maintenance lane **judgment** (F11-J28); the cap **judgment** (J123) |
 | fixer | `finish` and `checkpoint` only. The attested branch must be the one of the task in `fix_of`, at `branch.head_sha`, or the result is refused as `unattested-head`. The head must differ from `fix_of.head_sha`, the head the round started on (T-2072), or it is refused as `unmoved-head` (F5-J121). Both refusals count. The row stays `running`, and no PR is opened. The core records `pr.head_attested` for the PR; `done` of the fixer row waits for the next run on the integration branch to be green ([flow 6 §7](flow-06-landing.md#7-done-semantics)) | verified (T-2072, `ci-fix` trap); the event **judgment** (J93) |
 
 **What a fixer is told** [MWE]. The prompt says what is wrong for each reason in `fix_of`, which files
@@ -2652,7 +2708,7 @@ after which a recorded input gives other decisions raises the version.
 | `job.finished` | decision | core | `job_id`, `outcome` (`succeeded` \| `failed` \| `cancelled`) | job terminal. The fold keeps the time of the event, from which TASKLESS_RETRY_H runs ([flow 6 §3.1](flow-06-landing.md#31-the-review-job-mwe)) |
 | `deaths.excused` | decision | core | `task_id`, `job_id`, `judgment_id`, `excused[{attempt, cause}]` | these deaths of the job count no longer, and the job is `active` again. The cause in `death.classified` stays, and `cause` here is what the investigator said (§5.3) |
 | `alert.raised` | decision | core | `kind` (`infra-requeues`, `unfittable`, `host-rejected`, `usage-stale`, `relaunch-cap` [S], `start-deadline`, `kill-unanswered`, `host-reconnects`, `handovers`, …), `subject` | UI alert. The MWE's new kinds are listed in the event catalogues of flows [2](flow-02-decisions.md#10-event-catalogue), [4](flow-04-scheduling.md#8-event-catalogue), [8](flow-08-recovery.md#10-event-catalogue) and [11](flow-11-generators-goals.md#11-event-catalogue) |
-| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, `host-reconnects`, `relaunch-cap` (F5-J145), the PR and repo alerts of flow 6); `infra-requeues`, `handovers`, `host-rejected` and `start-deadline` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over. `duplicates-dropped` ends when the work merges after all (F4-J107) | UI alert removed |
+| `alert.cleared` | decision | core | the `alert.raised` payload it ends. Only an alert that stands for a condition over time is cleared, once its instance no longer holds (`usage-stale`, `unfittable`, `kill-unanswered`, `host-reconnects`, `relaunch-cap` (F5-J145), the PR and repo alerts of flow 6); `infra-requeues`, `handovers`, `host-rejected` and `start-deadline` report one occurrence and stay (**judgment**, J109), with two exceptions (F6-J58): `subject-job-failed` and `infra-requeues` of a job without a task end once a later job of its subject exists, and `host-rejected` and `start-deadline` end when that host shows that they are over. `duplicates-dropped` ends when the work merges after all (F4-J107), and `option-not-undone` on a task ends when a copy of the task has the undo (F2-J187) | UI alert removed |
 
 Task transitions caused by this flow (`task.state_changed`, `task.created` for
 follow-ups) are flow 1's events, appended in the same transaction as the
@@ -2788,8 +2844,9 @@ Reversible defaults, for the register in
 - **F5-J6** — any daemon message is a sign of life; host-loss silence counts
   only the core's uptime since its current boot (as J88); `revoked` host
   state.
-- **F5-J7** — `claude-cli` availability = `claude --version` at register,
-  2.1.348 or newer (J103); no auth probe.
+- **F5-J7** — `claude-cli` availability = `claude --version` at the start of the
+  daemon, and again while it is not available (§1.5), 2.1.348 or newer (J103); no
+  auth probe.
 - **F5-J8** — placement rule (most free cores, ties by host id; tier mapping
   order) and the content of the dispatch transaction with an outbox entry.
 - **F5-J9** — result schemas: envelope, per-kind payloads, investigator modes,
@@ -3576,6 +3633,25 @@ The next eight are of 2026-12-23, for the `review` job.
   another git has and a ref of origin that changed under the fetch, because the next try can find neither.
   Rejected: a lock that a run takes too, because the run calls git itself. Rejected: a mirror for each
   attempt, because each would fetch the whole repo.
+- **F5-J159** (2026-12-26): the daemon ends a git for a worker or a cleanup once it has done nothing for 4 min
+  (§3.10). That is less than the core's 10 min for a start and its 5 min for a kill, so the daemon says why first.
+  Rejected: git's own `http.lowSpeedLimit` and `http.lowSpeedTime`. A server that prepares a pack sends 5 bytes
+  every 5 s to say that it is there, and git ended such a clone at the lowest limit, 1 byte a second. Measured
+  with git 2.47 and a server that was busy for 400 s: with a time of 30 s the clone ended after 57 s, with 60 s
+  after 137 s, and with 120 s after 178 s. The watch, set to 20 s, let a clone from a server that was busy for
+  150 s come to its end.
+  The settings also miss a TLS that does not begin, a remote over `ssh` and a hook.
+  Rejected: `git worktree remove`, with this limit or without one. Measured with 5 ms added to each
+  call on a file, in a tree of 20,000: it seemed to stand still for up to 90 s at a time in 272 s. Without the
+  limit, a daemon that stops can still cut it off half-way. `git status`
+  took 17 s, because it looks at the files in several threads, and a checkout wrote bytes all the time.
+- **F5-J160** (2026-12-26): the daemon ends a session in which the core said nothing for `HOST_LOST`, and connects
+  again (§3.4). A core that is only slow ends itself after 2 min
+  ([flow 8 §3](flow-08-recovery.md#3-what-fails-and-what-recovers-it)). Rejected: pings with a short limit, because
+  each new `Register` costs the host its runs.
+- **F5-J161** (2026-12-27): a login in the URL of a remote is refused at the start (§3.10). Rejected: to cut it
+  wherever the URL shows. Three reviews each found one more such place. Without the login two repos could also
+  have one mirror, and the work of one could be pushed to the other.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

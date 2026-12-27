@@ -23,12 +23,14 @@ pub mod tls;
 pub mod writer;
 
 use config::{Config, GitHubBackend};
-use fc_domain::EventBody;
 use fc_domain::payload::CoreBooted;
+use fc_domain::{EventBody, knobs};
 use fc_github::{FileFake, GitHub, HttpGitHub};
 use fc_proto::hostlink::v1::host_link_server::HostLinkServer;
+use fc_proto::link;
 use fc_proto::operator::v1::operator_server::OperatorServer;
 use std::sync::Arc;
+use std::time::Duration;
 use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Identity, Server, ServerTlsConfig};
 use writer::Writer;
@@ -91,8 +93,8 @@ pub async fn run(config: Config) -> Result<(), Error> {
     let tls = tls::ensure(&config.tls_dir, &config.tls_names)?;
     let identity = Identity::from_pem(std::fs::read(&tls.cert)?, std::fs::read(&tls.key)?);
 
-    let mut store = boot::connect(&config.database_url).await?;
-    boot::migrate(&mut store).await?;
+    // 1. Load the projection, or rebuild it, and record core.booted.
+    let (mut store, state) = boot::load(&config.database_url).await?;
     store.on_before_commit(Box::new(|events, state| {
         for event in events {
             if let EventBody::JobAssignPending(pending) = &event.body {
@@ -103,18 +105,6 @@ pub async fn run(config: Config) -> Result<(), Error> {
             }
         }
     }));
-    store.on_wait(Box::new(|| {
-        diag(format_args!(
-            "the boot waits until another core's open pass ends"
-        ));
-    }));
-    store.on_fold(Box::new(|events| {
-        diag(format_args!(
-            "the boot folds the log of {events} events. A long log takes minutes"
-        ));
-    }));
-    // 1. Load the projection, or rebuild it, and record core.booted.
-    let state = store.load_state().await?;
     let booted = CoreBooted {
         core_version: VERSION.into(),
         boot_id: boot_id(),
@@ -137,6 +127,27 @@ pub async fn run(config: Config) -> Result<(), Error> {
         }
         GitHubBackend::Fake(path) => serve(FileFake::open(path), writer, &config, identity).await,
     }
+}
+
+/// The server asks a client that is quiet for this long whether it is there.
+const PING_AFTER: Duration = Duration::from_secs(60);
+/// It closes the connection of one that says nothing for as long as this. A daemon
+/// that comes back earlier goes on with its runs, and the core gives up a host only
+/// then.
+const HOST_LOST: Duration = Duration::from_millis(knobs::HOST_LOST.0 as u64);
+
+/// The server of the core, before it has its services. It closes the connection of a
+/// client that is gone.
+fn pinging_server() -> Server {
+    Server::builder()
+        .http2_keepalive_interval(Some(PING_AFTER))
+        .http2_keepalive_timeout(Some(HOST_LOST.saturating_sub(PING_AFTER)))
+}
+
+fn server_tls(identity: Identity) -> ServerTlsConfig {
+    ServerTlsConfig::new()
+        .identity(identity)
+        .timeout(link::CONNECT_WITHIN)
 }
 
 async fn serve<G: GitHub>(
@@ -174,10 +185,10 @@ async fn serve<G: GitHub>(
     {
         diag(format_args!("there is no page: {why}"));
     }
-    let server = Server::builder()
-        .tls_config(ServerTlsConfig::new().identity(identity))?
+    let server = pinging_server()
+        .tls_config(server_tls(identity))?
         .add_service(InterceptedService::new(
-            HostLinkServer::new(hostlink).max_decoding_message_size(fc_proto::link::MESSAGE_MAX),
+            HostLinkServer::new(hostlink).max_decoding_message_size(link::MESSAGE_MAX),
             move |call: tonic::Request<()>| {
                 hostlink::enrolled(&enrolment.state(), call.metadata()).map(|()| call)
             },
@@ -196,8 +207,53 @@ async fn serve<G: GitHub>(
     let cadence = poller::Cadence {
         fast: config.poll_fast,
         slow: config.poll_slow,
-        late: std::time::Duration::from_secs(10),
+        late: Duration::from_secs(10),
     };
     supervise("the poller", tokio::spawn(poller::run(gh, writer, cadence)));
     Ok(server.await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_stream::wrappers::TcpListenerStream;
+    use tonic::service::Routes;
+
+    /// The seconds until `server` closes the connection of a client that says `first`
+    /// and then nothing. The clock is paused, and goes on when nothing else can.
+    async fn closed_after(mut server: Server, first: &[u8]) -> u64 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let router = server.add_routes(Routes::default());
+        tokio::spawn(router.serve_with_incoming(TcpListenerStream::new(listener)));
+        let start = tokio::time::Instant::now();
+        client.write_all(first).await.unwrap();
+        // A close with something unread is an error here, and an end all the same.
+        client.read_to_end(&mut Vec::new()).await.ok();
+        start.elapsed().as_secs()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_answers_no_ping_is_closed_when_the_core_gives_up_its_host() {
+        // The preface of HTTP/2 and empty SETTINGS.
+        let hello = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+        assert_eq!(closed_after(pinging_server(), hello).await, 600);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_begins_no_tls_is_closed_after_30_s() {
+        fc_github::install_crypto_provider();
+        let dir = tempfile::tempdir().unwrap();
+        let files = tls::ensure(dir.path(), &["localhost".to_owned()]).unwrap();
+        let read = |path| std::fs::read(path).unwrap();
+        let identity = Identity::from_pem(read(files.cert), read(files.key));
+
+        let server = pinging_server().tls_config(server_tls(identity)).unwrap();
+
+        assert_eq!(closed_after(server, b"").await, 30);
+    }
 }

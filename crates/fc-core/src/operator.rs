@@ -22,7 +22,7 @@ use fc_domain::payload::{
     TaskDepChanged, TaskDropRequested, TaskPriorityChanged, TaskUnstuck,
 };
 use fc_domain::placement::{Board, Candidate};
-use fc_domain::state::{Close, FailingEffect, Job, LandingRecord, Owner, State, Task};
+use fc_domain::state::{Close, FailingEffect, Host, Job, LandingRecord, Owner, State, Task};
 use fc_domain::surgery::start_of_unstick;
 use fc_domain::{
     Actor, Bp, Event, EventBody, HostId, Intent, JobId, JudgmentId, NoReview, ParseIdError, PoolId,
@@ -705,60 +705,82 @@ impl Operator for OperatorService {
         &self,
         request: Request<pb::DecisionAnswerRequest>,
     ) -> Result<Response<pb::DecisionAnswerReply>, Status> {
-        decisions::answer(self, request).await.map(Response::new)
+        decisions::answer(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn decision_mark_fundamental(
         &self,
         request: Request<pb::DecisionMarkRequest>,
     ) -> Result<Response<pb::DecisionMarkReply>, Status> {
-        decisions::mark(self, request, EventBody::DecisionMarkedFundamental)
-            .await
-            .map(Response::new)
+        decisions::mark(
+            self,
+            self.holder(&request)?,
+            request.into_inner(),
+            EventBody::DecisionMarkedFundamental,
+        )
+        .await
+        .map(Response::new)
     }
 
     async fn decision_mark_irreversible(
         &self,
         request: Request<pb::DecisionMarkRequest>,
     ) -> Result<Response<pb::DecisionMarkReply>, Status> {
-        decisions::mark(self, request, EventBody::DecisionMarkedIrreversible)
-            .await
-            .map(Response::new)
+        decisions::mark(
+            self,
+            self.holder(&request)?,
+            request.into_inner(),
+            EventBody::DecisionMarkedIrreversible,
+        )
+        .await
+        .map(Response::new)
     }
 
     async fn decision_redraft(
         &self,
         request: Request<pb::DecisionRedraftRequest>,
     ) -> Result<Response<pb::DecisionRedraftReply>, Status> {
-        decisions::redraft(self, request).await.map(Response::new)
+        decisions::redraft(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn decision_steer(
         &self,
         request: Request<pb::DecisionSteerRequest>,
     ) -> Result<Response<pb::DecisionSteerReply>, Status> {
-        decisions::steer(self, request).await.map(Response::new)
+        decisions::steer(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn decision_defer(
         &self,
         request: Request<pb::DecisionDeferRequest>,
     ) -> Result<Response<pb::DecisionDeferReply>, Status> {
-        decisions::defer(self, request).await.map(Response::new)
+        decisions::defer(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn decision_withdraw(
         &self,
         request: Request<pb::DecisionWithdrawRequest>,
     ) -> Result<Response<pb::DecisionWithdrawReply>, Status> {
-        decisions::withdraw(self, request).await.map(Response::new)
+        decisions::withdraw(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn judgment_flag(
         &self,
         request: Request<pb::JudgmentFlagRequest>,
     ) -> Result<Response<pb::JudgmentFlagReply>, Status> {
-        decisions::flag(self, request).await.map(Response::new)
+        decisions::flag(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn status(
@@ -786,21 +808,21 @@ impl Operator for OperatorService {
         &self,
         request: Request<pb::DecisionListRequest>,
     ) -> Result<Response<pb::DecisionPage>, Status> {
-        decisions::list(self, request).map(Response::new)
+        decisions::list(self, self.holder(&request)?, request.get_ref()).map(Response::new)
     }
 
     async fn decision_next(
         &self,
         request: Request<pb::DecisionNextRequest>,
     ) -> Result<Response<pb::DecisionPage>, Status> {
-        decisions::next(self, request).map(Response::new)
+        decisions::next(self, self.holder(&request)?, request.get_ref()).map(Response::new)
     }
 
     async fn decision_show(
         &self,
         request: Request<pb::DecisionShowRequest>,
     ) -> Result<Response<pb::DecisionPage>, Status> {
-        decisions::show(self, &request).map(Response::new)
+        decisions::show(self, self.holder(&request)?, &request.into_inner()).map(Response::new)
     }
 
     async fn surgery_open(
@@ -1279,6 +1301,23 @@ fn unlinked_pr(task: &Task) -> String {
     }
 }
 
+fn host_status(state: &State, host: &Host) -> pb::HostStatus {
+    let of_host = state
+        .live_attempts()
+        .filter(|(_, a)| a.host_id == host.host_id);
+    let runtimes = host.registration.iter().flat_map(|r| &r.runtimes);
+    pb::HostStatus {
+        host_id: host.host_id.0.clone(),
+        name: host.name.clone(),
+        state: wire_name(host.state),
+        live_attempts: u32::try_from(of_host.count()).unwrap_or(u32::MAX),
+        unavailable: runtimes
+            .filter(|runtime| !runtime.available)
+            .map(|runtime| format!("{}: {}", runtime.runtime.0, runtime.probe_detail))
+            .collect(),
+    }
+}
+
 fn status(state: &State) -> pb::StatusReply {
     let waits = Waits::of(state);
     let prs = Prs::of(state, &waits);
@@ -1319,22 +1358,6 @@ fn status(state: &State) -> pb::StatusReply {
             }
         })
         .collect();
-    let hosts = state
-        .hosts
-        .values()
-        .map(|host| pb::HostStatus {
-            host_id: host.host_id.0.clone(),
-            name: host.name.clone(),
-            state: wire_name(host.state),
-            live_attempts: u32::try_from(
-                state
-                    .live_attempts()
-                    .filter(|(_, a)| a.host_id == host.host_id)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
-        })
-        .collect();
     let pools = state
         .pools
         .iter()
@@ -1370,7 +1393,11 @@ fn status(state: &State) -> pb::StatusReply {
             let is_recent = |at| state.now - at < FAILED_SHOWN;
             job.state == JobState::Failed && job.finished_at.is_some_and(is_recent)
         }),
-        hosts,
+        hosts: state
+            .hosts
+            .values()
+            .map(|host| host_status(state, host))
+            .collect(),
         pools,
         alerts,
         stops: stops::on(state),

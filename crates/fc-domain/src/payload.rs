@@ -1075,6 +1075,19 @@ pub struct DecisionCarried {
     pub ruling_no: u32,
     pub option_id: OptionId,
     pub carried_by: CarriedBy,
+    /// The tasks that undo the ruling that this one replaced.
+    pub revert_tasks: Vec<TaskId>,
+    pub copies: Vec<CopiedTask>,
+}
+
+/// A task that ran with a replaced ruling, and that the option of the ruling did not make.
+/// The copy does its work once more under the new option (flow 2 §7.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopiedTask {
+    pub task_id: TaskId,
+    pub copy_of: TaskId,
+    /// Where the original stood: paused, or else queued.
+    pub state: TaskState,
 }
 
 /// `core decision steer`: "could we do X instead?" (flow 2 §8).

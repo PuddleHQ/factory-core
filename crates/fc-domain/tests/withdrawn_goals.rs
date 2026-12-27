@@ -729,12 +729,14 @@ fn a_follow_up_that_goes_with_the_goal_is_told() {
     sim.input(goal_withdrawn(1));
 
     assert_eq!((sim.task_state(2), sim.task_state(3)), (GONE, GONE));
-    let told = "T-1 asked for T-3, \"a bug in the parser\", while it worked on GL-1, which was \
-                withdrawn. So the core dropped T-3, and it cannot tell whether T-3 is about \
-                something else. If it still matters, add it again with `core task add`";
+    let told = format!(
+        "T-1 asked for T-3, \"a bug in the parser\", while it worked on GL-1, which was withdrawn. \
+         So the core dropped T-3, and it cannot tell whether T-3 is about something else. If it \
+         still matters, add it again: {ADD_A_TASK}"
+    );
     assert_eq!(
         alerts_of(&sim, AlertKind::FollowUpsDropped),
-        [(on(3), told)]
+        [(on(3), told.as_str())]
     );
 }
 
@@ -758,12 +760,14 @@ fn a_follow_up_of_a_replaced_option_and_a_withdrawn_goal_is_told_of_the_option()
     let decision_id = "D-1".into();
     let reason = DropReason::RulingReplaced { decision_id };
     assert_eq!(sim.task_state(2), TaskState::Dropped { reason });
-    let told = "T-1 asked for T-2, \"a bug in the parser\", while it worked on option \"A\" of D-1, \
-                which another option replaced. So the core dropped T-2, and it cannot tell whether \
-                T-2 is about something else. If it still matters, add it again with `core task add`";
+    let told = format!(
+        "T-1 asked for T-2, \"a bug in the parser\", while it worked on option \"A\" of D-1, \
+         which another option replaced. So the core dropped T-2, and it cannot tell whether \
+         T-2 is about something else. If it still matters, add it again: {ADD_A_TASK}"
+    );
     assert_eq!(
         alerts_of(&sim, AlertKind::FollowUpsDropped),
-        [(on(2), told)]
+        [(on(2), told.as_str())]
     );
 }
 
