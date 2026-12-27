@@ -35,6 +35,12 @@ enum Command {
         #[arg(long)]
         into: String,
     },
+    /// Delete the stored state, which the next boot makes again from the log. Nothing else
+    /// changes. For a direct repair of a core that takes no commands: stop the core first.
+    ForgetProjection {
+        #[arg(long, env = "FC_CONFIG")]
+        config: PathBuf,
+    },
     /// Write down that the core ended again and again and was given up, for the next
     /// boot to record. The unit that the core's `OnFailure=` starts runs it, with the
     /// end of the journal of the core on stdin. It needs no database.
@@ -69,6 +75,10 @@ async fn main() -> std::process::ExitCode {
                 let now = fc_core::writer::now();
                 fc_core::backup::restore(&url, &backup, &dump, &into, now).await
             }
+            Err(e) => Err(e.into()),
+        },
+        Command::ForgetProjection { config } => match fc_core::config::database_url(&config) {
+            Ok(url) => fc_core::boot::forget_projection(&url).await,
             Err(e) => Err(e.into()),
         },
         Command::CrashMarker {

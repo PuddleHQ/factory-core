@@ -17,6 +17,7 @@ use fc_domain::model::Cause;
 use fc_domain::{Event, EventBody, State};
 use fc_testkit::{Cut, Lost, TestServer};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -328,4 +329,90 @@ async fn a_core_that_was_suspended_restarts_and_its_run_dies_as_core_restart() {
             .all(|death| *death == (Cause::CoreRestart, false)),
         "{causes:?}"
     );
+}
+
+fn forget_projection(folder: &Path) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_factory-core"))
+        .args(["forget-projection", "--config"])
+        .arg(folder.join("core.toml"))
+        .env_remove("FC_CONFIG")
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    (out.status.success(), String::from_utf8(said).unwrap())
+}
+
+#[test]
+fn forget_projection_names_the_config_that_it_cannot_read() {
+    let folder = tempfile::tempdir().unwrap();
+
+    let (ok, said) = forget_projection(folder.path());
+
+    let missing = folder.path().join("core.toml");
+    assert!(!ok, "{said}");
+    assert!(said.contains(missing.to_str().unwrap()), "{said}");
+}
+
+/// F8-J12. The damaged state decodes and stands at the end of the log, so a boot takes
+/// it. The command after which it does not is refused while a core runs, which would
+/// write its state back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_boot_after_forget_projection_has_the_state_of_the_log() {
+    let mut h = Harness::on(fc_testkit::test_db().await);
+    h.start(None).await;
+    let enrol = ["repo", "add", REPO, "--integration-branch", "master"];
+    h.cli(&enrol).await.unwrap();
+    let (ok, said) = forget_projection(h.dir.path());
+    assert!(!ok, "{said}");
+    let refused = "factory-core: nothing is deleted: another core holds this database, with \
+                   process ";
+    assert!(said.starts_with(refused), "{said}");
+    h.stop().await;
+
+    let (sql, connection) = tokio_postgres::connect(&h.db.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    // Another version left its state, which it takes when it boots again.
+    let damage = "update projection set data = jsonb_set(data, '{repos}', '{}');
+         insert into projection select 'state@1', 1, data from projection";
+    sql.batch_execute(damage).await.unwrap();
+    let add = [
+        "task",
+        "add",
+        "--repo",
+        REPO,
+        "--title",
+        "x",
+        "--priority",
+        "P1",
+    ];
+    let add = [&add[..], &["--footprint-area", "api", "--maintenance"]].concat();
+    h.start(None).await;
+    let without = h.cli(&add).await.unwrap_err();
+    h.stop().await;
+    let log = h.events().await;
+    let forgotten = forget_projection(h.dir.path());
+    let again = forget_projection(h.dir.path());
+
+    assert!(without.contains("not an enrolled repo"), "{without}");
+    let at = log.last().unwrap().seq;
+    let version = fc_domain::state::STATE_VERSION;
+    let ends =
+        format!("the log is as it was and ends at event {at}. The next boot folds all of it\n");
+    let deleted = format!(
+        "deleted state@1, the state at event 1\ndeleted state@{version}, the state at event {at}\n"
+    );
+    let mut lines: Vec<&str> = forgotten.1.split_inclusive('\n').collect();
+    lines.sort_unstable();
+    assert_eq!(
+        (forgotten.0, lines.concat()),
+        (true, [deleted, ends.clone()].concat())
+    );
+    assert_eq!(again, (true, format!("no state was stored\n{ends}")));
+    assert_eq!(h.events().await, log);
+    h.start(None).await;
+    h.cli(&add).await.unwrap();
+    h.stop().await;
+    fc_testkit::assert_replays(&mut h.db.store().await).await;
 }

@@ -14,6 +14,7 @@ mod folder;
 pub mod hostlink;
 pub mod kill;
 pub mod operator;
+mod page;
 pub mod poller;
 mod queue;
 mod stops;
@@ -45,6 +46,12 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 )]
 pub(crate) fn diag(message: std::fmt::Arguments<'_>) {
     eprintln!("factory-core: {message}");
+}
+
+/// Writes one line of a command's answer to stdout.
+#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
+pub(crate) fn say(line: &str) {
+    println!("{line}");
 }
 
 /// Ends the process when `task` panics. The writer, the effect runner and
@@ -157,12 +164,12 @@ async fn serve<G: GitHub>(
         gh.clone(),
         Arc::new(config.remotes.clone()),
     );
-    let operator = operator::OperatorService::new(
+    let operator = Arc::new(operator::OperatorService::new(
         writer.clone(),
         config.operator_tokens.clone(),
         config.dev_mode(),
         config.factory_repo.clone(),
-    );
+    ));
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let local_addr = listener.local_addr()?;
     #[expect(
@@ -172,6 +179,12 @@ async fn serve<G: GitHub>(
     {
         println!("factory-core {VERSION} listening on {local_addr}");
     }
+    // The factory does its work without the page too.
+    if let Some(page) = &config.page
+        && let Err(why) = page::open(page, operator.clone()).await
+    {
+        diag(format_args!("there is no page: {why}"));
+    }
     let server = pinging_server()
         .tls_config(server_tls(identity))?
         .add_service(InterceptedService::new(
@@ -180,7 +193,7 @@ async fn serve<G: GitHub>(
                 hostlink::enrolled(&enrolment.state(), call.metadata()).map(|()| call)
             },
         ))
-        .add_service(OperatorServer::new(operator))
+        .add_service(OperatorServer::from_arc(operator))
         .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener));
     // 3. Resume open intents; 4. the writer ticks, and GitHub is read.
     supervise(

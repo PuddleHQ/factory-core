@@ -98,7 +98,7 @@ The numbers 148, 157 and 162 are issues. #153 and #171 were this file.
 
 ### In work
 
-`master` has `RULES_VERSION` 39, `STATE_VERSION` 65 and `PROTOCOL_MINOR` 4. The worktrees are in
+`master` has `RULES_VERSION` 40, `STATE_VERSION` 65 and `PROTOCOL_MINOR` 4. The worktrees are in
 `~/repos/factory-core-wt/`. The branches below exist on this machine alone.
 
 Heads and verdicts change by the hour. `git log -1 <branch>` gives the head, and the last lines of `progress.md` that name
@@ -117,7 +117,7 @@ A worktree with `review` in its name belongs to a reviewer. `live-trial` holds t
 
 1. U2.
 2. Then the rest of unit 11 and the rest of unit 16, side by side. Parts that raise `STATE_VERSION` land one after the other.
-3. The live run of unit 10, with the user's yes. Unit 17 has what it needs. Unit 13 needs 11 and 12. Units 18 and 19
+3. The live run of unit 10, with the user's yes. Unit 17 is in work. Unit 13 needs 11 and 12. Units 18 and 19
    need nothing that is still open, so they can fill a free slot.
 4. When U2 has landed: put the 88 test binaries of `fc-domain` into 5 groups. The build of a mutant then costs less than half.
 
@@ -146,7 +146,7 @@ recommendation at once. So show the user the list of those first.
 | R4 | the record of a surgery: `core surgery open`, `close` and `list`. **It needs `factory_repo = "<owner>/<repo>"` at the top of `core.toml`**, and that repo enrolled. The boot and `core status` say so until then. An older binary refuses a config with that line |
 | R5 | the commands that need an open surgery: `core task unstick`, `core attempt kill` and `core host revoke`. **`core task unstick` without `--surgery` is refused from here on**, and the refusal says what to type. `RULES_VERSION` rises, because the alerts name the new form |
 | R6 | the marker of a crash loop: `factory-core crash-marker`, and the boot that records it. **It needs `state_dir = "<folder>"` at the top of `core.toml`**, and each boot says so until then. An older binary refuses a config with that line. No unit runs the command before R10 |
-| R7 | the direct repair |
+| R7 | the direct repair. `factory-core forget-projection` is here, and the record of one is next |
 | R8 | the first boot of a restored store. **A restored store cannot boot before R8**, and R8 holds every launch and all that was still to be sent to GitHub, except a `disarm` |
 | R9 | the alerts `core-was-down` and `backup-stale`. It raises `RULES_VERSION` too |
 | R10, R11 | the files of the services, which it does not install, and the proof |
@@ -292,8 +292,8 @@ These have no issue yet.
 
 ### Questions for the user
 
-Each has a default that is in use until the user answers. None blocks the build. Where the last column
-says "keep", the driver recommends the default. Ask 1 to 7 first.
+Each has a default that is in use until the user answers. Only 23 blocks a part of the build. Where the last column
+says "keep", the driver recommends the default. Ask 1 to 7 and 23 first.
 
 | # | question | the default in use | recommendation |
 |---|---|---|---|
@@ -319,6 +319,11 @@ says "keep", the driver recommends the default. Ask 1 to 7 first.
 | 20 | Who starts the driver when its session has ended? | the user | keep |
 | 21 | Three smaller ones in [flow 11](docs/flows/flow-11-generators-goals.md#open-questions): the time of the quality review, a goal that is built already, and known faults at the end of a milestone | as written there | keep |
 | 22 | Is the release run (unit 15) built directly after goals? Until it exists no milestone can end, so only the first one is ever worked on ([flow 11 §8.1](docs/flows/flow-11-generators-goals.md#81-states)) | yes | **yes** |
+| 23 | May the build of the page use a package with the licence MPL-2.0? `vite` needs `lightningcss`, which has it. It runs at build time, and no line of it reaches the page. `deny.toml` leaves a new licence to the operator | **no. The page itself is not built before the yes**, only the core's side of it | **yes, for that package alone** |
+| 24 | How does the user log in on the page, where no traefik is? | not built. Planned: `core page` prints a link that works once, and the browser never gets the user's token | keep. The other ways are to paste the token into the page, or no login |
+| 25 | Does the page show the Markdown of a worker as plain text? | not built. Planned: yes. No link can be clicked and no picture is loaded | keep |
+| 26 | Does the build of the page do without ESLint, which brings 104 packages? | not built. Planned: yes, with a strict type check and a small check of our own that refuses `{@html}` | keep |
+| 27 | Does the page show a task with its decisions, but no queue and no status? | not built. Planned: yes. The rest stays in the CLI | keep |
 
 **Decided:** a hard STOP holds every launch, repairs too (2026-12-25, under [Decided](#decided)).
 
@@ -385,7 +390,7 @@ needs have merged. The units that are done are in the table [above](#done).
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
 | 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema, the lock of one core for one database, `factory-core restore`, the record of a surgery, the commands that need one, and the marker of a crash loop are built. The boot on a restored database is not. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
-| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12) | 10 |
+| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12). The door in the core is built. After it: the commands and the reads as JSON, the login, and then the page, which waits for question 23 | in work |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
 

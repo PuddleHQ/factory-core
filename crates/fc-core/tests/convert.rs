@@ -3401,8 +3401,39 @@ fn the_worker_on_the_bug_of_a_surgery_reads_each_surgery_and_leaves_the_factory_
     assert!(!other.contains("Surgery"), "{other}");
 }
 
+/// A follow-up of the bug has a text of its own, and so has one of that follow-up. They
+/// are about the running factory too.
+#[test]
+fn a_worker_whose_task_came_out_of_a_surgery_leaves_the_factory_alone() {
+    let mut state = state();
+    three_surgeries(&mut state);
+    let after = |n| TaskSource::FollowUp { parent: TaskId(n) };
+    add_row(&mut state, 3, "a part", "Test it.", after(2), vec![]);
+    add_row(
+        &mut state,
+        4,
+        "a part of that",
+        "Name it.",
+        after(3),
+        vec![],
+    );
+    add_row(&mut state, 5, "a part of T-1", "Move it.", after(1), vec![]);
+    let prompt = |n| render_prompt(&state, &state.tasks[&TaskId(n)], &Brief::default());
+
+    for n in [3, 4] {
+        let section = format!(
+            "\n\n## Surgery on the factory\n\nT-{n} comes from a fault that needed a surgery on the \
+             running factory. A person or the driver does that, and it is not the work of this \
+             task. Change this repository, and {HANDS_OFF}.\n\n## "
+        );
+        assert!(prompt(n).contains(&section), "{}", prompt(n));
+    }
+    assert!(!prompt(5).contains("Surgery"), "{}", prompt(5));
+}
+
 /// S-1 and S-2 are about the task of the pull request.
 fn with_two_surgeries(state: &mut State) {
+    came_from_a_surgery(state);
     for (n, same_as) in [(1, None), (2, Some(TaskId(1)))] {
         let of_the_task = SurgeryOpened {
             bug_task: TaskId(1),
@@ -3410,6 +3441,11 @@ fn with_two_surgeries(state: &mut State) {
         };
         apply(state, EventBody::SurgeryOpened(of_the_task));
     }
+}
+
+fn came_from_a_surgery(state: &mut State) {
+    let surgery_id = SurgeryId(1);
+    state.tasks.get_mut(&TaskId(1)).unwrap().source = TaskSource::Surgery { surgery_id };
 }
 
 /// The reviewer and the fixer of the bug of a surgery read of each surgery too. Only
@@ -3430,18 +3466,24 @@ fn the_reviewer_and_the_fixer_of_the_bug_of_a_surgery_read_each_surgery() {
     );
     let judged = review.worktree.unwrap();
     assert!(judged.task_text.ends_with(&section), "{}", judged.task_text);
-    let files = repair.worktree.unwrap().files;
+    let files = &repair.worktree.as_ref().unwrap().files;
     let task = files.iter().find(|file| file.name == "task.txt").unwrap();
     assert!(task.text.ends_with(&section), "{}", task.text);
 
-    let ban = format!("No surgery is your work, so {HANDS_OFF}. Follow an option");
-    assert!(
-        repair.rendered_prompt.contains(&ban),
-        "{}",
-        repair.rendered_prompt
-    );
+    // Without a word on it in the file, the prompt has the ban all the same.
+    for repair in [repair, fixer(came_from_a_surgery)] {
+        let prompt = &repair.rendered_prompt;
+        assert!(prompt.contains(&banned("T-1")), "{prompt}");
+    }
     let other = fixer(with_more_than_its_text).rendered_prompt;
     assert!(!other.contains(HANDS_OFF), "{other}");
+}
+
+fn banned(owner: &str) -> String {
+    format!(
+        "\n- {owner} comes from a fault that needed a surgery on the running factory. No surgery is \
+         your work, so {HANDS_OFF}.\n"
+    )
 }
 
 /// Each surgery keeps the start of what it says, however many there are.

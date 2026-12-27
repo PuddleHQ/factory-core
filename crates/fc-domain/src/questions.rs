@@ -10,7 +10,7 @@ use crate::decision::{
 use crate::ids::{DecisionId, TaskId};
 use crate::knobs::{MAX_QUESTIONS, OPTION_ID_MAX, QUESTIONS_OF_WORK_MAX};
 use crate::line::is_visible;
-use crate::model::TaskSource;
+use crate::model::{DropReason, TaskSource, TaskState};
 use crate::result::{field_of, quoted, text_of, texts_of};
 use crate::state::{State, Task};
 use serde::{Deserialize, Serialize};
@@ -160,6 +160,32 @@ impl State {
             }
         };
         self.tasks.get(&before)
+    }
+
+    /// Each row whose work goes on in `row`: the one that it came from, those that
+    /// ended as its duplicate, and those whose question closed as a duplicate of the
+    /// one that `row` came from.
+    pub(crate) fn rows_before<'a>(&'a self, row: &'a Task) -> impl Iterator<Item = &'a Task> {
+        let duplicate = TaskState::Dropped {
+            reason: DropReason::DuplicateOf {
+                task_id: row.task_id,
+            },
+        };
+        let duplicates = self.tasks.values().filter(move |it| it.state == duplicate);
+        let answers = self.decisions.values().filter(|decision| {
+            let (TaskSource::Decision { decision_id, .. } | TaskSource::Steer { decision_id }) =
+                &row.source
+            else {
+                return false;
+            };
+            let stands_for = self.needed_decision(&decision.asked.decision_id);
+            stands_for.is_some_and(|it| it.asked.decision_id == *decision_id)
+        });
+        let asked = answers.filter_map(|decision| self.tasks.get(&asked_in(decision)?));
+        self.came_from(row)
+            .into_iter()
+            .chain(duplicates)
+            .chain(asked)
     }
 
     /// The row, and those whose work it took over once a decision was there. All of

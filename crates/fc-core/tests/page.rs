@@ -1,0 +1,430 @@
+//! The page door (flow 2 §12) as a browser and as a hostile page meet it: requests
+//! over a real socket to a real core. A normal client writes `Host` and `Origin`
+//! itself, so these requests are written by hand.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test support: a panic is how a test fails"
+)]
+
+mod common;
+
+use common::{CI, Harness, OPERATOR_TOKEN, USER_TOKEN};
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+
+const START: &str = "<!doctype html><title>factory</title>";
+
+struct Answer {
+    status: u16,
+    headers: BTreeMap<String, String>,
+    body: String,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> &str {
+        self.headers.get(name).map_or("", String::as_str)
+    }
+
+    /// The status, the type and the body.
+    fn seen(&self) -> (u16, &str, &str) {
+        (self.status, self.header("content-type"), &self.body)
+    }
+}
+
+/// A core with a page of a few files, and the address of the page.
+struct Page {
+    core: Harness,
+    address: String,
+}
+
+fn write(dir: &Path, name: &str, content: &str) {
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+fn build(dir: &Path) {
+    write(dir, "index.html", START);
+    write(dir, "_app/version.json", "{}");
+    write(dir, "_app/immutable/entry/start.js", "start()");
+    write(dir, "_app/immutable/assets/page.css", "a{}");
+    write(dir, "icon.svg", "<svg/>");
+}
+
+/// A core that is configured for a page in `dir`, and runs.
+async fn core_with(dir: &Path) -> Harness {
+    let config = format!(
+        "[page]\nlisten = \"127.0.0.1:0\"\ndir = \"{}\"\n",
+        dir.display()
+    );
+    let mut core = Harness::with_config(CI, &config).await;
+    core.start(None).await;
+    core
+}
+
+impl Page {
+    async fn start() -> Self {
+        let built = tempfile::tempdir().unwrap();
+        build(built.path());
+        let core = core_with(built.path()).await;
+        let log = core.log();
+        let address = log
+            .lines()
+            .find_map(|line| line.strip_prefix("factory-core page at http://"))
+            .unwrap_or_else(|| panic!("the core has no page:\n{log}"))
+            .to_owned();
+        // The core read the files at its start, so the folder can go.
+        Self { core, address }
+    }
+
+    fn port(&self) -> &str {
+        self.address.strip_prefix("127.0.0.1:").unwrap()
+    }
+
+    /// Sends exactly these lines, and what a browser would add is not added.
+    async fn send(&self, request: &str, headers: &[&str]) -> Answer {
+        let mut lines = vec![format!("{request} HTTP/1.1")];
+        lines.extend(headers.iter().map(|header| (*header).to_owned()));
+        lines.push("Connection: close\r\n\r\n".to_owned());
+        let mut socket = TcpStream::connect(&self.address).await.unwrap();
+        socket
+            .write_all(lines.join("\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).await.unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").expect("an answer");
+        let mut head = head.lines();
+        let status = head.next().unwrap().split(' ').nth(1).unwrap();
+        Answer {
+            status: status.parse().unwrap(),
+            headers: head
+                .map(|line| line.split_once(": ").unwrap())
+                .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+                .collect(),
+            body: body.to_owned(),
+        }
+    }
+
+    /// As the page itself asks, with `more` headers.
+    async fn own(&self, request: &str, more: &[&str]) -> Answer {
+        let host = format!("Host: {}", self.address);
+        self.send(request, &[&[host.as_str()], more].concat()).await
+    }
+}
+
+fn bearer(token: &str) -> String {
+    format!("Authorization: Bearer {token}")
+}
+
+const JSON: &str = "application/json";
+const HTML: &str = "text/html; charset=utf-8";
+
+#[tokio::test]
+async fn the_token_says_who_the_person_is() {
+    let page = Page::start().await;
+    let (user, driver) = (bearer(USER_TOKEN), bearer(OPERATOR_TOKEN));
+    let me = "GET /api/me";
+    let answer = page.own(me, &[&user]).await;
+    assert_eq!(answer.seen(), (200, JSON, r#"{"person":"user"}"#));
+    assert_eq!(answer.header("cache-control"), "no-store");
+    let answer = page.own(me, &[&driver]).await;
+    assert_eq!(answer.seen(), (200, JSON, r#"{"person":"driver"}"#));
+    let answer = page.own(me, &[&bearer("fco_of_nobody")]).await;
+    let unknown = r#"{"error":"unknown operator token"}"#;
+    assert_eq!(answer.seen(), (401, JSON, unknown));
+    let answer = page.own(me, &[]).await;
+    let none = r#"{"error":"authorization: Bearer <token> is required"}"#;
+    assert_eq!(answer.seen(), (401, JSON, none));
+}
+
+#[tokio::test]
+async fn a_request_for_another_host_gets_nothing() {
+    let page = Page::start().await;
+    let port = page.port();
+    let user = bearer(USER_TOKEN);
+    let misdirected = r#"{"error":"the page has another address"}"#;
+    let hosts = [
+        // A name of somebody else that points to this machine.
+        format!("Host: evil.example:{port}"),
+        "Host: 127.0.0.1".to_owned(),
+        "Host: 127.0.0.1:1".to_owned(),
+        format!("Host: localhost.evil.example:{port}"),
+        // Two of them, and one is right.
+        format!("Host: 127.0.0.1:{port}\r\nHost: evil.example:{port}"),
+        "X-No-Host: 1".to_owned(),
+    ];
+    for host in &hosts {
+        for path in ["GET /api/me", "GET /", "GET /_app/immutable/entry/start.js"] {
+            let answer = page.send(path, &[host, &user]).await;
+            assert_eq!(answer.seen(), (421, JSON, misdirected), "{path} {host}");
+        }
+    }
+    let localhost = format!("Host: localhost:{port}");
+    let answer = page.send("GET /api/me", &[&localhost, &user]).await;
+    assert_eq!(answer.seen(), (200, JSON, r#"{"person":"user"}"#));
+}
+
+#[tokio::test]
+async fn another_page_of_the_browser_cannot_use_the_api() {
+    let page = Page::start().await;
+    let port = page.port();
+    let user = bearer(USER_TOKEN);
+    let own = format!("Origin: http://{}", page.address);
+    let not_the_page = r#"{"error":"the request does not come from the page"}"#;
+    let foreign = [
+        "Origin: https://evil.example".to_owned(),
+        "Origin: null".to_owned(),
+        // Another program on this machine that serves a page.
+        "Origin: http://127.0.0.1:1".to_owned(),
+        // The other name of the page is another origin too.
+        format!("Origin: http://localhost:{port}"),
+        format!("Origin: https://127.0.0.1:{port}"),
+        format!("{own}\r\nOrigin: https://evil.example"),
+    ];
+    for origin in &foreign {
+        for method in ["GET", "POST"] {
+            let answer = page
+                .own(&format!("{method} /api/me"), &[origin, &user])
+                .await;
+            assert_eq!(
+                answer.seen(),
+                (403, JSON, not_the_page),
+                "{method} {origin}"
+            );
+            assert_eq!(answer.header("access-control-allow-origin"), "");
+        }
+    }
+    // A browser names the origin of everything but a read.
+    for method in ["POST", "PUT", "DELETE", "OPTIONS"] {
+        let answer = page.own(&format!("{method} /api/me"), &[&user]).await;
+        assert_eq!(answer.seen(), (403, JSON, not_the_page), "{method}");
+    }
+    let another = r#"{"error":"the request comes from another page"}"#;
+    for site in ["cross-site", "same-site", "none"] {
+        let site = format!("Sec-Fetch-Site: {site}");
+        let answer = page.own("GET /api/me", &[&user, &site]).await;
+        assert_eq!(answer.seen(), (403, JSON, another), "{site}");
+    }
+    let same = "Sec-Fetch-Site: same-origin";
+    let answer = page.own("GET /api/me", &[&user, &own, same]).await;
+    assert_eq!(answer.seen(), (200, JSON, r#"{"person":"user"}"#));
+    // It passes the check, and then nothing takes a POST there.
+    let answer = page.own("POST /api/me", &[&user, &own, same]).await;
+    assert_eq!(answer.status, 405);
+    let answer = page.own("HEAD /api/me", &[&user]).await;
+    assert_eq!((answer.status, answer.body.as_str()), (200, ""));
+}
+
+#[tokio::test]
+async fn the_door_serves_the_files_of_the_build_and_no_other() {
+    let page = Page::start().await;
+    let (fresh, forever) = ("no-cache", "public, max-age=31536000, immutable");
+    let script = "text/javascript; charset=utf-8";
+    let files = [
+        ("/", HTML, START, fresh),
+        ("/index.html", HTML, START, fresh),
+        // An address of the page itself.
+        ("/D-3", HTML, START, fresh),
+        ("/apian", HTML, START, fresh),
+        ("/icon.svg", "image/svg+xml", "<svg/>", fresh),
+        ("/_app/version.json", JSON, "{}", fresh),
+        ("/_app/immutable/entry/start.js", script, "start()", forever),
+        (
+            "/_app/immutable/assets/page.css",
+            "text/css; charset=utf-8",
+            "a{}",
+            forever,
+        ),
+        // These name no file, so they are addresses of the page like any other.
+        ("/../core.toml", HTML, START, fresh),
+        ("/%2e%2e/core.toml", HTML, START, fresh),
+    ];
+    for (path, kind, content, keep) in files {
+        let answer = page.own(&format!("GET {path}"), &[]).await;
+        assert_eq!(answer.seen(), (200, kind, content), "{path}");
+        assert_eq!(answer.header("cache-control"), keep, "{path}");
+    }
+    let no_file = r#"{"error":"there is no such file"}"#;
+    for path in ["/_app/immutable/entry/old.js", "/_app/../../core.toml"] {
+        let answer = page.own(&format!("GET {path}"), &[]).await;
+        assert_eq!(answer.seen(), (404, JSON, no_file), "{path}");
+    }
+    let no_address = r#"{"error":"there is no such address"}"#;
+    for path in ["/api", "/api/", "/api/you"] {
+        let answer = page.own(&format!("GET {path}"), &[]).await;
+        assert_eq!(answer.seen(), (404, JSON, no_address), "{path}");
+    }
+    let answer = page.own("HEAD /icon.svg", &[]).await;
+    assert_eq!(answer.seen(), (200, "image/svg+xml", ""));
+    let answer = page.own("POST /icon.svg", &[]).await;
+    let only_read = r#"{"error":"a file can only be read"}"#;
+    assert_eq!(answer.seen(), (405, JSON, only_read));
+    assert_eq!(answer.header("allow"), "GET, HEAD");
+}
+
+#[tokio::test]
+async fn every_answer_keeps_the_page_out_of_a_frame() {
+    let page = Page::start().await;
+    let policy = "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+    let answers = [
+        page.own("GET /", &[]).await,
+        page.own("GET /api/me", &[]).await,
+        page.own("GET /api/you", &[]).await,
+        page.send("GET /", &["Host: evil.example"]).await,
+    ];
+    assert_eq!(
+        answers.each_ref().map(|answer| answer.status),
+        [200, 401, 404, 421]
+    );
+    for answer in answers {
+        let names = [
+            "content-security-policy",
+            "x-content-type-options",
+            "referrer-policy",
+            "cross-origin-opener-policy",
+            "cross-origin-resource-policy",
+        ];
+        let kept = [
+            policy,
+            "nosniff",
+            "no-referrer",
+            "same-origin",
+            "same-origin",
+        ];
+        assert_eq!(names.map(|name| answer.header(name)), kept);
+    }
+}
+
+#[tokio::test]
+async fn a_core_without_the_switch_opens_no_second_port() {
+    let mut core = Harness::new().await;
+    core.start(None).await;
+    assert_eq!(listening(&core), [core.port]);
+    let page = Page::start().await;
+    let mut both = [page.core.port, page.port().parse().unwrap()];
+    both.sort_unstable();
+    assert_eq!(listening(&page.core), both);
+}
+
+/// The TCP ports on which the core listens, on any address.
+fn listening(core: &Harness) -> Vec<u16> {
+    let fds = std::fs::read_dir(format!("/proc/{}/fd", core.core_pid())).unwrap();
+    let sockets: Vec<String> = fds
+        .filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok())
+        .filter_map(|to| {
+            Some(
+                to.to_str()?
+                    .strip_prefix("socket:[")?
+                    .strip_suffix(']')?
+                    .to_owned(),
+            )
+        })
+        .collect();
+    let mut ports = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let table = std::fs::read_to_string(table).unwrap_or_default();
+        for line in table.lines().skip(1) {
+            let columns: Vec<&str> = line.split_whitespace().collect();
+            let (local, state, inode) = (columns[1], columns[3], columns[9]);
+            if state == "0A" && sockets.iter().any(|own| own == inode) {
+                let port = local.rsplit(':').next().unwrap();
+                ports.push(u16::from_str_radix(port, 16).unwrap());
+            }
+        }
+    }
+    ports.sort_unstable();
+    ports
+}
+
+#[tokio::test]
+async fn an_address_that_other_machines_reach_ends_the_start() {
+    let built = tempfile::tempdir().unwrap();
+    build(built.path());
+    for listen in ["0.0.0.0:0", "[::]:0", "192.0.2.1:7444"] {
+        let config = format!(
+            "[page]\nlisten = \"{listen}\"\ndir = \"{}\"\n",
+            built.path().display()
+        );
+        let mut core = Harness::with_config(CI, &config).await;
+        core.spawn(None);
+        core.wait_exit().await;
+        assert_eq!(
+            core.log(),
+            "factory-core: `listen` in [page] is not a loopback address, such as 127.0.0.1:7444. \
+             The page speaks plain HTTP, so no other machine may reach it\n",
+            "{listen}"
+        );
+    }
+}
+
+/// What the core says of a page that it cannot open. The factory works on.
+async fn no_page(dir: &Path) -> String {
+    let core = core_with(dir).await;
+    assert_eq!(listening(&core), [core.port]);
+    let log = core.log();
+    let said = log
+        .lines()
+        .find_map(|line| line.strip_prefix("factory-core: there is no page: "));
+    said.unwrap_or_else(|| panic!("the core says nothing of the page:\n{log}"))
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_core_whose_page_cannot_be_served_says_why_and_works_on() {
+    let built = tempfile::tempdir().unwrap();
+    let dir = built.path();
+    let shown = dir.display();
+    assert_eq!(
+        no_page(&dir.join("gone")).await,
+        format!("reading {shown}/gone: No such file or directory (os error 2)")
+    );
+    write(dir, "icon.svg", "<svg/>");
+    assert_eq!(
+        no_page(dir).await,
+        format!("{shown} has no index.html: build the page first")
+    );
+    build(dir);
+    write(dir, "_app/core.toml", "a secret");
+    assert_eq!(
+        no_page(dir).await,
+        format!("{shown}/_app/core.toml is of a type that the page does not have")
+    );
+    std::fs::remove_file(dir.join("_app/core.toml")).unwrap();
+    let icon = dir.join("icon.svg");
+    std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        no_page(dir).await,
+        format!("reading {shown}/icon.svg: Permission denied (os error 13)")
+    );
+    std::fs::remove_file(&icon).unwrap();
+    std::os::unix::fs::symlink("/etc", dir.join("etc")).unwrap();
+    assert_eq!(
+        no_page(dir).await,
+        format!("{shown}/etc is a link, and the page has only files")
+    );
+}
+
+#[tokio::test]
+async fn a_port_that_is_taken_leaves_the_core_without_a_page() {
+    let built = tempfile::tempdir().unwrap();
+    build(built.path());
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = format!(
+        "[page]\nlisten = \"{}\"\ndir = \"{}\"\n",
+        taken.local_addr().unwrap(),
+        built.path().display()
+    );
+    let mut core = Harness::with_config(CI, &config).await;
+    core.start(None).await;
+    assert!(core.log().contains(
+        "factory-core: there is no page: its address cannot be used: Address already in use (os error 98)\n"
+    ));
+}

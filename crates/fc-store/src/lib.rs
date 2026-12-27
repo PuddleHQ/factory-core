@@ -655,6 +655,24 @@ impl Store {
         }
     }
 
+    /// Deletes every stored state, so that the next start folds the log, whatever its
+    /// version is (F8-J12). Only on a store of [`Store::connect_as_core`]: a core that
+    /// runs would write its state back at its next pass. Returns the name of each and the
+    /// event at which it stood, and the last event of the log.
+    pub async fn forget_projections(&self) -> Result<(Vec<(String, u64)>, u64), StoreError> {
+        let forgotten = self
+            .client
+            .query("delete from projection returning name, seq", &[])
+            .await?;
+        let forgotten: Result<Vec<_>, StoreError> = forgotten
+            .iter()
+            .map(|row| Ok((row.get(0), u64::try_from(row.get::<_, i64>(1))?)))
+            .collect();
+        let last = "select coalesce(max(seq), 0) from events";
+        let last: i64 = self.client.query_one(last, &[]).await?.get(0);
+        Ok((forgotten?, u64::try_from(last)?))
+    }
+
     /// The writer's pass for one input, in one transaction: a `tick.clock`
     /// at `now` with its decisions, then the input with its decisions, then
     /// the projection. `state` moves forward only when the transaction

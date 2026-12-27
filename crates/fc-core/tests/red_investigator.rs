@@ -474,6 +474,14 @@ fn each_investigator_knows_what_comes_after_it() {
 fn a_plan_keeps_to_what_the_task_leaves_to_others() {
     let mut core = Core::after_three_rounds();
     let without = core.sent(LOOKS, 1);
+    let of_a_surgery = |core: &Core| {
+        let mut state = core.0.clone();
+        let row = state.tasks.get_mut(&TaskId(1)).expect("T-1");
+        let surgery_id = SurgeryId(1);
+        row.source = TaskSource::Surgery { surgery_id };
+        Core(state).sent(LOOKS, 1).rendered_prompt
+    };
+    let banned_alone = of_a_surgery(&core);
     core.part_of_the_task(6);
 
     let sent = core.sent(LOOKS, 1);
@@ -495,6 +503,16 @@ fn a_plan_keeps_to_what_the_task_leaves_to_others() {
     );
     assert!(!without.rendered_prompt.contains("Below the text"));
     assert!(file(&sent, "task.txt").contains("## Left to other tasks"));
+
+    // It has a shell, so it is told to leave the running factory alone, also when the
+    // file says no more than the task.
+    let ban = "- T-1 comes from a fault that needed a surgery on the running factory. No surgery is \
+        your work, so do not touch the running factory: not its processes, its database, its files, \
+        or its `core` commands.\n\n## What you may change\n";
+    assert!(!banned_alone.contains("Below the text"), "{banned_alone}");
+    for told in [banned_alone, of_a_surgery(&core)] {
+        assert!(told.contains(ban), "{told}");
+    }
 }
 
 /// A log could name a judgment that is no plan. The round is then a plain one.

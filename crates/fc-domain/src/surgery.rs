@@ -9,6 +9,7 @@ use crate::payload::{
 };
 use crate::state::{Attempt, Refused, State, Task};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Surgery {
@@ -91,6 +92,25 @@ impl State {
         self.surgeries
             .values()
             .filter(move |surgery| rows.contains(&surgery.bug_task))
+    }
+
+    /// Whether the bug of a surgery is behind the work of `task`: a follow-up of that
+    /// bug, a row of an option for it, a repair of its pull request and a row that it
+    /// is a duplicate of are about the running factory too, under a text of their own.
+    #[must_use]
+    pub fn began_with_a_surgery(&self, task: &Task) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut rows = vec![task];
+        while let Some(row) = rows.pop() {
+            if matches!(row.source, TaskSource::Surgery { .. }) {
+                return true;
+            }
+            // Two rows can each have ended as a duplicate of the other.
+            if seen.insert(row.task_id) {
+                rows.extend(self.rows_before(row));
+            }
+        }
+        false
     }
 
     pub(crate) fn surgery_opened(&mut self, e: &SurgeryOpened) {
