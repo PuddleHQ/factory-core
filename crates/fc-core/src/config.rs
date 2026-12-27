@@ -69,6 +69,18 @@ struct File {
     /// Only `factory-core dump` uses it.
     #[serde(default)]
     backup: Option<Backup>,
+    #[serde(default)]
+    page: Option<Page>,
+}
+
+/// The page for a person (flow 2 §12). Without it the core serves none.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    /// A loopback address: the page speaks plain HTTP.
+    pub listen: SocketAddr,
+    /// The folder of the built page.
+    pub dir: PathBuf,
 }
 
 /// Where `factory-core dump` puts the dumps, and what it runs.
@@ -316,6 +328,7 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     /// For what a boot takes from a marker into the event log.
     pub(crate) secrets: Result<Secrets, String>,
+    pub page: Option<Page>,
 }
 
 impl Config {
@@ -376,6 +389,17 @@ impl Config {
             crate::operator::repo_fault(repo)
                 .map_err(|why| ConfigError::Invalid(format!("factory_repo {why}")))?;
         }
+        if file
+            .page
+            .as_ref()
+            .is_some_and(|page| !page.listen.ip().is_loopback())
+        {
+            return Err(ConfigError::Invalid(
+                "`listen` in [page] is not a loopback address, such as 127.0.0.1:7444. The page \
+                 speaks plain HTTP, so no other machine may reach it"
+                    .into(),
+            ));
+        }
         let tiers = file
             .tiers
             .into_iter()
@@ -410,6 +434,7 @@ impl Config {
             factory_repo: file.factory_repo.map(RepoName),
             state_dir,
             secrets,
+            page: file.page,
         })
     }
 
@@ -654,6 +679,26 @@ mod tests {
                 [(RepoName("acme/widgets".into()), "/srv/widgets.git".into())].into(),
             )
         );
+    }
+
+    #[test]
+    fn the_page_is_off_unless_the_config_has_it() {
+        assert_eq!(load(&format!("{BASE}{FAKE}")).page, None);
+        let page = |listen: &str| {
+            let page = format!("[page]\nlisten = \"{listen}\"\ndir = \"/p\"\n");
+            try_load(&format!("{BASE}{FAKE}{page}")).map(|config| config.page)
+        };
+        for listen in ["127.0.0.1:7444", "[::1]:7444"] {
+            let expected = Page {
+                listen: listen.parse().unwrap(),
+                dir: PathBuf::from("/p"),
+            };
+            assert_eq!(page(listen).unwrap(), Some(expected));
+        }
+        assert!(matches!(
+            page("10.0.0.1:7444"),
+            Err(ConfigError::Invalid(_))
+        ));
     }
 
     #[test]
