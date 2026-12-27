@@ -331,6 +331,11 @@ pub enum TaskSource {
     Steer { decision_id: DecisionId },
     /// The factory bug that a surgery files (flow 8 §7.1).
     Surgery { surgery_id: SurgeryId },
+    /// It undoes a ruling that another option replaced (flow 2 §7.1).
+    Revert {
+        decision_id: DecisionId,
+        ruling_no: u32,
+    },
 }
 
 /// Where the evidence for a task came from (flow 11, `task.evidence_added`).
@@ -1783,6 +1788,12 @@ pub enum AlertKind {
     /// The core closed a pull request with a task of an option that another one replaced,
     /// and a person can want it (flow 2 §7.1).
     PrClosed,
+    /// Work for such an option can stay, because the task that had to undo it was dropped or
+    /// had started before that work came (flow 2 §7.2).
+    OptionNotUndone,
+    /// Somebody opened the pull request of an ended task of such an option again (flow 2
+    /// §7.2).
+    PrStillOpen,
     /// An effect on GitHub keeps failing (F6-J36).
     EffectFailing,
     /// The core ended again and again, and no surgery says how that was repaired
@@ -1831,6 +1842,7 @@ impl AlertKind {
             | Self::PrMergedElsewhere
             | Self::PrUnreadable
             | Self::PrFilesUnknown
+            | Self::PrStillOpen
             | Self::PrUnjudged
             | Self::ReviewMismatch
             | Self::RulesetMismatch
@@ -1855,6 +1867,7 @@ impl AlertKind {
             | Self::DecisionDefaultTooLarge
             | Self::FollowUpsDropped
             | Self::DuplicatesDropped
+            | Self::OptionNotUndone
             | Self::PrClosed => false,
         }
     }

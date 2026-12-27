@@ -617,7 +617,15 @@ fn all_that_came_from_a_task_counts_as_its_work() {
         TaskSource::NeedsDecision { parent: TaskId(4) }
     );
     assert!(matches!(carried.source, TaskSource::Decision { .. }));
-    assert_eq!([2, 3, 4, 5, 6].map(|n| left(&sim, n)), [9; 5]);
+    let undo = TaskCreated {
+        source: TaskSource::Revert {
+            decision_id: "D-2".into(),
+            ruling_no: 1,
+        },
+        ..without_area(7)
+    };
+    sim.input(EventBody::TaskCreated(undo));
+    assert_eq!([2, 3, 4, 5, 6, 7].map(|n| left(&sim, n)), [9; 6]);
 }
 
 /// Nobody but the core asks what became of work that it cannot repair, so that

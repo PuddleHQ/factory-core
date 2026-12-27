@@ -5,11 +5,13 @@
 //! once.
 
 use clap::{Args, Parser, Subcommand};
+use fc_proto::link;
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_client::OperatorClient;
 use fc_proto::shown::escaped;
 use std::io::Read as _;
 use std::path::PathBuf;
+use std::time::Duration;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
@@ -294,6 +296,45 @@ type Auth = Box<dyn FnMut(tonic::Request<()>) -> Result<tonic::Request<()>, toni
 
 type Client = OperatorClient<tonic::service::interceptor::InterceptedService<Channel, Auth>>;
 
+const PING_EVERY: Duration = Duration::from_secs(10);
+/// For a core behind a proxy, which answers the pings itself.
+const ANSWER_WITHIN: Duration = Duration::from_mins(5);
+
+/// What to do about a command that had no answer.
+fn after_no_answer(command: &Command) -> String {
+    if let Command::Host(HostCommand::Add { name, .. }) = command {
+        return format!(
+            "The core can have enrolled the host, and nobody saw its token. {}. When the core \
+             does not know the host, nothing was recorded",
+            without_token(name)
+        );
+    }
+    "The core can have recorded the command: repeat it with the same --idem-key".to_owned()
+}
+
+/// A token is shown once, and the core keeps only its hash (J57).
+fn without_token(host: &str) -> String {
+    format!(
+        "Without the token, take it out with `core host revoke {host} --reason <text>` and enrol \
+         the machine under another name"
+    )
+}
+
+/// The error of a call. When the connection failed, or no answer came, nobody knows
+/// what became of a command, and `advice` says what to do.
+fn unanswered(error: Error, advice: Option<&str>) -> Error {
+    let status = error.downcast_ref::<tonic::Status>();
+    // An answer of the core has no cause on this side.
+    let Some(why) = status.and_then(std::error::Error::source) else {
+        return error;
+    };
+    let why = link::whole(why);
+    match advice {
+        Some(advice) => format!("the core gave no answer: {why}. {advice}").into(),
+        None => format!("the core gave no answer: {why}").into(),
+    }
+}
+
 async fn connect(cli: &Cli) -> Result<Client, Error> {
     fc_github::install_crypto_provider();
     let endpoint = Endpoint::from_shared(cli.endpoint.clone())?;
@@ -304,7 +345,14 @@ async fn connect(cli: &Cli) -> Result<Client, Error> {
     if let Some(host) = endpoint.uri().host() {
         tls = tls.domain_name(host.trim_matches(['[', ']']));
     }
-    let channel = endpoint.tls_config(tls)?.connect().await?;
+    // A core that stands still answers no ping. One that is only busy does, and it
+    // ends itself when Postgres leaves it without an answer (flow 8, F8-J21).
+    let endpoint = endpoint
+        .tls_config(tls)?
+        .http2_keep_alive_interval(PING_EVERY)
+        .keep_alive_timeout(link::CONNECT_WITHIN)
+        .timeout(ANSWER_WITHIN);
+    let channel = link::connect(&endpoint).await?;
     let bearer: MetadataValue<_> =
         format!("Bearer {}", operator_token(cli.token_file.as_ref())?).parse()?;
     let auth: Auth = Box::new(move |mut request: tonic::Request<()>| {
@@ -331,11 +379,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         Some(key) => key.clone(),
         None => new_key()?,
     };
-    #[expect(
-        clippy::print_stderr,
-        reason = "the key goes to stderr so stdout stays the command's output"
-    )]
-    if !matches!(
+    let records = !matches!(
         cli.command,
         Command::Status
             | Command::Queue
@@ -346,7 +390,12 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                     | DecisionCommand::Next(_)
                     | DecisionCommand::Show { .. }
             )
-    ) {
+    );
+    #[expect(
+        clippy::print_stderr,
+        reason = "the key goes to stderr so stdout stays the command's output"
+    )]
+    if records {
         eprint!(
             "{}",
             one_line(&format!(
@@ -354,7 +403,15 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
             ))
         );
     }
-    let lines = match cli.command {
+    let advice = records.then(|| after_no_answer(&cli.command));
+    let lines = call(&mut client, key, cli.command)
+        .await
+        .map_err(|error| unanswered(error, advice.as_deref()))?;
+    Ok(lines.iter().map(|line| one_line(line)).collect())
+}
+
+async fn call(client: &mut Client, key: String, command: Command) -> Result<Vec<String>, Error> {
+    Ok(match command {
         Command::Repo(RepoCommand::Add {
             repo,
             integration_branch,
@@ -377,13 +434,13 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 duplicate_note(reply.duplicate)
             )]
         }
-        Command::Host(command) => host(&mut client, key, command).await?,
+        Command::Host(command) => host(client, key, command).await?,
         Command::Attempt(AttemptCommand::Kill {
             attempt,
             surgery,
             reason,
-        }) => surgery::kill(&mut client, key, attempt, surgery, reason).await?,
-        Command::Task(command) => task(&mut client, key, command).await?,
+        }) => surgery::kill(client, key, attempt, surgery, reason).await?,
+        Command::Task(command) => task(client, key, command).await?,
         Command::Effect(EffectCommand::Retry { reason }) => {
             let reply = client
                 .effect_retry(pb::EffectRetryRequest {
@@ -398,14 +455,13 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
                 duplicate_note(reply.duplicate)
             )]
         }
-        Command::Decision(command) => decision::run(&mut client, key, command).await?,
-        Command::Stop(command) => stop(&mut client, key, command).await?,
-        Command::Surgery(command) => surgery::run(&mut client, key, command).await?,
+        Command::Decision(command) => decision::run(client, key, command).await?,
+        Command::Stop(command) => stop(client, key, command).await?,
+        Command::Surgery(command) => surgery::run(client, key, command).await?,
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
         Command::Queue => queue(&client.queue(pb::QueueRequest {}).await?.into_inner()),
-        Command::Judgment(command) => judgment(&mut client, key, command).await?,
-    };
-    Ok(lines.iter().map(|line| one_line(line)).collect())
+        Command::Judgment(command) => judgment(client, key, command).await?,
+    })
 }
 
 async fn host(
@@ -615,8 +671,9 @@ async fn stop(
 fn host_added(reply: &pb::HostAddReply) -> Vec<String> {
     if reply.duplicate {
         return vec![format!(
-            "host {} was enrolled by this key before; its token was shown then",
-            reply.host_id
+            "host {} was enrolled by this key before. Its token was in that answer only. {}",
+            reply.host_id,
+            without_token(&reply.host_id)
         )];
     }
     vec![
@@ -683,6 +740,19 @@ fn questions(open: u32) -> Option<String> {
         1 => Some(format!("1 question waits {waits} it")),
         n => Some(format!("{n} questions wait {waits} the first")),
     }
+}
+
+fn host_line(host: &pb::HostStatus) -> String {
+    let missing: Vec<String> = host.unavailable.iter().map(|r| quoted(r)).collect();
+    let missing = if missing.is_empty() {
+        String::new()
+    } else {
+        format!(", without {}", missing.join(", "))
+    };
+    format!(
+        "host {} {} ({} live attempts){missing}",
+        host.host_id, host.state, host.live_attempts
+    )
 }
 
 fn status(reply: &pb::StatusReply) -> Vec<String> {
@@ -762,12 +832,7 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
     }
     lines.extend(reply.jobs.iter().map(|j| job(j, &held(&j.wait))));
     lines.extend(reply.failed_jobs.iter().map(|j| job(j, " failed")));
-    lines.extend(reply.hosts.iter().map(|h| {
-        format!(
-            "host {} {} ({} live attempts)",
-            h.host_id, h.state, h.live_attempts
-        )
-    }));
+    lines.extend(reply.hosts.iter().map(host_line));
     lines.extend(reply.pools.iter().map(|p| {
         format!(
             "pool {} {} 5h {}% 7d {}%",

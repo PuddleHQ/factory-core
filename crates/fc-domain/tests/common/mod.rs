@@ -14,6 +14,7 @@ pub mod drafts;
 pub mod gate_model;
 pub mod goals;
 pub mod red;
+pub mod replaced;
 
 use fc_domain::binding::*;
 use fc_domain::model::*;
@@ -527,7 +528,8 @@ pub fn brief_final() -> Value {
 
 /// One that waits for the question `q1` asks it.
 pub fn worker_payload(payload: &Value) -> Value {
-    if payload["needs_decision"] == "q1" {
+    let of_the_rest = &payload["follow_ups"][0]["needs"][0];
+    if payload["needs_decision"] == "q1" || of_the_rest == "q1" {
         return asking(payload, &[asked("q1")]);
     }
     json!({
@@ -1070,6 +1072,10 @@ pub fn admitted(state: &State, command: &EventBody) -> Result<(), state::Refused
     }
     state.admit(command)
 }
+
+/// The command that alerts give to a person who wants the work after all.
+pub const ADD_A_TASK: &str = "`core task add --repo <repo> --title <title> --maintenance \
+                              --priority <priority> --footprint-area <area> --text-file <file>`";
 
 pub fn unstick(task: u64, reason: &str) -> EventBody {
     EventBody::TaskUnstuck(TaskUnstuck {

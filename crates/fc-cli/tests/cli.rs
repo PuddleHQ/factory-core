@@ -13,6 +13,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tonic::transport::{Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status};
 
@@ -66,7 +67,11 @@ impl Operator for Scripted {
         &self,
         request: Request<pb::RepoAddRequest>,
     ) -> Result<Response<pb::RepoAddReply>, Status> {
+        let silent = request.get_ref().repo == "acme/silent";
         self.take(request)?;
+        if silent {
+            std::future::pending::<()>().await;
+        }
         Ok(Response::new(pb::RepoAddReply {
             event_seq: 7,
             duplicate: self.duplicate,
@@ -1187,7 +1192,8 @@ async fn a_retried_command_says_it_was_recorded_before() {
         ],
         [
             "enrolled acme/widgets as event 7 (already recorded under this key)\n",
-            "host work-1 was enrolled by this key before; its token was shown then\n",
+            "host work-1 was enrolled by this key before. Its token was in that answer only. Without \
+             the token, take it out with `core host revoke work-1 --reason <text>` and enrol the machine under another name\n",
             "created T-3 as event 9 (already recorded under this key)\n",
             "unstuck T-3 as event 10 (already recorded under this key): the area=ui STOP until \
              2026-12-24T17:00:00Z holds it back\n",
@@ -1241,6 +1247,16 @@ fn failed_job() -> pb::JobStatus {
         host_id: "work-1".into(),
         counted_deaths: 3,
         ..pb::JobStatus::default()
+    }
+}
+
+fn host_without_claude() -> pb::HostStatus {
+    pb::HostStatus {
+        host_id: "work-1".into(),
+        name: "work-1".into(),
+        state: "online".into(),
+        live_attempts: 1,
+        unavailable: vec!["claude-cli: claude not found".into()],
     }
 }
 
@@ -1327,12 +1343,7 @@ fn status_reply() -> pb::StatusReply {
             },
         ],
         failed_jobs: vec![failed_job()],
-        hosts: vec![pb::HostStatus {
-            host_id: "work-1".into(),
-            name: "work-1".into(),
-            state: "online".into(),
-            live_attempts: 1,
-        }],
+        hosts: vec![host_without_claude()],
         pools: vec![pb::PoolStatus {
             pool: "sub".into(),
             state: "ok".into(),
@@ -1361,7 +1372,7 @@ async fn status_prints_one_line_per_task_job_host_pool_and_alert() {
          job J-20 [P1] review acme/widgets#12 at abc held: \"backoff until 7 ms\" | J-20/1 dead on work-1 (1 counted deaths, 2 counted rejects)\n\
          job J-21 [P0] review acme/gadgets#3 at def\n\
          job J-9 [P1] review acme/widgets#11 at 0ff failed | J-9/3 dead on work-1 (3 counted deaths)\n\
-         host work-1 online (1 live attempts)\n\
+         host work-1 online (1 live attempts), without \"claude-cli: claude not found\"\n\
          pool sub ok 5h 12.5% 7d 75%\n\
          alert relaunch-cap {\"kind\":\"task\",\"task_id\":\"T-1\"} J-14: 3 counted deaths\n"
     );
@@ -1487,6 +1498,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
             name: x("name"),
             state: x("state"),
             live_attempts: 0,
+            unavailable: vec![x("runtime")],
         }],
         pools: vec![pb::PoolStatus {
             pool: x("id"),
@@ -1527,7 +1539,7 @@ async fn status_escapes_the_control_characters_of_every_text() {
          task id~ [prio~] state~ blocked: reason~ held: \"wait~\" reason: \"drop~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~, held by stop~, close~ | unlinked~ \"title~\"\n\
          job id~ [prio~] kind~ subject~ held: \"wait~\" | id~/1 dead~ on host~ (0 counted deaths)\n\
          job id~ [prio~] kind~ subject~ failed\n\
-         host id~ state~ (0 live attempts)\n\
+         host id~ state~ (0 live attempts), without \"runtime~\"\n\
          pool id~ state~ 5h 1% 7d 2%\n\
          alert kind~ subject~ detail~\n\
          no surgery that needs a new bug can be opened: why~\n"
@@ -1675,6 +1687,98 @@ async fn queue_prints_the_pools_the_unsticks_and_each_line_with_its_number() {
          3 more wait behind these\n"
     );
     assert_eq!(core.requests(), ["QueueRequest"]);
+}
+
+/// The clock of these tests is paused. It goes on when nothing else can.
+#[tokio::test(start_paused = true)]
+async fn a_core_that_says_nothing_or_is_not_there_is_named_with_the_reason() {
+    let mut core = serve().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    core.endpoint = format!("https://{}", listener.local_addr().unwrap());
+
+    let error = core.cli(&["status"]).await.unwrap_err();
+
+    let endpoint = &core.endpoint;
+    assert_eq!(
+        error,
+        format!("no connection to the core at {endpoint}/: no answer in 30 s")
+    );
+
+    drop(listener);
+    let refused = core.cli(&["status"]).await.unwrap_err();
+    let why = "transport error: tcp connect error: Connection refused (os error 111)";
+    assert_eq!(
+        refused,
+        format!("no connection to the core at {endpoint}/: {why}")
+    );
+}
+
+/// Puts a proxy before the core that lets nothing back once a request is in, as
+/// when the core is stopped.
+async fn stop_at_the_first_request(core: &mut Core) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = core.endpoint.replace("https://", "");
+    core.endpoint = format!("https://localhost:{port}");
+    let received = core.received.clone();
+    tokio::spawn(async move {
+        let (client, _) = listener.accept().await.unwrap();
+        let server = tokio::net::TcpStream::connect(server).await.unwrap();
+        let (mut from_client, mut to_client) = client.into_split();
+        let (mut from_server, mut to_server) = server.into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut from_client, &mut to_server).await });
+        let mut bytes = Vec::new();
+        loop {
+            from_server.read_buf(&mut bytes).await.unwrap();
+            if !received.lock().unwrap().is_empty() {
+                std::future::pending::<()>().await;
+            }
+            to_client.write_all(&bytes).await.unwrap();
+            bytes.clear();
+        }
+    });
+}
+
+const ENROL: [&str; 5] = ["repo", "add", "acme/silent", "--integration-branch", "main"];
+
+#[tokio::test(start_paused = true)]
+async fn a_core_that_stops_during_a_call_is_given_up_after_a_ping_without_an_answer() {
+    let mut waited = Vec::new();
+    let mut said = Vec::new();
+    let add = ["host", "add", "work-1"];
+    for command in [&["status"][..], &ENROL, &add] {
+        let mut core = serve().await;
+        stop_at_the_first_request(&mut core).await;
+        let start = tokio::time::Instant::now();
+        said.push(core.cli(command).await.unwrap_err());
+        waited.push(start.elapsed().as_secs());
+    }
+
+    let why = "the core gave no answer: transport error: http2 error: keep-alive timed out: \
+               operation timed out";
+    let again = ". The core can have recorded the command: repeat it with the same --idem-key";
+    let enrol = ". The core can have enrolled the host, and nobody saw its token. Without the \
+                 token, take it out with `core host revoke work-1 --reason <text>` and enrol the \
+                 machine under another name. When the core does not know the host, nothing was \
+                 recorded";
+    let expected = ["", again, enrol].map(|advice| format!("{why}{advice}"));
+    assert_eq!(said, expected);
+    assert_eq!(waited, [40, 40, 40]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_core_that_answers_pings_and_not_the_command_is_given_up_after_5_min() {
+    let core = serve().await;
+    let start = tokio::time::Instant::now();
+
+    let error = core.cli(&ENROL).await.unwrap_err();
+
+    assert_eq!(start.elapsed().as_secs(), 300);
+    assert_eq!(
+        error,
+        "the core gave no answer: transport error: Timeout expired. The core can have recorded the command: repeat it with the \
+         same --idem-key"
+    );
 }
 
 #[tokio::test]

@@ -786,7 +786,8 @@ fn the_events_of_a_decision_are_stored_as_the_flow_names_them() {
                 },
             ),
             json!({"decision_id": "D-1", "ruling_no": 1, "option_id": "A",
-                   "carried_by": {"kind": "tasks", "tasks": ["T-4"]}}),
+                   "carried_by": {"kind": "tasks", "tasks": ["T-4"]},
+                   "revert_tasks": [], "copies": []}),
         ),
         (
             superseded("D-1", "D-2"),

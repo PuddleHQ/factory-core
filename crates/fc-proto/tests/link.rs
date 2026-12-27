@@ -1,4 +1,5 @@
-//! `link::fit`: what a message over the link's limit becomes.
+//! `link::fit`: what a message over the link's limit becomes. And what an error of the
+//! link says.
 
 use fc_proto::hostlink::v1::{
     Accept, ApiError, Attachment, BranchAttestation, BriefOp, BriefUpdate, Cause, CleanupDone,
@@ -9,7 +10,7 @@ use fc_proto::hostlink::v1::{
 };
 use fc_proto::link::{
     DAEMON_MSG_MAX, Fitted, MESSAGE_MAX, Oversize, RESULT_PAYLOAD_MAX, fit, size, too_deep,
-    unreadable,
+    unreadable, whole,
 };
 use prost::Message;
 
@@ -530,4 +531,31 @@ fn a_message_is_unreadable_from_one_byte_over_what_its_reader_takes() {
     assert_eq!(at_limit.encoded_len(), MESSAGE_MAX);
     assert_eq!(unreadable(&at_limit), None);
     assert_eq!(unreadable(&directive(16_777_205)), Some(16_777_217));
+}
+
+#[derive(Debug)]
+struct Failed(&'static str, Option<Box<Self>>);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Failed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.1.as_deref().map(|cause| cause as _)
+    }
+}
+
+#[test]
+fn an_error_is_told_with_its_causes_and_each_of_them_once() {
+    let refused = Failed("connection refused", None);
+    let tcp = Failed("tcp: connection refused", Some(Box::new(refused)));
+    let transport = Failed("transport error", Some(Box::new(tcp)));
+
+    assert_eq!(
+        whole(&transport),
+        "transport error: tcp: connection refused"
+    );
 }

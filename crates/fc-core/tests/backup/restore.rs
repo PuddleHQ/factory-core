@@ -6,6 +6,7 @@ use fc_domain::State;
 use fc_domain::state::STATE_VERSION;
 use fc_store::Store;
 use fc_testkit::{Cut, Lost, TestServer, check_projection};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_postgres::config::Host;
 
 const TEMPORARY: &str = "new_restoring_";
@@ -116,6 +117,15 @@ impl Site {
     async fn sql(&self, database: &str, sql: &str) {
         let client = connect(&self.url_of(database)).await;
         client.batch_execute(sql).await.unwrap();
+    }
+
+    /// The folder of the server's socket.
+    fn socket(&self) -> String {
+        let config: tokio_postgres::Config = self.rig.db.url.parse().unwrap();
+        let [Host::Unix(socket)] = config.get_hosts() else {
+            unreachable!("a test server listens on a socket");
+        };
+        socket.display().to_string()
     }
 
     /// Postgres can notice only later that the connection of the last round broke,
@@ -690,16 +700,12 @@ async fn a_signal_ends_a_restore_and_takes_its_database_away() {
 
 /// The connection breaks at each request in turn, also when the restore has to
 /// clean up. What is under the wanted name is whole, and what is left is named.
-/// Every second request, so that no test takes long on a busy machine.
-async fn every_second_request_of_a_restore(from: usize, lost: Lost, fails: bool) {
+/// Not every request, so that no test takes long on a busy machine.
+async fn requests_of_a_restore(requests: impl Iterator<Item = usize>, lost: Lost, fails: bool) {
     let mut site = Site::new().await;
     let log = site.rig.log().await;
     // Its many requests are its own business: it goes past the cut.
-    let config: tokio_postgres::Config = site.rig.db.url.parse().unwrap();
-    let [Host::Unix(socket)] = config.get_hosts() else {
-        unreachable!("a test server listens on a socket");
-    };
-    let (socket, exit) = (socket.display(), if fails { "exit 3" } else { "" });
+    let (socket, exit) = (site.socket(), if fails { "exit 3" } else { "" });
     let script = format!(
         r#"case "$*" in *--dbname*) {exit}
 esac
@@ -708,7 +714,7 @@ PGHOST='{socket}' exec "$real" "$@""#
     site.rig.replace("pg_restore", &script);
     let backup = site.backup();
     let old = site.rig.db.name.clone();
-    for at in (from..).step_by(2) {
+    for at in requests {
         let at = u32::try_from(at).unwrap();
         let into = format!("new{at}");
         site.no_lock_is_left().await;
@@ -1029,32 +1035,67 @@ async fn a_rename_that_comes_through_after_the_connection_broke_ends_the_restore
 #[tokio::test]
 async fn a_restore_that_loses_its_connection_before_any_request() {
     tokio::join!(
-        every_second_request_of_a_restore(0, Lost::Request, false),
-        every_second_request_of_a_restore(1, Lost::Request, false)
+        requests_of_a_restore((0..).step_by(2), Lost::Request, false),
+        requests_of_a_restore((1..).step_by(2), Lost::Request, false)
     );
 }
 
 #[tokio::test]
 async fn a_restore_that_gets_no_answer_to_any_request() {
     tokio::join!(
-        every_second_request_of_a_restore(0, Lost::Answer, false),
-        every_second_request_of_a_restore(1, Lost::Answer, false)
+        requests_of_a_restore((0..).step_by(2), Lost::Answer, false),
+        requests_of_a_restore((1..).step_by(2), Lost::Answer, false)
     );
 }
 
 #[tokio::test]
 async fn a_failed_restore_that_loses_its_connection_before_any_request() {
     tokio::join!(
-        every_second_request_of_a_restore(0, Lost::Request, true),
-        every_second_request_of_a_restore(1, Lost::Request, true)
+        requests_of_a_restore((0..).step_by(2), Lost::Request, true),
+        requests_of_a_restore((1..).step_by(2), Lost::Request, true)
     );
 }
 
+/// Every `nth` request, in six rows at the same time with a paused clock. A row takes
+/// the next one when it is done, because the few that lose a new connection take its
+/// 30 s, and those run on the real clock.
+///
+/// Each row has a thread of its own, because a dump holds its thread up, and Postgres
+/// closes a connection whose login takes longer than 60 s.
+fn side_by_side(nth: usize, row: impl AsyncFn(&mut dyn Iterator<Item = usize>) + Sync) {
+    let (next, row) = (&AtomicUsize::new(0), &row);
+    std::thread::scope(|threads| {
+        for _ in 0..6 {
+            threads.spawn(move || {
+                let mut runtime = tokio::runtime::Builder::new_current_thread();
+                let runtime = runtime.enable_all().start_paused(true).build().unwrap();
+                let mut requests =
+                    std::iter::repeat_with(|| next.fetch_add(nth, Ordering::Relaxed));
+                runtime.block_on(row(&mut requests));
+            });
+        }
+    });
+}
+
+/// F8-J25, as [`a_dump_that_is_left_waiting_at_any_request_ends_and_leaves_no_half_dump`].
+#[test]
+fn a_restore_that_is_left_waiting_at_any_request_ends_and_names_what_is_left() {
+    side_by_side(5, async |requests| {
+        requests_of_a_restore(requests, Lost::Unseen, false).await;
+    });
+}
+
 /// The folder has the dumps that it had, or one more that is whole.
-async fn every_request_of_a_dump(lost: Lost) {
-    let site = Site::new().await;
+async fn requests_of_a_dump(requests: impl Iterator<Item = usize>, lost: Lost) {
+    let mut site = Site::new().await;
+    if lost == Lost::Unseen {
+        // No look is for the connection of `pg_dump` (flow 8 §3).
+        let script = format!(r#"PGHOST='{}' exec "$real" "$@""#, site.socket());
+        site.rig.replace("pg_dump", &script);
+    }
     let backup = site.backup();
-    for at in 0.. {
+    for at in requests {
+        let at = u32::try_from(at).unwrap();
         site.no_lock_is_left().await;
         let before = site.rig.names();
         let cut = Cut::new(&site.rig.db.url, at, lost);
@@ -1083,9 +1124,17 @@ async fn every_request_of_a_dump(lost: Lost) {
 #[tokio::test]
 async fn a_dump_that_loses_its_connection_at_any_request_leaves_no_half_dump() {
     tokio::join!(
-        every_request_of_a_dump(Lost::Request),
-        every_request_of_a_dump(Lost::Answer)
+        requests_of_a_dump(0.., Lost::Request),
+        requests_of_a_dump(0.., Lost::Answer)
     );
+}
+
+/// F8-J25.
+#[test]
+fn a_dump_that_is_left_waiting_at_any_request_ends_and_leaves_no_half_dump() {
+    side_by_side(1, async |requests| {
+        requests_of_a_dump(requests, Lost::Unseen).await;
+    });
 }
 
 #[test]
@@ -1108,6 +1157,7 @@ fn a_restore_without_a_config_says_which_file_is_missing() {
 async fn whoever_is_on_the_old_database_is_named_and_the_restore_goes_on() {
     let site = Site::new().await;
     let old = site.rig.db.name.clone();
+    site.nobody_is_on_it().await;
     let _someone = connect(&site.rig.db.url).await;
 
     let (code, said, error) = site.restore_beside(&site.dump, "new");

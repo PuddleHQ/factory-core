@@ -88,7 +88,7 @@ pub async fn restore(
         }
     })?;
     let done = tokio::select! {
-        done = fill(url, backup, &made_as, &file, &mark) => done,
+        done = fill(url, &server, backup, &made_as, &file, &mark) => done,
         () = signals.any() => Err("a signal ended the restore".into()),
     };
     let failed = match done {
@@ -213,6 +213,7 @@ async fn checked(backup: &Backup, dump: &Path) -> Result<(File, Mark), Error> {
 /// marks it.
 async fn fill(
     url: &str,
+    server: &Server,
     backup: &Backup,
     name: &DatabaseName,
     file: &File,
@@ -232,14 +233,19 @@ async fn fill(
         .arg(format!("--dbname={}", name.as_str()))
         .stdin(from_the_start);
     let what = "pg_restore";
-    ended(what, start(what, pg_restore, client_env(url)?)?).await?;
+    let restoring = ended(what, start(what, pg_restore, client_env(url)?)?);
+    server.watch().over(what, restoring).await?;
 
     let mut store = Store::connect_beside(url, name).await?;
-    let restored = Hashes::of(&store.export().await?, &[]).await?.whole;
-    if restored != mark.events_sha256 {
-        return Err("the restored events are not those that the mark names".into());
-    }
-    if !store.finish_restore(&mark.file, mark.at_seq).await? {
+    let watch = server.watch_of(&store);
+    let finishing = async {
+        let restored = Hashes::of(&store.export().await?, &[]).await?.whole;
+        if restored != mark.events_sha256 {
+            return Err("the restored events are not those that the mark names".into());
+        }
+        Ok::<_, Error>(store.finish_restore(&mark.file, mark.at_seq).await?)
+    };
+    if !watch.over("the end of the restore", finishing).await? {
         say("the dump had a state that its events do not give. The new database has the right one");
     }
     Ok(())

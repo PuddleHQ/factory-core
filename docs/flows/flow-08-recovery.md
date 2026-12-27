@@ -75,7 +75,7 @@ Steps 2 to 6 are J88's order. Steps 1 and 3b are new.
 | step | action | if it fails | tag |
 |---|---|---|---|
 | 1 | Connect to Postgres. Retry after 1, 2, 4 … up to 30 s, without a limit and without exiting (**judgment**, F8-J2) | keep waiting; no listener is open yet. What Postgres refuses for good ends the start (§3, F8-J16). Another core that holds the database is waited for too (§3, F8-J19) | [MWE] |
-| 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5. A schema that a newer version made is refused, and not changed (**judgment**, F8-J18) | [S] |
+| 2 | Migrate the schema. Load the projection, or rebuild it from the events when it is behind the log or from another state version | exit; §5. When the connection is lost, begin again at step 1 (§3, F8-J25). A schema that a newer version made is refused, and not changed (**judgment**, F8-J18) | [S] |
 | 3 | Append `core.booted` ([flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue)) | exit; §5 | [S] |
 | 3b | For each crash-loop marker in `state_dir`, append `core.crash_looped`, then rename the file (§5) | A marker or folder that does not read is named on stderr, and the boot goes on (F8-J24). A failed append: exit; §5 | [MWE] |
 | 4 | Open the listener. Take back the daemons that register, and accept operator commands | — | [S] |
@@ -175,14 +175,78 @@ since when.
   line that names the event or the search. The limit is `CLOCK_GAP`, because a pass that takes
   longer ends the core at the next one anyway (F8-J3). On 2026-12-26 a tick took up to 1.3 s with
   1,000 waiting tasks of 2 kB each, and up to 10 s with 4,000, in a debug build on a machine with
-  a load of 70. An input has two such passes. The calls of a boot before `core.booted` have no
-  limit: a migration and the wait for an open pass can take as long as they need.
+  a load of 70. An input has two such passes. The calls of a boot before `core.booted` have a
+  watch and no limit, because a migration and the wait for an open pass can take as long as they
+  need (the table below).
 - **A quiet connection** is not ended by the server: the core sets `idle_session_timeout` to 0
   for its session.
 - **A pooler** that gives a session to several clients, as PgBouncer does in transaction mode,
   breaks the lock. The core needs a connection of its own.
 - **Beside a running core** go `factory-core dump` and `fc-dev replay-check`. They are readers
   and take no lock of a core.
+
+**Calls that can stay without an answer.** The other side can stand still, or a connection can be
+lost without a word. Then a call waits for ever, and nobody hears of it. So each call to something
+outside has a limit, or a reason to have none. A limit on time is only for a call that has an
+answer soon. Work that can rightly take long has a limit on the time in which nothing happens.
+
+| who | call | limit | what follows, and who is told |
+|---|---|---|---|
+| core | the first connection of a boot | 10 s for each try | the next try (F8-J2), a line in the log |
+| core | the migration and the read of the state | the watch (below) | the boot begins again at step 1, a line in the log |
+| core | a pass, a search for a key | 120 s (F8-J21) | exit 70 and a restart, a line in the log |
+| core | `gh auth token` | 60 s | exit 1, a line in the log |
+| `crash-marker` | the end of the journal on stdin | 10 s | the marker is written with what came by then (§5) |
+| core | the TLS of a client | 30 s | the core closes the connection |
+| core | a client that is gone | 10 min without an answer to a ping | the core closes the connection. The lease and `HOST_LOST` tell of the host, as before |
+| core | GitHub | the limits of the HTTP client | the intent is retried (§2, step 5) |
+| `dump`, `restore` | a new connection | 30 s | exit 1, a message |
+| `dump`, `restore` | everything after it | the watch | exit 1. The half dump goes, and the message of a restore says what is left or not known (§9) |
+| daemon | the connection to the core, with its TLS | 30 s | the next try ([flow 5 §3.4](flow-05-jobs-and-runtimes.md#34-reconnect)), a line in the log |
+| daemon | `Register`, `Link` and each message of the core | 10 min of silence (F5-J160) | a new `Register`, a line in the log |
+| daemon | `claude --version`, `mise which claude` | 60 s | the runtime is not available, and `core status` shows why. The daemon asks again at each new session and every 5 min ([flow 5 §1.5](flow-05-jobs-and-runtimes.md#15-runtime-availability)) |
+| daemon | a call of `tmux` | 10 s | `UsageProbe` with `DOWN` and the reason, and a restart with backoff |
+| daemon | `tmux kill-server`, when it stops | 5 s | the daemon exits, a line in the log: the session of the probe may run on |
+| daemon | git for a worker's worktree and for a cleanup | 4 min in which it does nothing (F5-J159) | `Reject` with `WORKTREE_FAILED`, or the worktree is kept. Both name the command |
+| daemon | git for a run that only reads | `judged_placement_s` | `Reject` with `WORKTREE_FAILED` |
+| daemon | the remote head after a run | `remote_head_try_s`, three times | the `Result` goes out without a remote head (F5-J80), a line in the log |
+| `core` | the connection, with its TLS | 30 s | exit 1, a message with the address |
+| `core` | each command | 30 s without an answer to a ping, or 5 min | exit 1. The message says that the command can be recorded, and to repeat it with the same key. After `core host add` no repeat shows the token, so the message says to revoke the host and to enrol it under another name |
+
+These have none:
+
+- **The removal of a tree in the daemon**: `rm -rf`, and its own removal of a directory. A big
+  checkout takes long, and on a slow disk the deletion looks like standing still. One that does stand
+  still is stuck in the kernel, and no signal ends it there. The daemon's log names a removal and a git
+  that run for longer than 10 s.
+- **A git that waits for a disk.** It counts as busy (F5-J159), also when the disk never answers. No
+  signal ends that wait either. It holds the mirror, so each later placement of the repo on that host
+  waits as well. The daemon's log names the git, and each wait for the mirror, after 10 s. The core ends
+  each of these attempts 10 min after its `Accept` or dispatch, and raises the alert `start-deadline` on
+  the host ([flow 5 §7.5](flow-05-jobs-and-runtimes.md#75-hung-runs)). A person has to look at the disk.
+- **The statements of a restore that wait at a lock.** Only a person knows whether the session that
+  has the lock may go (§9).
+- **`fc-dev replay-check`.** Only its connection has a limit, of 30 s. A person starts it, waits for it
+  and can end it, and it changes nothing.
+- **The read of the dump at the start of a restore.** `pg_restore --file=-` and the hash read a local
+  file and ask no Postgres, so no watch is over them.
+- **The own connection of `pg_dump` and of `pg_restore`.** The watch ends them when Postgres does not
+  answer. When only their connection is lost, the kernel notices after about 2 h, and behind a proxy
+  that hides the loss nobody does.
+- **The run of an attempt.** The wall clock and the rule for a hung run are its limits
+  ([flow 5 §7.5](flow-05-jobs-and-runtimes.md#75-hung-runs)).
+- **The credential helper and the MCP server of a run.** The daemon answers them within 20 s and 10 s,
+  and a daemon that is gone has closed the socket.
+- **`factory-core token-hash`** reads what a person types.
+
+**The watch** (**judgment**, F8-J25; `Watch` in `crates/fc-store/src/limit.rs`). No length of time
+tells a wait for a lock from a lost connection. So while the call runs, the core opens a new
+connection every 10 s and asks Postgres whether the session of the call is still there. As long as it
+is, the call goes on: it waits for a lock, or has much to do. When the session is gone, no answer can
+come any more. The call also ends after 2 min in which no new connection had an answer. Each of them may
+take 30 s. One that fails at once is silence too: the session can still live, and a short fault must not
+end a restore of hours. A Postgres that refuses the new connection does answer. A second core waits for
+the first at step 1 and not here.
 
 **A clock gap is a restart** (**judgment**, F8-J3). The core records a tick at least
 every 15 s. Before each pass the writer measures the gap (`begin_pass` in
@@ -276,7 +340,9 @@ Only the event has the result, so a replay never searches again.
 
 - **By value**: the password in `database_url` and in the URLs of `[remotes]`, a user name or a
   setting of 16 characters or more in such a URL, because a token can stand there, the credential
-  of GitHub in a file, and the TLS key. A piece of 8 characters is enough.
+  of GitHub in a file, and the TLS key. A piece of 8 characters is enough. No core starts with a
+  login in a URL of `[remotes]` ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)), but
+  that refusal can itself be the crash loop, and the journal can have the login from before.
 - **By its hash**: the token of an operator. A person can have made it, for example with
   `openssl rand -hex 20` or `uuidgen`, and then it has the form of a commit or of a UUID. The core
   compares the hash of each word of letters, digits and `-` with those in `operator_tokens`, and
@@ -424,7 +490,7 @@ computes no key for it. The driver names the existing bug instead, with
 `--same-as <T-n>`. The core then creates no task and adds the surgery to that one
 as evidence (`task.evidence_added`, flow 11's event). The surgery files on the repo of that task.
 The core refuses a task that has ended, and names the one that goes on with its work. It refuses
-one that has no surgery behind it, itself or through the task whose work it took over. Only the
+one that has no surgery behind it, itself or through the task whose work it took over or whose copy it is. Only the
 next run of the task reads the evidence. A run that goes on does not, and the answer of the
 command says so. When the named task ends and no run of it started after the evidence came, nobody
 would repair that fault. The core then files a bug of its own for the surgery, in the pass of that
@@ -882,6 +948,11 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   overwrite the first; to replace only the secret in its line, because the rest of the line shows
   where a weak one stood; a boot that stops at a marker that it cannot read; to leave out every
   commit, because the lines about a landing are of no use without it.
+- **F8-J25**: a boot, a dump and a restore ask on a second connection whether the session of their call
+  is still there, and end the call when it is not (§3). A boot begins again and does not exit, for the
+  reason of F8-J2. Rejected: a limit on time, because a wait for a lock is right however long it is.
+  Rejected: only the keepalives of the connection, because a proxy answers them, and so does the
+  kernel of a Postgres that was stopped.
 
 ## 13. UI view
 

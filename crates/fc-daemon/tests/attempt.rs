@@ -175,7 +175,7 @@ bin = "{FAKE}"
             ledger: Ledger::open(&cfg.state_dir).unwrap(),
             creds: Creds::new(outbox.clone()),
             briefs: Arc::new(Desk::new(outbox, "boot-t")),
-            runtimes,
+            runtimes: runtimes.into(),
             live: std::sync::Mutex::default(),
             ending: std::sync::Mutex::default(),
             procs,
@@ -439,7 +439,7 @@ async fn a_repo_that_cannot_be_cloned_is_rejected_as_a_worktree_failure() {
         helper =
             fc_daemon::git::helper_command(&rig.ctx.exe, &rig.ctx.cfg.cred_socket(), &key("A2-1")),
         repo = repo.display(),
-        mirror = mirror.display(),
+        mirror = mirror.with_extension("half").display(),
         root = rig.dir.path().join("mirrors").display(),
     );
     assert_eq!(
@@ -660,7 +660,7 @@ async fn a_repair_takes_the_branch_from_the_owners_ended_worktree_with_its_files
     );
     let files = repair.with_file_name("a1-files");
     assert!(files.join("task.txt").exists());
-    fc_daemon::git::remove(&rig.ctx.cfg, &repo, &repair, "task/A9-1")
+    fc_daemon::git::remove(&rig.ctx.cfg, &repo, &repair, "task/A9-1", || Ok(Vec::new()))
         .await
         .unwrap();
     assert!(!repair.exists() && !files.exists());
@@ -3352,9 +3352,15 @@ async fn the_files_of_an_assignment_stand_beside_its_worktree_until_that_is_remo
         "findings.txt\ntask.txt\nV-3.1\n"
     );
     assert!(files.exists());
-    fc_daemon::git::remove(&rig.ctx.cfg, &repo, &worktree, "task/J-9")
-        .await
-        .unwrap();
+    fc_daemon::git::remove(
+        &rig.ctx.cfg,
+        &repo,
+        &worktree,
+        "task/J-9",
+        || Ok(Vec::new()),
+    )
+    .await
+    .unwrap();
     assert!(!worktree.exists() && !files.exists());
 }
 
