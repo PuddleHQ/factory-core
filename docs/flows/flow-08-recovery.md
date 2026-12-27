@@ -867,10 +867,12 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   Without it, or while it is not enrolled, no surgery that needs a new bug can be opened, and the boot and
   `core status` say so beforehand. The bug does not wait for the end of the surgery. A surgery that
   a person added to an earlier bug gets its own when that one ends before a run could read of it.
+  A row is told to leave the running factory alone by its origin, over any number of steps, because
+  a follow-up has a text of its own (§7.1).
 - **F8-J23**: the user can revoke a host without a surgery, because a machine that leaves has no
   fault. The driver needs one. `core attempt kill` and `core task unstick` need one from both.
 - **F8-J24**: the marker command, its limits, a file for each crash loop, and no secret in the
-  event (§5). Rejected: one `crash-loop.json`, because a second crash loop before the repair would
+  event (§5). The newest marker is searched first, because a person repairs the last crash. Rejected: one `crash-loop.json`, because a second crash loop before the repair would
   overwrite the first; to replace only the secret in its line, because the rest of the line shows
   where a weak one stood; a boot that stops at a marker that it cannot read; to leave out every
   commit, because the lines about a landing are of no use without it.
