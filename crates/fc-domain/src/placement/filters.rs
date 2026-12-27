@@ -80,7 +80,7 @@ fn backoff(state: &State, not_before: Option<Timestamp>) -> Option<Binding> {
 }
 
 fn unmet_deps(state: &State, task: &Task) -> Option<Binding> {
-    let tasks = state.unmet_deps(task);
+    let tasks = state.waits_on(task);
     (!tasks.is_empty()).then_some(Binding::Deps { tasks })
 }
 

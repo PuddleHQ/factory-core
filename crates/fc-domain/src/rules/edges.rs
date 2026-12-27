@@ -1,11 +1,11 @@
 //! What the core does with the edge of a row whose task ended without doing
 //! the work (flow 4 §2): it moves, it is removed, or it is an alert.
 
-use super::{Batch, redesign};
+use super::Batch;
 use crate::edges::EdgeState;
 use crate::event::EventBody;
 use crate::ids::TaskId;
-use crate::model::{Alert, AlertKind, DepCause, DropReason, LandingState, Subject, TaskState};
+use crate::model::{Alert, AlertKind, DepCause, DropReason, Subject, TaskState};
 use crate::payload::TaskDepChanged;
 use crate::state::{LandingRecord, State};
 use std::collections::BTreeSet;
@@ -72,19 +72,20 @@ pub(crate) fn moves(state: &State) -> Batch {
 /// Why nobody does the work of `dep`, which `row` waits for.
 fn why_lost(state: &State, row: TaskId, dep: TaskId) -> String {
     let nobody = "and no task does its work";
-    if let Some(option) = state.replaced_in_words(dep) {
-        return format!("{dep} was for {option}, {nobody}");
-    }
     let task = state.tasks.get(&dep);
-    let gone = match task.map(|task| &task.state) {
-        Some(TaskState::Dropped {
-            reason: DropReason::GoalWithdrawn { goal_id },
-        }) => format!("{dep} was dropped with its goal {goal_id}, which was withdrawn"),
-        _ => format!("{dep} ended"),
+    let option = state.replaced_in_words(dep);
+    let gone = match (option, task.map(|task| &task.state)) {
+        (Some(option), _) => format!("{dep} was for {option}"),
+        (
+            None,
+            Some(TaskState::Dropped {
+                reason: DropReason::GoalWithdrawn { goal_id },
+            }),
+        ) => format!("{dep} was dropped with its goal {goal_id}, which was withdrawn"),
+        (None, _) => format!("{dep} ended"),
     };
     // GitHub can merge a pull request before it hears of the close.
-    let mut prs = task.into_iter().flat_map(|task| redesign::prs(state, task));
-    match prs.find(|record| record.state == LandingState::Merged) {
+    match task.and_then(|task| state.merge_that_stays(task)) {
         Some(LandingRecord { pr, .. }) => format!(
             "{gone}, but {pr} merged with work of it. If {row} needs no more than that, `core task \
              remove-dep {row} {dep}` lets it go on"

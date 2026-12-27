@@ -424,7 +424,7 @@ computes no key for it. The driver names the existing bug instead, with
 `--same-as <T-n>`. The core then creates no task and adds the surgery to that one
 as evidence (`task.evidence_added`, flow 11's event). The surgery files on the repo of that task.
 The core refuses a task that has ended, and names the one that goes on with its work. It refuses
-one that has no surgery behind it, itself or through the task whose work it took over. Only the
+one that has no surgery behind it, itself or through the task whose work it took over or whose copy it is. Only the
 next run of the task reads the evidence. A run that goes on does not, and the answer of the
 command says so. When the named task ends and no run of it started after the evidence came, nobody
 would repair that fault. The core then files a bug of its own for the surgery, in the pass of that

@@ -318,8 +318,10 @@ impl State {
             for id in needed {
                 holds.needing.entry(id).or_default().push(row);
             }
-            for dep in row.deps.keys().filter(|_| row.state.is_unstarted()) {
-                holds.dependents.entry(*dep).or_default().push(row.task_id);
+            if row.state.is_unstarted() {
+                for dep in self.waits_on(row) {
+                    holds.dependents.entry(dep).or_default().push(row.task_id);
+                }
             }
         }
         holds

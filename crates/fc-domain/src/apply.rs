@@ -793,10 +793,8 @@ impl State {
             }
             EventBody::GhPrObserved(e) => {
                 let pr = e.pr_ref();
-                self.each_landing(|state, record| {
-                    if record.pr == pr {
-                        landing::observe(state, record, seq, e);
-                    }
+                self.landing_shown(&pr, |state, record| {
+                    landing::observe(state, record, seq, e);
                 });
                 // Of a PR that somebody closed, the core's own close needs only
                 // the read. GitHub may allow that where it refused the close.
@@ -942,10 +940,8 @@ impl State {
             }
             EventBody::PrClosed(e) => {
                 let pr = e.close.pr_ref();
-                self.each_landing(|state, record| {
-                    if record.pr == pr {
-                        landing::closed(state, record, seq, e);
-                    }
+                self.landing_shown(&pr, |state, record| {
+                    landing::closed(state, record, seq, e);
                 });
             }
             EventBody::ReviewStatusRequested(e) => {
@@ -1317,6 +1313,31 @@ impl State {
         self.landings = landings;
     }
 
+    /// Folds what GitHub shows of one pull request. A merge can come too late for the undo of
+    /// an option, and that is settled after the fold: other merges have a say in it, and
+    /// [`Self::each_landing`] hides them.
+    fn landing_shown(&mut self, pr: &PrRef, fold: impl Fn(&Self, &mut LandingRecord)) {
+        let is_merged = |state: &Self| {
+            let record = state.landing(pr);
+            record.is_some_and(|it| it.state == LandingState::Merged)
+        };
+        let was_merged = is_merged(self);
+        self.each_landing(|state, record| {
+            if record.pr == *pr {
+                fold(state, record);
+            }
+        });
+        if was_merged || !is_merged(self) {
+            return;
+        }
+        let row = self.landing(pr).and_then(|it| self.tasks.get(&it.task_id));
+        let late = row.into_iter().flat_map(|row| self.too_late_for(row));
+        let late = late.map(|old| old.decision_id.clone()).collect();
+        if let Some(record) = self.landings.iter_mut().find(|it| it.pr == *pr) {
+            record.too_late_for = late;
+        }
+    }
+
     fn landing_at_head(&mut self, pr: &PrRef, head_sha: &str) -> Option<&mut LandingRecord> {
         self.landings
             .iter_mut()
@@ -1328,6 +1349,7 @@ impl State {
         if let TaskSource::Surgery { surgery_id } = e.source {
             self.surgery_filed(surgery_id, e.task_id);
         }
+        self.hands_the_undo_on(e);
         let mut deps = BTreeMap::new();
         for edge in &e.deps {
             add_edge(&mut deps, *edge);
@@ -1347,6 +1369,7 @@ impl State {
             source: e.source.clone(),
             evidence: Vec::new(),
             fix_of: e.fix_of.clone(),
+            copy_of: None,
             rulings: e.rulings.clone(),
             ran_with: Vec::new(),
             state: TaskState::QUEUED,
@@ -1772,6 +1795,7 @@ impl State {
             unqueued: None,
             unqueued_arms: 0,
             merged_unreviewed: None,
+            too_late_for: BTreeSet::new(),
             runs_at_merge: BTreeMap::new(),
             attested: None,
             refusal: None,

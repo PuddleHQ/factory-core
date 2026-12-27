@@ -4,8 +4,8 @@
 //! it.
 
 use super::investigator::in_quotes;
-use super::{Batch, cancelled_jobs, duplicates, landing, redesign};
-use crate::decision::{Decision, Ruling, listed, quoted};
+use super::{ADD_A_TASK, Batch, cancelled_jobs, duplicates, landing, redesign};
+use crate::decision::{Replaced, listed, quoted};
 use crate::event::EventBody;
 use crate::goal::GoalState;
 use crate::ids::{GoalId, PrRef, TaskId};
@@ -18,24 +18,22 @@ use crate::state::{LandingRecord, State, Task};
 /// Why no run of a row ever starts again.
 pub(crate) enum Unwanted<'s> {
     /// Another option replaced the one that the row was made for or ran with.
-    Option(&'s Decision, &'s Ruling),
+    Option(&'s Replaced),
     Goal(GoalId),
 }
 
 impl Unwanted<'_> {
     fn in_words(&self, task_id: TaskId) -> String {
         match self {
-            Self::Option(decision, old) => {
-                format!("{task_id} worked for {}", in_words((decision, old)))
-            }
+            Self::Option(old) => format!("{task_id} worked for {}", in_words(old)),
             Self::Goal(goal_id) => format!("{task_id} is of {goal_id}, which was withdrawn"),
         }
     }
 
     fn drop_reason(&self) -> (DropReason, TransitionCause) {
         match self {
-            Self::Option(decision, _) => {
-                let decision_id = decision.asked.decision_id.clone();
+            Self::Option(old) => {
+                let decision_id = old.decision_id.clone();
                 let reason = DropReason::RulingReplaced { decision_id };
                 (reason, TransitionCause::RulingReplaced)
             }
@@ -51,10 +49,19 @@ impl State {
     /// `None` for a row that can start. A fix row can always, because it follows its pull
     /// request, which can still merge.
     pub(crate) fn unwanted<'s>(&'s self, row: &'s Task) -> Option<Unwanted<'s>> {
-        if let Some((decision, old)) = self.replaced_rulings(row).next() {
-            return Some(Unwanted::Option(decision, old));
+        if let Some(old) = self.replaced_rulings(row).next() {
+            return Some(Unwanted::Option(old));
         }
         self.withdrawn_goal(row).map(Unwanted::Goal)
+    }
+
+    /// Who asked for the row and does not any more. `None` also for one that only ran with a
+    /// replaced option: somebody still wants its work, so it has a copy.
+    pub(super) fn nobody_asks_for<'s>(&'s self, row: &'s Task) -> Option<Unwanted<'s>> {
+        let mut made_for = row.rulings.iter().filter(|_| row.fix_of.is_none());
+        let old = made_for.find_map(|named| self.replaced_ruling(named));
+        let goal = || self.withdrawn_goal(row).map(Unwanted::Goal);
+        old.map(Unwanted::Option).or_else(goal)
     }
 
     /// The goal of the row, when it was withdrawn. A fix row has none here, because it follows
@@ -65,20 +72,20 @@ impl State {
         is_withdrawn.then_some(goal.goal_id)
     }
 
-    /// Each replaced ruling that the row was made for or ran with, with its decision. A
-    /// fix row has none, because it follows its pull request.
+    /// Each replaced ruling that the row was made for or ran with. A fix row has none,
+    /// because it follows its pull request.
     pub(crate) fn replaced_rulings<'s>(
         &'s self,
         row: &'s Task,
-    ) -> impl Iterator<Item = (&'s Decision, &'s Ruling)> {
+    ) -> impl Iterator<Item = &'s Replaced> {
         let named = row.rulings.iter().chain(&row.ran_with);
         let named = named.filter(|_| row.fix_of.is_none());
         named.filter_map(|named| self.replaced_ruling(named))
     }
 
-    fn replaced_ruling(&self, named: &RulingRef) -> Option<(&Decision, &Ruling)> {
+    pub(super) fn replaced_ruling(&self, named: &RulingRef) -> Option<&Replaced> {
         let decision = self.decisions.get(&named.decision_id)?;
-        Some((decision, decision.replaced(named.ruling_no)?))
+        decision.replaced(named.ruling_no)
     }
 
     pub(crate) fn is_of_a_replaced_ruling(&self, row: &Task) -> bool {
@@ -110,7 +117,12 @@ impl State {
         let open = linked.filter(|record| record.is_open());
         let open: Vec<&PrRef> = open.map(|record| &record.pr).collect();
         let has_none_to_close = self.has_no_pr_to_close(row);
-        let way_out = if !open.is_empty() && !has_none_to_close {
+        let way_out = if let Some(writer) = self.writer_of(row) {
+            format!(
+                "{}: wait for the end of its run",
+                writer.is_at_work_on(task_id)
+            )
+        } else if !open.is_empty() && !has_none_to_close {
             let open = listed(open.into_iter());
             format!("Close {open} on GitHub, and the core then drops {task_id}")
         } else if self.is_to_open(row) && !has_none_to_close {
@@ -126,8 +138,8 @@ impl State {
     }
 }
 
-fn in_words((decision, old): (&Decision, &Ruling)) -> String {
-    let (id, option) = (&decision.asked.decision_id, quoted(&old.option_id));
+pub(super) fn in_words(old: &Replaced) -> String {
+    let (id, option) = (&old.decision_id, quoted(&old.ruling.option_id));
     format!("option {option} of {id}, which another option replaced")
 }
 
@@ -190,12 +202,9 @@ fn told(state: &State, row: &Task) -> Option<EventBody> {
     let TaskSource::FollowUp { parent } = &row.source else {
         return None;
     };
-    let mut made_for = row.rulings.iter();
-    let option = made_for.find_map(|named| state.replaced_ruling(named));
-    let work = match (option, state.withdrawn_goal(row)) {
-        (Some(option), _) => in_words(option),
-        (None, Some(goal_id)) => format!("{goal_id}, which was withdrawn"),
-        (None, None) => return None,
+    let work = match state.nobody_asks_for(row)? {
+        Unwanted::Option(old) => in_words(old),
+        Unwanted::Goal(goal_id) => format!("{goal_id}, which was withdrawn"),
     };
     let (task_id, title) = (row.task_id, in_quotes(&row.title));
     Some(EventBody::AlertRaised(Alert {
@@ -204,7 +213,7 @@ fn told(state: &State, row: &Task) -> Option<EventBody> {
         detail: format!(
             "{parent} asked for {task_id}, {title}, while it worked on {work}. So the core \
              dropped {task_id}, and it cannot tell whether {task_id} is about something else. If \
-             it still matters, add it again with `core task add`"
+             it still matters, add it again: {ADD_A_TASK}"
         ),
     }))
 }

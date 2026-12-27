@@ -1645,7 +1645,8 @@ rules call (verified, same inventory, T-419). The core makes this structural:
   that fails for another reason records nothing, so the alert does not end and
   start again. The landing record keeps its last observation, and the alert
   `pr-unreadable` names the PR until an observation of it is recorded again. For
-  the row of a replaced ruling it says that `core task drop` ends the row (F2-J164). An
+  the row of a replaced ruling it says that `core task drop` ends the row (F2-J164), and the same for
+  a row that undoes an option (F2-J170). An
   error with no path, or with a path that names no tracked PR, fails the whole
   poll.
   - **No read is no fact.** A PR that an answer does not hold was not read. The
@@ -2253,7 +2254,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `effect.failed` | input | core | `effect` (`repo-settings`, `mint-token`, `revoke-token`, `open-pr`, `arm`, `disarm` or `post-status`, with what it is about), `refusals` (in a row), `failing_s`, `reason` (§6.1) |
 | `effect.given_up` | decision | core | `effect` — the outbox owes it no more (F6-J36) |
 | `effect.retried` | input | user / driver | `reason` — every given-up effect is owed again (`core effect retry`, F6-J36) |
-| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-merged-elsewhere` (F6-J186), `pr-pushed` (F6-J196), `pr-closed` (F2-J166), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
+| `alert.raised` | decision | core | `kind` (`pr-red`, `pr-conflict`, `pr-refused` (F6-J71), `pr-not-queued` (F6-J92, F6-J94), `pr-merged-elsewhere` (F6-J186), `pr-pushed` (F6-J196), `pr-closed` (F2-J166), `pr-still-open` (F2-J177), `pr-unreadable`, `pr-files-unknown` (F4-J52), `effect-failing`, `disarm-failing`, `cleanup-kept`, `github-stale`, and [MWE] `review-mismatch`, §3.2, `ruleset-mismatch`, §6, and `pr-unjudged`, §3.1; flow 5's `unfittable` also takes a repo as its subject, F6-J35), `subject`. A PR closed unmerged raises no alert: the requeue is its handling (§7; J80) |
 
 Task transitions (`task.state_changed` to `done`, `task.created` for fixer rows)
 are flow 1's events, appended in the same transaction as the observation that
@@ -2931,7 +2932,8 @@ it.
   opened again. It would also close, at the first start of this version, the PRs of rows that ended
   long ago, which a person may have taken over. Those stay open, and `pr-refused` names a green one.
 - **F6-J141** (2026-12-24): a PR that somebody opens again after its row ended stays open, and the
-  core arms nothing on it and turns off auto-merge (F6-J70). `pr-refused` says so. It has no row, and whoever opened it
+  core arms nothing on it and turns off auto-merge (F6-J70). `pr-refused` says so, and `pr-still-open` says when
+  the row worked for a replaced option, and which tasks wait for its close (F2-J177). It has no row, and whoever opened it
   wants it. A poll that asked before the close and answers after it does not count as such: an
   answer that is older than the close opens nothing. Nor does the core close it a second time when the
   answer to its own close was lost: the read before the close also gives the time at which the PR was
