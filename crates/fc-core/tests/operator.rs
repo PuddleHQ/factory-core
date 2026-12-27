@@ -4619,6 +4619,7 @@ async fn a_crash_loop_that_has_a_surgery_already_is_told() {
         crash_loop: 5,
         surgery_id: "S-1".into(),
         bug_task: first.bug_task.clone(),
+        bug_ended: false,
     };
     assert_ne!(first.bug_task, second.bug_task);
     assert_eq!(
@@ -4627,6 +4628,88 @@ async fn a_crash_loop_that_has_a_surgery_already_is_told() {
     );
     assert_eq!(second.repaired_before, [before]);
     assert_eq!(second_again.repaired_before, second.repaired_before);
+}
+
+/// The bug of the first surgery of the log is done, and that of the second is dropped
+/// between the command and its retry.
+#[tokio::test]
+async fn the_bug_of_an_earlier_surgery_is_told_as_ended_when_it_is_done_or_dropped() {
+    let repo = RepoName("acme/widgets".into());
+    let filed = |n: u64| {
+        let opened = SurgeryOpened {
+            surgery_id: fc_domain::SurgeryId(n),
+            reason: "it ends".into(),
+            tried: "a new start".into(),
+            same_as: None,
+            bug_task: TaskId(n),
+            repo: repo.clone(),
+            crash_loop: Some(Timestamp(4 + i64::try_from(n).unwrap())),
+            other_crash_loops: vec![],
+            mode: SurgeryMode::Commands,
+            repair: None,
+        };
+        let bug = TaskCreated {
+            task_id: TaskId(n),
+            repo: repo.clone(),
+            title: "it ends".into(),
+            text: String::new(),
+            kind: TaskKind::Worker,
+            goal: None,
+            priority: Priority::P2,
+            footprint: Footprint::default(),
+            required_tags: BTreeSet::new(),
+            deps: Vec::new(),
+            needs: Vec::new(),
+            source: TaskSource::Surgery {
+                surgery_id: fc_domain::SurgeryId(n),
+            },
+            fix_of: None,
+            rulings: Vec::new(),
+        };
+        [
+            EventBody::SurgeryOpened(opened),
+            EventBody::TaskCreated(bug),
+        ]
+    };
+    let mut log = vec![
+        EventBody::RepoEnrolled(RepoEnrolled {
+            repo: repo.clone(),
+            integration_branch: "master".into(),
+            installation_id: None,
+            spec_paths: Vec::new(),
+            own: true,
+        }),
+        crash_loop(5),
+        crash_loop(6),
+    ];
+    log.extend([1, 2].into_iter().flat_map(filed));
+    log.push(EventBody::TaskStateChanged(TaskStateChanged {
+        task_id: TaskId(1),
+        from: TaskState::QUEUED,
+        to: TaskState::Done { finished_by: None },
+        cause: TransitionCause::PrsMerged,
+    }));
+    let files_on = Some("acme/widgets");
+    let core = core_for(true, &[], &log, None, fc_domain::step, files_on).await;
+    let third = pb::SurgeryOpenRequest {
+        crash_loops: vec![5, 6],
+        ..surgery("s3")
+    };
+    let ended = |reply: pb::SurgeryOpenReply| {
+        let before = reply.repaired_before.into_iter();
+        let before = before.map(|it| (it.surgery_id, it.bug_task, it.bug_ended));
+        before.collect::<Vec<_>>()
+    };
+    let told = |n: u64, bug_ended| (format!("S-{n}"), format!("T-{n}"), bug_ended);
+
+    let opened = core.open(third.clone()).await.unwrap();
+    core.drop_as(DRIVER, "d", "T-2", "not needed")
+        .await
+        .unwrap();
+    let again = core.open(third).await.unwrap();
+
+    assert_eq!(ended(opened), [told(1, true), told(2, false)]);
+    assert_eq!(ended(again), [told(1, true), told(2, true)]);
 }
 
 type Change = fn(&mut pb::DirectRepair);

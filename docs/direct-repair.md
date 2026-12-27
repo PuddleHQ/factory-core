@@ -21,8 +21,9 @@ Take the first row that fits:
 
 | what you see | what to do |
 |---|---|
+| The status answers, with a last event that is much lower than before | `database_url` is wrong, and the core runs as an empty or another factory. Go on with step 1 |
 | The status answers | This page is not for you. The core takes commands: [flow 8 §7](flows/flow-08-recovery.md#7-the-drivers-path-when-something-is-stuck) |
-| `another core holds this database`, also behind `the boot waits for Postgres` | A second core runs: [two cores](#two-cores) |
+| `another core holds this database`, also behind `the boot waits for Postgres` | A second core runs, or `database_url` is wrong: [two cores](#two-cores) |
 | `the boot waits for Postgres` | Only Postgres is down. Run `tools/dev-live.sh postgres`. The core goes on by itself. If it does not, `database_url` can be wrong: go on with step 1 |
 | `waits in the migration of the schema` | A dump or another session holds a lock. Wait until it ends |
 | `keep: it ended with ... and stays down` | A crash loop. Go on with step 1 |
@@ -30,15 +31,34 @@ Take the first row that fits:
 
 ### Two cores
 
+First ask whether this core waits at its own database:
+
 ```sh
-pgrep -af 'factory-core run'
+grep '^database_url' .local/live/core.toml | grep -cF "\"$(cat .local/live/pg/url)\""
 ```
 
-Each line has the folder of its core. Find the wrong one, go to its folder, and run
-`tools/dev-live.sh stop core` there. The right one goes on by itself within half a minute.
+- **0**: this `core.toml` has the URL of another factory, and the core that holds that database is healthy.
+  **Stop no other core.** Go on with step 1.
+- **1**: another core has the URL of this database. It is the wrong one.
 
-**Do not end the process of Postgres that the log names.** It is only the connection of a core. That core
-starts again and can take the database first, so the right one can be the one that stays out.
+```sh
+pgrep -af 'factory-core run'
+grep -lF "$(cat .local/live/pg/url)" <the core.toml of each line>
+```
+
+The second command names each `core.toml` that has the URL of this database. Go to the folder of the one that
+is not this one, and run `tools/dev-live.sh stop core` there. Correct its `database_url` before it starts
+again. The core of this folder goes on by itself within half a minute.
+
+- **Both cores have this folder**: the wrong one is the `keep` whose number is not in `.local/live/core.pid`.
+  End it by its number.
+- **Its folder or its `core.pid` is gone**: end it by its number, which is at the start of its line. The line
+  with `dev-live.sh keep` starts the core again, so take that one, with the minus: `kill -- -<number>`.
+  Without such a line it is `kill <number>`.
+- **No line fits**: the core that holds the database is on another machine. Go to
+  [step 8](#8-when-nothing-helps).
+- **Do not end the process of Postgres that the log names.** It is only the connection of a core. That core
+  starts again and can take the database first, so the right one can be the one that stays out.
 
 ## 1. Stop the core
 
@@ -52,7 +72,8 @@ tools/dev-live.sh stop core          # with the word `core`
 ```
 
 - **Write that file once for a repair, and load it in each new shell** with `. .local/live/repair.sh`. An
-  agent has a new shell for each call. The names and the two times in it are used below.
+  agent has a new shell for each call. The names and the two times in it are used below. One that is left
+  from an earlier repair is overwritten, and that is right.
 - **Without the word `core` it stops Postgres and the daemon too**, and the daemon has the running
   jobs.
 - `keep` starts a core again 5 s after it ended. Without this step it does that in the middle of your
@@ -143,16 +164,22 @@ ss -ltnp | grep -E ':(7443|54329) '
   `no projection is stored` until the core has booted, and that is right.
 - **`FAILED: the decisions after input <n> diverge`**: the rules decide something else today than the log
   has. A core boots on such a log, so this is not why it is down. Note it for step 7.
+- **A panic, with exit 101**: the check changes nothing, and the fault is in the code. Go to step 4 or 5.
 - **Do not delete the files in `tls/`.** The core would make a new CA, and no daemon trusts it.
 
 Then [start the core](#start-the-core).
 
 ## Start the core
 
-Do this after each of the steps 3 to 6:
+Do this after each of the steps 3 to 6. First delete the stored state:
 
 ```sh
-"$bin/factory-core" forget-projection --config "$cfg"
+"$bin/factory-core" forget-projection --config "$cfg"; echo "exit $?"
+```
+
+Give this call up to 10 minutes. **Go on only after `exit 0`**, and when the last event is the right one:
+
+```sh
 tools/dev-live.sh core
 for i in $(seq 50); do tools/dev-live.sh cli status 2>/dev/null | grep '^last event' && break; sleep 2; done
 tail -n 3 "$live/core.log"
@@ -179,11 +206,14 @@ that the boot folds.
 
     ```sh
     psql "$(cat "$live/pg/url")" -c \
-      "select pid, application_name, state, query from pg_stat_activity where state like 'idle in%'"
+      "select pid, application_name, state, query from pg_stat_activity
+       where state <> 'idle' and pid <> pg_backend_pid()"
     ```
 
   - `this database was restored`: go to [step 6](#6-repair-the-store).
 - **`nobody knows whether the stored state is deleted`**: run the command again.
+- **A panic, with exit 101 and without `nothing is deleted`**: nothing is deleted all the same. The fault is
+  in the code. Go to step 4 or 5.
 - The core ticks when the second number after `last event` is higher than the first. A core that
   answers and does not tick is not repaired.
 - `tools/dev-live.sh cli status` lists the boots of the last 24 h. One that is a minute old, and that
@@ -218,7 +248,7 @@ cargo build --manifest-path ../factory-core-before/Cargo.toml -p fc-core -p fc-c
 Then copy `core.toml` as the new version has it, and take out of it what the old binary does not know:
 
 ```sh
-cp -p "$cfg" "$cfg.new"
+cp -pn "$cfg" "$cfg.new.$stamp"      # -n: a second time does not overwrite it
 ```
 
 | the binary is from before | take out |
@@ -239,11 +269,12 @@ install -m 755 ../factory-core-before/target/debug/{factory-core,core,fc-dev} "$
 - **Use the command of the old binary.** The new one folds the log with its own code, and deletes nothing
   when that is where the fault is.
 - **`unrecognized subcommand`**: the old binary is from before #200. Run the command of the new one, before
-  the `install` and with the new `core.toml`: `"$bin/factory-core" forget-projection --config "$cfg.new"`.
+  the `install` and with the new `core.toml`:
+  `"$bin/factory-core" forget-projection --config "$cfg.new.$stamp"`.
   If that deletes nothing, go on without it.
 
-Then start the core as [above](#start-the-core), without its first line. Put the keys back when a newer
-binary runs.
+Then start the core as [above](#start-the-core), without its first command. Put the keys back when a newer
+binary runs. They are in `$cfg.new.$stamp`.
 
 ## 5. Fix the code
 
@@ -303,6 +334,7 @@ tools/dev-live.sh cli surgery open --direct \
   --dump <the path of the dump> \
   --crash-loop <number> --crash-loop <number>
 tools/dev-live.sh cli surgery close <S-n> --outcome resolved
+rm .local/live/repair.sh             # the next repair has its own times
 ```
 
 - **When no answer comes, run the same command again with `--idem-key <the key that it printed>`.** With a new
@@ -311,7 +343,8 @@ tools/dev-live.sh cli surgery close <S-n> --outcome resolved
   or two wrong, and is refused only when it lies in the future.
 - `--store-change` is `projection-rebuilt` when you ran `forget-projection`, else `none`.
 - Give `--crash-loop` once for each alert that this repair is for, and leave it out when there is none.
-  `crash loop <number> is in <S-n> already` in the answer means that it was recorded before.
+  `crash loop <number> is in <S-n> already` in the answer means that it was recorded before. Drop the new
+  bug only when the answer gives the command for it: then the first bug is still open.
 - `--tried` is for ordinary actions that you tried before. `--same-as <T-n>` adds the repair to the bug
   of an earlier one.
 - **No secret and no line of `core.log` goes into these texts.** The log of events keeps them for ever,

@@ -1148,3 +1148,36 @@ async fn a_server_that_ends_quiet_sessions_leaves_a_core_alone() {
 
     assert_eq!(core.load_events().await.unwrap(), []);
 }
+
+/// A core folds a long log in a transaction, and says nothing to the server meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_ends_quiet_transactions_leaves_a_fold_alone() {
+    let db = test_db().await;
+    db.append(&[boot().body]).await;
+    let name = &db.name;
+    let short = format!("alter database {name} set idle_in_transaction_session_timeout = 200");
+    raw(&db).await.batch_execute(&short).await.unwrap();
+    let mut core = Store::connect_as_core(&db.url).await.unwrap();
+    let url = db.url.clone();
+    core.on_fold(Box::new(move |_| {
+        // Younger than the transaction of the core, and its time is up first all the same.
+        let quiet = async {
+            let (quiet, connection) = tokio_postgres::connect(&url, NoTls).await.unwrap();
+            let ended = tokio::spawn(connection);
+            quiet.batch_execute("begin").await.unwrap();
+            ended.await.unwrap().unwrap_err()
+        };
+        let runtime = tokio::runtime::Handle::current();
+        let ended = tokio::task::block_in_place(|| runtime.block_on(quiet));
+        assert_eq!(
+            ended.as_db_error().unwrap().message(),
+            "terminating connection due to idle-in-transaction timeout"
+        );
+    }));
+
+    let forgotten = core
+        .forget_projections(std::time::Duration::from_secs(10))
+        .await;
+
+    assert_eq!(forgotten.unwrap(), (vec![], 1));
+}

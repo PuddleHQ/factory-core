@@ -139,16 +139,18 @@ pub(crate) async fn open(
     Err(operator::key_is_taken(&input))
 }
 
-/// The crash loops of `opened` that belong to an earlier surgery. The state keeps the
-/// first surgery of each, so a retry gets the same answer.
+/// The crash loops of `opened` that belong to an earlier surgery: the state keeps the
+/// first one of each. Whether its bug has ended is as of now, also for a retry.
 fn repaired_before(state: &State, opened: &SurgeryOpened) -> Vec<pb::RepairedBefore> {
     let before = opened.crash_loops().filter_map(|at| {
         let first = state.crash_loops.get(&at)?.surgery?;
         let first = state.surgeries.get(&first)?;
+        let bug = state.tasks.get(&first.bug_task);
         (first.surgery_id != opened.surgery_id).then(|| pb::RepairedBefore {
             crash_loop: at.0,
             surgery_id: first.surgery_id.to_string(),
             bug_task: first.bug_task.to_string(),
+            bug_ended: bug.is_none_or(|bug| bug.state.is_terminal()),
         })
     });
     before.collect()

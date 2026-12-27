@@ -129,16 +129,27 @@ pub(crate) async fn run(
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
             )];
-            lines.extend(reply.repaired_before.iter().map(|before| {
+            let before = &reply.repaired_before;
+            lines.extend(before.iter().map(|it| {
+                let its_bug = if it.bug_ended {
+                    format!("whose bug {} has ended", it.bug_task)
+                } else {
+                    format!("whose bug is {}", it.bug_task)
+                };
                 format!(
-                    "crash loop {} is in {} already, whose bug is {}",
-                    before.crash_loop, before.surgery_id, before.bug_task
+                    "crash loop {} is in {} already, {its_bug}",
+                    it.crash_loop, it.surgery_id
                 )
             }));
-            if reply.repaired_before.iter().any(|it| it.bug_task != *bug) {
+            // With --same-as the person chose the bug. Beside one that has ended, the new
+            // bug is the only open one.
+            if same_as.is_none()
+                && let Some(open) = before.iter().find(|it| !it.bug_ended)
+            {
                 lines.push(format!(
-                    "When they are about one fault, {bug} is one bug too many: core task drop {bug} \
-                     --reason <text>"
+                    "When {} is about the same fault as {}, {bug} is one bug too many: core task \
+                     drop {bug} --reason <text>",
+                    reply.surgery_id, open.bug_task
                 ));
             }
             lines

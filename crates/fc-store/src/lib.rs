@@ -532,10 +532,13 @@ impl Store {
             .keepalives_retries(2)
             .tcp_user_timeout(Duration::from_secs(10));
         let store = Self::open(&config).await?;
-        // A server can be set to end a quiet session, and a core can be quiet.
+        // A server can be set to end a quiet session, and a core can be quiet. In a
+        // transaction it is so while it folds a long log.
         store
             .client
-            .batch_execute("set idle_session_timeout = 0")
+            .batch_execute(
+                "set idle_session_timeout = 0; set idle_in_transaction_session_timeout = 0",
+            )
             .await?;
         let row = store
             .client

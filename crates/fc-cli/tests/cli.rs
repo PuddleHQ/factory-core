@@ -309,14 +309,14 @@ impl Operator for Scripted {
         &self,
         request: Request<pb::SurgeryOpenRequest>,
     ) -> Result<Response<pb::SurgeryOpenReply>, Status> {
-        let of_s1 = |bug: &str, crash_loop| pb::RepairedBefore {
-            crash_loop,
+        // The bug of the crash loop 1 has ended, and that of any other is open.
+        let before = |at: &i64| pb::RepairedBefore {
+            crash_loop: *at,
             surgery_id: "S-1".into(),
-            bug_task: bug.into(),
+            bug_task: if *at == 1 { "T-3" } else { "T-4" }.into(),
+            bug_ended: *at == 1,
         };
-        let m = request.get_ref();
-        let bug = if m.same_as.is_empty() { "T-3" } else { "T-8" };
-        let repaired_before = m.crash_loops.iter().map(|at| of_s1(bug, *at)).collect();
+        let repaired_before = request.get_ref().crash_loops.iter().map(before).collect();
         self.take(request)?;
         Ok(Response::new(pb::SurgeryOpenReply {
             event_seq: 14,
@@ -2297,34 +2297,9 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
     let close = ["--idem-key", "k1", "surgery", "close", "S-2", "--outcome"];
     let plain = core.cli(&[&close[..], &["resolved"]].concat()).await;
     let detail = [&close[..], &["escalated", "--detail", "it is back"]].concat();
-    let loops = [
-        "--crash-loop",
-        "1797000000500",
-        "--crash-loop",
-        "1797000900000",
-    ];
-    let repaired = [&open[..], &loops].concat();
     let detailed = core.cli(&detail).await;
-    let of_a_crash_loop = core.cli(&repaired).await.unwrap();
-    let of_the_same_bug = core.cli(&[&same[..], &loops].concat()).await.unwrap();
 
     assert_eq!(new, "opened S-2 as event 14. Its bug is T-8\n");
-    assert_eq!(
-        of_a_crash_loop,
-        format!(
-            "{new}crash loop 1797000000500 is in S-1 already, whose bug is T-3\n\
-             crash loop 1797000900000 is in S-1 already, whose bug is T-3\n\
-             When they are about one fault, T-8 is one bug too many: core task drop T-8 --reason \
-             <text>\n"
-        )
-    );
-    assert_eq!(
-        of_the_same_bug,
-        format!(
-            "{again}crash loop 1797000000500 is in S-1 already, whose bug is T-8\n\
-             crash loop 1797000900000 is in S-1 already, whose bug is T-8\n"
-        )
-    );
     assert_eq!(
         again,
         "opened S-2 as event 14. It is added to T-8, and the next run of T-8 reads it, cut when it \
@@ -2345,10 +2320,6 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
         crash_loops: vec![],
         direct: None,
     };
-    let of_loops = |same_as| pb::SurgeryOpenRequest {
-        crash_loops: vec![1_797_000_000_500, 1_797_000_900_000],
-        ..opened(same_as)
-    };
     let closed = |outcome: &str, detail: &str| pb::SurgeryCloseRequest {
         idempotency_key: "k1".into(),
         surgery_id: "S-2".into(),
@@ -2362,10 +2333,49 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
             format!("{:?}", opened("T-8")),
             format!("{:?}", closed("resolved", "")),
             format!("{:?}", closed("escalated", "it is back")),
-            format!("{:?}", of_loops("")),
-            format!("{:?}", of_loops("T-8")),
         ]
     );
+}
+
+/// F8-J26. A person who drops a bug on this advice has another one left.
+#[tokio::test]
+async fn a_crash_loop_with_a_surgery_already_is_told_with_its_bug() {
+    let core = serve().await;
+    let open = "--idem-key k1 surgery open --reason x --tried y";
+    let opened = async |options: &str| {
+        let line = format!("{open} {options}");
+        let typed: Vec<&str> = line.split_whitespace().collect();
+        core.cli(&typed).await.unwrap()
+    };
+
+    let new = opened("").await;
+    let ended = "crash loop 1 is in S-1 already, whose bug T-3 has ended\n";
+    let goes_on = "crash loop 2 is in S-1 already, whose bug is T-4\n";
+    let advice = "When S-2 is about the same fault as T-4, T-8 is one bug too many: core task drop \
+                  T-8 --reason <text>\n";
+    assert_eq!(opened("--crash-loop 1").await, format!("{new}{ended}"));
+    assert_eq!(
+        opened("--crash-loop 2").await,
+        format!("{new}{goes_on}{advice}")
+    );
+    assert_eq!(
+        opened("--crash-loop 1 --crash-loop 2").await,
+        format!("{new}{ended}{goes_on}{advice}")
+    );
+    let same = opened("--same-as T-8").await;
+    assert_eq!(
+        opened("--same-as T-8 --crash-loop 2").await,
+        format!("{same}{goes_on}")
+    );
+    let named = pb::SurgeryOpenRequest {
+        idempotency_key: "k1".into(),
+        reason: "x".into(),
+        tried: "y".into(),
+        same_as: String::new(),
+        crash_loops: vec![1, 2],
+        direct: None,
+    };
+    assert_eq!(core.requests()[3], format!("{named:?}"));
 }
 
 /// Flow 8 §8. One that is not told whole does not leave the machine.

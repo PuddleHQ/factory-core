@@ -177,12 +177,16 @@ since when.
   1,000 waiting tasks of 2 kB each, and up to 10 s with 4,000, in a debug build on a machine with
   a load of 70. An input has two such passes. The calls of a boot before `core.booted` have no
   limit: a migration and the wait for an open pass can take as long as they need.
-- **A quiet connection** is not ended by the server: the core sets `idle_session_timeout` to 0
-  for its session.
+- **A quiet connection** is not ended by the server: the core sets `idle_session_timeout` and
+  `idle_in_transaction_session_timeout` to 0 for its session. It is quiet in a transaction while
+  it folds a long log.
 - **A pooler** that gives a session to several clients, as PgBouncer does in transaction mode,
   breaks the lock. The core needs a connection of its own.
 - **Beside a running core** go `factory-core dump` and `fc-dev replay-check`. They are readers
   and take no lock of a core.
+- **The lock does not say whose database it is** (**judgment**, F8-J27, not built). A core with the
+  `database_url` of another factory, whose core is down, boots there, writes `core.booted` into
+  that log and goes on with its work. A core should refuse that, before it writes anything.
 
 **A clock gap is a restart** (**judgment**, F8-J3). The core records a tick at least
 every 15 s. Before each pass the writer measures the gap (`begin_pass` in
@@ -913,6 +917,13 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   loop makes hundreds and the state is written whole at each pass (§13). A crash loop that has a
   surgery can be named again, and the answer says so. Rejected: a refusal, because the core cannot
   tell whether the second person has something new.
+- **F8-J27** (not built): a core refuses a database of another instance (§2). The first boot on an
+  empty log draws an id, and the log and a file in `state_dir` keep it. A boot compares the two. It
+  refuses when they differ, when the file has an id and the log is empty, and when the log has an id
+  and the file is missing. A person takes the last one over with a command, after the loss of the
+  folder. A restored database has the id of its log, so it fits. Rejected: the id in `core.toml`,
+  because a copy of the file for a second instance takes it along. And the CA in `tls_dir`, because
+  an instance with a new CA would look like another one.
 
 ## 13. UI view
 
