@@ -74,6 +74,8 @@ impl State {
         if went_on {
             self.went_on_until = self.now;
         }
+        let now = self.now;
+        self.boots.retain(|boot| now - boot.at < knobs::BOOTS_SHOWN);
     }
 
     #[expect(
@@ -83,14 +85,18 @@ impl State {
     fn fold(&mut self, seq: u64, body: &EventBody) {
         match body {
             EventBody::CoreBooted(e) => {
+                let last_pass = self.boot.as_ref().map(|_| self.now);
                 self.time_goes_on_to(e.at);
                 self.last_run_end.get_or_insert(self.now);
-                self.boot = Some(Boot {
+                let boot = Boot {
                     core_version: e.core_version.clone(),
                     boot_id: e.boot_id.clone(),
                     at: self.now,
                     rules_version: e.rules_version,
-                });
+                    down_for: last_pass.map(|last| self.now - last),
+                };
+                keep_last(&mut self.boots, knobs::BOOTS_KEPT, boot.clone());
+                self.boot = Some(boot);
                 self.boot_count += 1;
                 // A core that starts again and again is no fault of a host.
                 for host in self.hosts.values_mut() {

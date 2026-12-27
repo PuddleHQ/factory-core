@@ -39,6 +39,7 @@ were closed on 2026-12-19 ([docs/07-open-questions.md](docs/07-open-questions.md
 | [docs/decisions/](docs/decisions/) | ADRs: [D-f1](docs/decisions/D-f1-state-store.md), [D-f2](docs/decisions/D-f2-action-layer.md), [D-rt](docs/decisions/D-rt-agent-runtime.md), [D-seat](docs/decisions/D-seat.md), [D-tier (resolved)](docs/decisions/D-tier-resolved.md) |
 | [docs/07-open-questions.md](docs/07-open-questions.md) | Judgment register, open forks, known gaps, resolved history |
 | [docs/08-quality-gates.md](docs/08-quality-gates.md) | The quality gates that stand in for a human code review: each gate, why (from [the puddle research](docs/research-puddle-quality-gates.md)), where it runs, the required `gates` and `review` checks, the nightly jobs |
+| [docs/direct-repair.md](docs/direct-repair.md) | The steps for a person when the core takes no commands (flow 8 §8) |
 | [docs/skeleton-run-2026-12-20.md](docs/skeleton-run-2026-12-20.md) | The first live run of the walking skeleton: what ran, the measures with their verdicts, the defects found and fixed, open items |
 
 ## How to continue

@@ -5,7 +5,7 @@ use crate::decision::listed;
 use crate::event::EventBody;
 use crate::ids::{Tags, TaskId};
 use crate::line::{quote, shown_lines};
-use crate::model::{EvidenceFrom, Footprint, Priority, TaskKind, TaskSource};
+use crate::model::{DirectRepair, EvidenceFrom, Footprint, Priority, TaskKind, TaskSource};
 use crate::payload::{TaskCreated, TaskEvidenceAdded};
 use crate::state::State;
 use crate::surgery::Surgery;
@@ -61,8 +61,20 @@ fn evidence(surgery: &Surgery, bug_task: TaskId) -> EventBody {
         from: EvidenceFrom::Surgery {
             surgery_id: surgery.surgery_id,
         },
-        evidence: vec![surgery.reason.clone(), surgery.tried.clone()],
+        evidence: [surgery.reason.clone(), surgery.tried.clone()]
+            .into_iter()
+            .chain(surgery.repair.as_ref().map(DirectRepair::told))
+            .filter(|text| !text.is_empty())
+            .collect(),
     })
+}
+
+/// A part of the text of a bug, or nothing when the person said nothing.
+fn section(heading: &str, text: &str) -> String {
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    format!("\n\n{heading}:\n\n{}", quoted(text))
 }
 
 /// What a person typed, as the files of a run quote it.
@@ -86,10 +98,16 @@ fn bug(surgery: &Surgery, task_id: TaskId, before: &str) -> TaskCreated {
         text: format!(
             "The factory did not get over this fault by itself, and the surgery {id} was opened for \
              it. Find the cause in this repository and fix it, so that the fault needs no surgery \
-             again.{before} The lines that start with `| ` quote who opened it.\n\nThe fault:\n\n\
-             {}\n\nWhat was tried before the surgery:\n\n{}",
-            quoted(&surgery.reason),
-            quoted(&surgery.tried)
+             again.{before} The lines that start with `| ` quote who opened it.{}{}{}",
+            section("The fault", &surgery.reason),
+            section("What was tried before the surgery", &surgery.tried),
+            section(
+                "The core took no commands, so somebody repaired it by hand. What was done",
+                &surgery
+                    .repair
+                    .as_ref()
+                    .map_or_else(String::new, DirectRepair::told)
+            )
         ),
         kind: TaskKind::Worker,
         goal: None,

@@ -526,7 +526,8 @@ Postgres is up. If only Postgres is down, repair Postgres: the core is waiting
 and is not broken.
 
 The driver works in this order and stops at the first step that gives a core
-which boots and ticks (**judgment**, F8-J11):
+which boots and ticks (**judgment**, F8-J11). [direct-repair.md](../direct-repair.md) has the
+commands of each step, and what can go wrong with them:
 
 1. **Stop the core's unit**, so that systemd does not start it halfway.
 2. **Save the evidence.** Take a `pg_dump`, and keep the journal and the marker.
@@ -543,7 +544,8 @@ which boots and ticks (**judgment**, F8-J11):
    goes on with a schema that it does not know. A binary also refuses a config with a key that it does
    not know: take `[backup]` out of `core.toml` before going back to a version without
    the dump (§9), `factory_repo` before going back to one without the surgery record
-   (§7.1), and `state_dir` before going back to one without the crash-loop marker (§5).
+   (§7.1), `state_dir` before going back to one without the crash-loop marker (§5), and
+   `[page]` before going back to one without the page (flow 2 §12).
    J45 does not hold yet for a new event type either: a binary from before that type
    cannot read a log that has one, for example `surgery.opened` or `core.crash_looped`. So the way back is open only
    while the log has no event that the previous binary does not know.
@@ -568,6 +570,17 @@ driver runs `core surgery open --direct` with the start and end time, the steps,
 the versions before and after, what changed in the store, and the dump's path.
 This files the factory bug like any other surgery. After a crash loop the
 `repair-unrecorded` alert holds the driver to it.
+
+What the record takes (**judgment**, F8-J26):
+
+- Each part is needed, and `--tried` is not, because a core that takes no commands leaves no
+  ordinary action to try. A time without its offset from UTC is refused, and so is an end in the
+  future. When there is no dump, `--dump` says why.
+- One repair can end several crash loops, so `--crash-loop` can be given more than once.
+- The run on the bug reads the steps, the versions and what changed in the store. It does not read
+  where the dump is: the path can have the name of a person in it, and a run must not open a dump.
+- The version is what the person writes, for example a commit. `core.booted` does not tell two builds
+  apart.
 
 **Never, also in a direct repair:**
 
@@ -768,7 +781,7 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 |---|---|---|---|---|
 | `core.booted` | input | core | those of [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-catalogue) | [S] |
 | `core.crash_looped` | input | core, from the marker | `failed_at`, `core_version`, `exit_status`, `journal_tail` | [MWE] |
-| `surgery.opened` | input | driver, user | `surgery_id`, `mode` (`commands` \| `direct`), `reason`, `tried`, `same_as?`, `bug_task`, `crash_loop?` (its `failed_at`), `repair?` with `started_at`, `ended_at`, `steps[]`, `from_version`, `to_version`, `store_change` (`none` \| `projection-rebuilt` \| `restored`) and `dump_ref` | [MWE] |
+| `surgery.opened` | input | driver, user | `surgery_id`, `mode` (`commands` \| `direct`), `reason`, `tried`, `same_as?`, `bug_task`, `crash_loop?` (its `failed_at`), `other_crash_loops[]`, `repair?` with `started_at`, `ended_at`, `steps[]`, `from_version`, `to_version`, `store_change` (`none` \| `projection-rebuilt` \| `restored`) and `dump_ref` | [MWE] |
 | `surgery.closed` | input | driver, user | `surgery_id`, `outcome` (`resolved` \| `failed` \| `escalated`), `detail` | [MWE] |
 | `attempt.kill_requested` | input | driver, user | `job_id`, `attempt`, `surgery_id`, `reason` | [MWE] |
 | `store.dumped` | input | the backup timer | `dump_ref`, `at_seq`, `size` | [MWE] |
@@ -776,9 +789,10 @@ Inputs and decisions as in [flow 5 §9](flow-05-jobs-and-runtimes.md#9-event-cat
 | `notice.requested` / `notice.sent` | decision / input (read-back) | core | `notice_id`, `alert`, `channel` / `notice_id`, `outcome` | when a channel exists |
 | `alert.raised` | decision | core | new kinds `core-was-down`, `repair-unrecorded`, `backup-stale` | [MWE] |
 
-`surgery.opened` has no `mode` or `repair` yet. They come with the direct repair
-(§8) as optional fields: an event without `mode` is one in `commands` mode. It also has `repo`,
-where the bug goes (F8-J22).
+`surgery.opened` has a `repair` when its `mode` is `direct`, and only then. An event without `mode`
+is one in `commands` mode. The first crash loop is in `crash_loop` and the others are in
+`other_crash_loops`, so a version from before that field still reads the first one (J45). It also has
+`repo`, where the bug goes (F8-J22).
 
 Changes to existing events: `task.created` gets the source `surgery` with its
 `surgery_id`; `task.unstuck` and `host.revoked` get an optional
@@ -882,6 +896,9 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   overwrite the first; to replace only the secret in its line, because the rest of the line shows
   where a weak one stood; a boot that stops at a marker that it cannot read; to leave out every
   commit, because the lines about a landing are of no use without it.
+- **F8-J26**: what `core surgery open --direct` takes and what the run on the bug reads of it (§8). The
+  state keeps the boots of the last 24 h by the clock of the events, and at most 50, because a crash
+  loop makes hundreds and the state is written whole at each pass (§13).
 
 ## 13. UI view
 
@@ -890,7 +907,7 @@ Rendered from state (confirmed 2026-12-13); the layout is **judgment**.
 | where | what it shows | actions |
 |---|---|---|
 | Status bar | the core's version, up since, the last tick; "no notice channel configured" while there is none | — |
-| Boots | the boots of the last 24 h, each with its downtime, and the crash loops | acknowledge `core-was-down` |
+| Boots | the boots of the last 24 h, the last 50 at most, each with its downtime, and the crash loops. `core status` has the last ten and counts the others | acknowledge `core-was-down` |
 | Usage | per pool: the stop's reset time, or "waiting for a fresh sample" | — |
 | Surgeries | open and closed surgeries, with the reason, what was tried, the repair and the bug task | open the bug task |
 | Backup | the newest dump, its age and its place | — |

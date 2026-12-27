@@ -349,6 +349,52 @@ pub enum SurgeryOutcome {
     Escalated,
 }
 
+/// How the driver or the user did a surgery (flow 8 §7, §8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SurgeryMode {
+    /// With the commands of the core.
+    #[default]
+    Commands,
+    /// By hand, on a core that took no commands. Recorded afterwards.
+    Direct,
+}
+
+impl SurgeryMode {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde gives `skip_serializing_if` a reference"
+    )]
+    pub(crate) fn is_commands(&self) -> bool {
+        *self == Self::Commands
+    }
+}
+
+/// What a direct repair changed in the store. Nothing else may be (flow 8 §8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StoreChange {
+    None,
+    /// `factory-core forget-projection`.
+    ProjectionRebuilt,
+    /// `factory-core restore`.
+    Restored,
+}
+
+/// A direct repair, as the person who did it tells it afterwards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectRepair {
+    pub started_at: Timestamp,
+    pub ended_at: Timestamp,
+    pub steps: Vec<String>,
+    pub from_version: String,
+    pub to_version: String,
+    pub store_change: StoreChange,
+    /// The dump from before the repair, or why there is none. No run reads it: it can
+    /// have a path of the machine in it.
+    pub dump_ref: String,
+}
+
 /// The pull request of another row that a row repairs (flow 1 §1, J79).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixOf {

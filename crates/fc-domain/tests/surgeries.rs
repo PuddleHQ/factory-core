@@ -29,6 +29,9 @@ fn opened(sim: &Sim, same_as: Option<u64>) -> SurgeryOpened {
         bug_task: same_as.unwrap_or_else(|| sim.state.next_task_id()),
         repo: REPO.into(),
         crash_loop: None,
+        other_crash_loops: vec![],
+        mode: SurgeryMode::Commands,
+        repair: None,
     }
 }
 
@@ -164,6 +167,7 @@ fn a_surgery_is_open_until_it_is_closed_once() {
             opened_at,
             reason: FAULT.into(),
             tried: TRIED.into(),
+            repair: None,
             bug_task: TaskId(1),
             repo: REPO.into(),
             is_same_fault: false,
@@ -750,6 +754,146 @@ fn a_surgery_names_only_a_crash_loop_that_is_recorded() {
         "no crash loop of the core is recorded for 6. The alert `repair-unrecorded` in `core \
          status` has the number to give"
     );
+}
+
+/// One repair can end several.
+#[test]
+fn a_surgery_that_names_several_crash_loops_ends_the_alert_of_each() {
+    let mut sim = Sim::ready();
+    for at in [5, 6, 7, 8] {
+        sim.input(crash_looped(at));
+    }
+    let of = |sim: &Sim, others: &[i64]| {
+        EventBody::SurgeryOpened(SurgeryOpened {
+            crash_loop: Some(Timestamp(5)),
+            other_crash_loops: others.iter().copied().map(Timestamp).collect(),
+            ..opened(sim, None)
+        })
+    };
+
+    let unknown = refusal(&sim, &of(&sim, &[6, 9]));
+    let command = of(&sim, &[6, 7]);
+    let admitted = refusal(&sim, &command);
+    let decisions = sim.input(command);
+
+    let why = "no crash loop of the core is recorded for 9. ";
+    assert!(unknown.starts_with(why), "{unknown}");
+    assert_eq!(admitted, "admitted");
+    let cleared = [5, 6, 7].map(|at| EventBody::AlertCleared(unrecorded(at)));
+    let is_cleared = |e: &&EventBody| matches!(e, EventBody::AlertCleared(_));
+    let mut found: Vec<&EventBody> = decisions.iter().filter(is_cleared).collect();
+    found.sort_by_key(|e| format!("{e:?}"));
+    assert_eq!(found, cleared.iter().collect::<Vec<_>>());
+    let named = |at| sim.state.crash_loops[&Timestamp(at)].surgery;
+    let first = Some(SurgeryId(1));
+    assert_eq!([5, 6, 7, 8].map(named), [first, first, first, None]);
+}
+
+fn by_hand(sim: &Sim, same_as: Option<u64>) -> SurgeryOpened {
+    SurgeryOpened {
+        tried: String::new(),
+        mode: SurgeryMode::Direct,
+        repair: Some(DirectRepair {
+            started_at: Timestamp(10),
+            ended_at: Timestamp(20),
+            steps: vec!["stopped it".into(), "a new disk\n# and more".into()],
+            from_version: "aec7608".into(),
+            to_version: "7567e34".into(),
+            store_change: StoreChange::ProjectionRebuilt,
+            dump_ref: "/mnt/of/a/person.dump".into(),
+        }),
+        ..opened(sim, same_as)
+    }
+}
+
+const DONE: &str = "1. stopped it\n2. a new disk\n# and more\nversion before: aec7608\n\
+    version after: 7567e34\nthe stored state was deleted, and the core made it again from the log";
+
+/// Flow 8 §8. The path of the dump can have the name of a person in it, and no run has
+/// to open the dump.
+#[test]
+fn the_bug_of_a_direct_repair_says_what_was_done_and_not_where_the_dump_is() {
+    let mut sim = Sim::ready();
+    let command = EventBody::SurgeryOpened(by_hand(&sim, None));
+    assert_eq!(refusal(&sim, &command), "admitted");
+
+    sim.input(command);
+    let evidence = sim.input(EventBody::SurgeryOpened(by_hand(&sim, Some(1))));
+
+    let text = "The factory did not get over this fault by itself, and the surgery S-1 was opened \
+                for it. Find the cause in this repository and fix it, so that the fault needs no \
+                surgery again. The lines that start with `| ` quote who opened it.\n\nThe fault:\n\n\
+                | nothing is launched\n| since noon\n\nThe core took no commands, so somebody \
+                repaired it by hand. What was done:\n\n| 1. stopped it\n| 2. a new disk\n| # and \
+                more\n| version before: aec7608\n| version after: 7567e34\n| the stored state was \
+                deleted, and the core made it again from the log";
+    assert_eq!(sim.state.tasks[&TaskId(1)].text, text);
+    let added = EventBody::TaskEvidenceAdded(TaskEvidenceAdded {
+        task_id: TaskId(1),
+        from: EvidenceFrom::Surgery {
+            surgery_id: SurgeryId(2),
+        },
+        evidence: vec![FAULT.into(), DONE.into()],
+    });
+    assert_eq!(evidence, [added]);
+}
+
+#[test]
+fn each_change_of_the_store_has_its_words() {
+    let sim = Sim::ready();
+    let repair = by_hand(&sim, None).repair.unwrap();
+    let last_line = |store_change| {
+        let told = DirectRepair {
+            store_change,
+            ..repair.clone()
+        }
+        .told();
+        told.lines().last().map(str::to_owned)
+    };
+    assert_eq!(repair.told(), DONE);
+    for (change, words) in [
+        (StoreChange::None, "nothing was changed in the store"),
+        (StoreChange::Restored, "a dump was restored"),
+    ] {
+        assert_eq!(last_line(change).as_deref(), Some(words));
+    }
+}
+
+#[test]
+fn a_surgery_has_a_repair_when_it_was_done_by_hand_and_only_then() {
+    let sim = Sim::ready();
+    let without = SurgeryOpened {
+        repair: None,
+        ..by_hand(&sim, None)
+    };
+    let with_commands = SurgeryOpened {
+        mode: SurgeryMode::Commands,
+        ..by_hand(&sim, None)
+    };
+    for command in [without, with_commands] {
+        assert_eq!(
+            refusal(&sim, &EventBody::SurgeryOpened(command)),
+            "a surgery has a repair when its mode is `direct`, and only then"
+        );
+    }
+}
+
+/// As `the_stored_shapes_of_a_surgery_are_read_for_ever`.
+#[test]
+fn the_stored_shape_of_a_direct_repair_is_read_for_ever() {
+    let changes = ["none", "projection-rebuilt", "restored"];
+    for change in changes {
+        let event = json!({"type": "surgery.opened", "version": 1, "payload": {
+            "surgery_id": "S-1", "reason": "r", "tried": "", "bug_task": "T-4",
+            "repo": "acme/widgets", "crash_loop": 5, "other_crash_loops": [6, 7],
+            "mode": "direct", "repair": {
+                "started_at": 10, "ended_at": 20, "steps": ["a", "b"], "from_version": "x",
+                "to_version": "y", "store_change": change, "dump_ref": "z",
+            },
+        }});
+        let read: EventBody = serde_json::from_value(event.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), event);
+    }
 }
 
 /// As `the_stored_shapes_of_a_surgery_are_read_for_ever`.

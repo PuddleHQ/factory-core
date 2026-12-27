@@ -369,6 +369,13 @@ async fn a_boot_after_forget_projection_has_the_state_of_the_log() {
     assert_eq!(h.events().await, log);
     h.start(None).await;
     h.cli(&add).await.unwrap();
+    let status = h.cli(&["status"]).await.unwrap();
+    let boots: Vec<&str> = status.lines().filter(|l| l.starts_with("boot ")).collect();
+    let is_first: Vec<bool> = boots
+        .iter()
+        .map(|l| l.ends_with(", the first one"))
+        .collect();
+    assert_eq!(is_first, [false, false, true], "{status}");
     h.stop().await;
     fc_testkit::assert_replays(&mut h.db.store().await).await;
 }

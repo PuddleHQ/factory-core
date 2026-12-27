@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 65;
+pub const STATE_VERSION: u32 = 67;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -44,6 +44,8 @@ pub struct State {
     pub now: Timestamp,
     pub tick_no: u64,
     pub boot: Option<Boot>,
+    /// The boots of the last `BOOTS_SHOWN`, oldest first, at most `BOOTS_KEPT`.
+    pub boots: Vec<Boot>,
     /// How many times the core booted; a host session belongs to one boot.
     pub boot_count: u64,
     pub config: CoreConfig,
@@ -141,6 +143,8 @@ pub struct Boot {
     pub boot_id: String,
     pub at: Timestamp,
     pub rules_version: u32,
+    /// How long the core had recorded nothing. `None` for the first boot of the log.
+    pub down_for: Option<Span>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

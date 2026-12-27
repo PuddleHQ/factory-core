@@ -1,6 +1,10 @@
 //! Step 1 of the boot (flow 8 §2): the first connection to Postgres. And
-//! `factory-core forget-projection`, after which a boot folds the log.
+//! `factory-core forget-projection`, after which a boot folds the log, and the list of
+//! the last boots.
 
+use crate::stops::utc;
+use fc_domain::{Span, State};
+use fc_proto::operator::v1 as pb;
 use fc_store::{Store, StoreError};
 use std::time::Duration;
 
@@ -79,4 +83,51 @@ pub async fn forget_projection(url: &str) -> Result<(), crate::Error> {
         "the log is as it was and ends at event {last}. The next boot folds all of it"
     ));
     Ok(())
+}
+
+/// The boots that `core status` lists, the newest first.
+pub(crate) fn recent(state: &State) -> Vec<pb::BootStatus> {
+    let newest_first = state.boots.iter().rev();
+    newest_first
+        .map(|boot| pb::BootStatus {
+            at: utc(boot.at),
+            core_version: boot.core_version.clone(),
+            rules_version: boot.rules_version,
+            down_for: boot.down_for.map_or_else(String::new, lasted),
+        })
+        .collect()
+}
+
+/// A time that passed, to the minute once it is a minute.
+fn lasted(span: Span) -> String {
+    let secs = span.0 / 1_000;
+    let (hours, mins) = (secs / 3_600, secs / 60 % 60);
+    match (hours, mins) {
+        (0, 0) => format!("{secs} s"),
+        (0, mins) => format!("{mins} min"),
+        (hours, mins) => format!("{hours} h {mins} min"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_that_passed_has_minutes_once_it_is_a_minute() {
+        let mins = 60_000;
+        let shown = [0, 999, 59_999, mins, 59 * mins, 60 * mins, 1_501 * mins + 1];
+        assert_eq!(
+            shown.map(|ms| lasted(Span(ms))),
+            [
+                "0 s",
+                "0 s",
+                "59 s",
+                "1 min",
+                "59 min",
+                "1 h 0 min",
+                "25 h 1 min"
+            ]
+        );
+    }
 }
