@@ -14,6 +14,8 @@ mod common;
 
 use common::{CI, Harness, OPERATOR_TOKEN, USER_TOKEN};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -82,7 +84,11 @@ impl Page {
     async fn start() -> Self {
         let built = tempfile::tempdir().unwrap();
         build(built.path());
-        let core = core_with(built.path()).await;
+        Self::of(built.path()).await
+    }
+
+    async fn of(dir: &Path) -> Self {
+        let core = core_with(dir).await;
         let log = core.log();
         let address = log
             .lines()
@@ -163,6 +169,8 @@ async fn a_request_for_another_host_gets_nothing() {
     let hosts = [
         // A name of somebody else that points to this machine.
         format!("Host: evil.example:{port}"),
+        // Another program can listen on `[::1]` with this port.
+        format!("Host: localhost:{port}"),
         "Host: 127.0.0.1".to_owned(),
         "Host: 127.0.0.1:1".to_owned(),
         format!("Host: localhost.evil.example:{port}"),
@@ -188,6 +196,33 @@ async fn a_request_for_another_host_gets_nothing() {
     let own = format!("GET http://{}/api/me", page.address);
     let answer = page.own(&own, &[&user]).await;
     assert_eq!(answer.seen(), (200, JSON, r#"{"person":"user"}"#));
+}
+
+/// A hostile page asks with many names for this address, and the browser would keep some
+/// connections open for each.
+#[tokio::test]
+async fn a_refused_request_is_the_last_one_of_its_connection() {
+    let page = Page::start().await;
+    let own = format!("GET / HTTP/1.1\r\nHost: {}\r\n\r\n", page.address);
+    let refused = [
+        format!(
+            "GET / HTTP/1.1\r\nHost: a1.evil.example:{}\r\n\r\n",
+            page.port()
+        ),
+        format!("GET /api/me HTTP/1.1\r\nHost: {}\r\n\r\n", page.address),
+    ];
+    for (refused, status) in refused.iter().zip(["421", "401"]) {
+        let mut socket = TcpStream::connect(&page.address).await.unwrap();
+        let requests = [&own, &own, refused, &own].map(String::as_str).concat();
+        socket.write_all(requests.as_bytes()).await.unwrap();
+        let mut answers = Vec::new();
+        // The last request finds the connection closed, so a reset is fine too.
+        socket.read_to_end(&mut answers).await.ok();
+        let answers = String::from_utf8_lossy(&answers);
+        let answers = answers.split("HTTP/1.1 ").skip(1);
+        let seen: Vec<&str> = answers.map(|answer| &answer[..3]).collect();
+        assert_eq!(seen, ["200", "200", status]);
+    }
 }
 
 #[tokio::test]
@@ -368,6 +403,28 @@ async fn idle_connections_are_ended_and_leave_the_other_door_open() {
     }
 }
 
+/// A program that asks for much on each connection and reads none of it.
+#[tokio::test]
+async fn connections_that_read_nothing_are_ended() {
+    let built = tempfile::tempdir().unwrap();
+    build(built.path());
+    // More than the kernel keeps for a client that does not read.
+    let large = std::fs::File::create(built.path().join("large.js")).unwrap();
+    large.set_len(8 * 1024 * 1024).unwrap();
+    let page = Page::of(built.path()).await;
+    let request = format!("GET /large.js HTTP/1.1\r\nHost: {}\r\n\r\n", page.address);
+    let mut unread = Vec::new();
+    for _ in 0..64 {
+        let mut socket = TcpStream::connect(&page.address).await.unwrap();
+        socket.write_all(request.as_bytes()).await.unwrap();
+        unread.push(socket);
+    }
+    let started = Instant::now();
+    let answer = tokio::time::timeout(Duration::from_mins(1), page.own("GET /", &[])).await;
+    assert_eq!(answer.expect("a free connection").status, 200);
+    assert!(started.elapsed() > Duration::from_secs(5));
+}
+
 #[tokio::test]
 async fn the_door_speaks_no_http_2() {
     let page = Page::start().await;
@@ -496,6 +553,14 @@ async fn a_core_whose_page_cannot_be_served_says_why_and_works_on() {
         std::fs::remove_dir(dir.join(".well-known")).ok();
     }
 
+    let no_text = dir.join(OsStr::from_bytes(b"\xff.js"));
+    std::fs::write(&no_text, "a secret").unwrap();
+    assert_eq!(
+        no_page(dir).await,
+        format!("\"{shown}/\u{fffd}.js\" has a name or a type that the page does not have")
+    );
+    std::fs::remove_file(no_text).unwrap();
+
     // Each of these has the name of a file that the page can have.
     let no_file = async |name: &str| {
         let why = "is no file and no folder that the core can read. A link and a pipe are neither";
@@ -513,10 +578,13 @@ async fn a_core_whose_page_cannot_be_served_says_why_and_works_on() {
     pipe.unwrap();
     no_file("pipe.js").await;
 
-    // The start file and the others have this much room together.
-    let most = 32 * 1024 * 1024;
+    // The start file and the others have 32 MiB together.
+    let others = START.len() + "{}".len() + "start()".len() + "a{}".len();
+    let room = 33_554_432 - u64::try_from(others).unwrap();
     let large = std::fs::File::create(dir.join("_app/large.js")).unwrap();
-    large.set_len(most).unwrap();
+    large.set_len(room).unwrap();
+    assert_eq!(Page::of(dir).await.own("GET /", &[]).await.status, 200);
+    large.set_len(room + 1).unwrap();
     assert_eq!(
         no_page(dir).await,
         format!("\"{shown}\" has more than 32 MiB, so it is no built page")

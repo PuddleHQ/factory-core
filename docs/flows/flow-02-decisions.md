@@ -1574,10 +1574,13 @@ dir = "web/build"
 - Every answer has a policy (`Content-Security-Policy`). The page loads and connects to its own address alone, stands in no frame, and runs
   only its own script files and the scripts in `index.html`. The core computes the hashes of those itself. So a text of a
   worker that got into the page as HTML could run no script and load nothing from elsewhere (tried with Chromium 159; **judgment**, F2-J185).
+  It could still take the tab to another address, with `<meta http-equiv=refresh>`, because no policy forbids that. The other
+  server then learns that the page was open and at most its address, which holds no secret (tried with Chromium 159).
 - **What a planted worker can still do** (tried with Chromium 159): the browser asks for the script of the worker again after a visit, and not
   before it. So the worker answers the first visit, and is gone for the later ones.
-- The core serves HTTP/1.1, 64 connections at once, and ends one that sends no request for 10 seconds. More connections wait, so the page cannot take the
-  open files that the other door needs.
+- The core serves HTTP/1.1, 64 connections at once. More connections wait, so the page cannot take the open files that the other door needs.
+  The core ends a connection that sends no request for 10 seconds, one whose answer nobody reads for 10 seconds, and one on which it refused a
+  request by the table above or for its token. An answer that goes on, but has nothing to send for a while, may stay open.
 - There is no cookie. A browser sends the cookies of `127.0.0.1` to every port of it, so another program that serves a
   page on this machine would get them.
 
@@ -2209,7 +2212,7 @@ Two of 2026-12-27, for the door of the page ([§12](#12-ui-view)). Both are reve
   has its key could then imitate any site. Rejected: `SameSite` cookies, because a browser takes two ports of one address for the same site.
 - **F2-J185**: the core gives the policy of the page itself, with the hashes of the scripts in `index.html`. Rejected: to refuse an `index.html`
   that has no policy, because the core would then have to judge whether that policy is good enough. What the core takes for a
-  script and the browser does not only adds a hash that nothing has. One that it misses does not run.
+  script and the browser does not, such as one in a comment, only lets a text run that the build itself wrote. One that it misses does not run.
 
 ## 14. Open questions
 

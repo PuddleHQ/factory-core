@@ -123,7 +123,8 @@ impl Files {
 }
 
 /// Where the text of the next script is. What this takes for a script and a browser does
-/// not gives a hash that nothing has, and one that it misses does not run.
+/// not, such as one in a comment, lets a text run that the build itself wrote. One that it
+/// misses does not run.
 fn next_script(html: &str, from: usize) -> Option<(usize, usize)> {
     let tag = from + html.get(from..)?.find("<script")?;
     let start = tag + html.get(tag..)?.find('>')? + 1;

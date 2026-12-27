@@ -7,7 +7,7 @@ use crate::operator::OperatorService;
 use axum::Router;
 use axum::extract::{Extension, Request, State};
 use axum::http::header::{
-    ALLOW, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, InvalidHeaderValue,
+    ALLOW, CACHE_CONTROL, CONNECTION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, InvalidHeaderValue,
     REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri};
@@ -20,6 +20,7 @@ use guard::Guard;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use socket2::SockRef;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -60,6 +61,9 @@ const CONNECTIONS: usize = 64;
 /// How long a client may take for the head of a request. So long a connection can also
 /// stand open with no request on it.
 const HEAD_LASTS: Duration = Duration::from_secs(10);
+/// How long a client may leave an answer without reading any of it. The kernel ends the
+/// connection then. One that has nothing to send stays, as a stream of events does.
+const UNREAD_LASTS: Duration = Duration::from_secs(10);
 
 /// What every route has.
 #[derive(Clone)]
@@ -102,6 +106,8 @@ fn policy(files: &Files) -> Result<HeaderValue, InvalidHeaderValue> {
 pub(crate) async fn open(page: &Page, operator: Arc<OperatorService>) -> Result<(), PageError> {
     let files = Files::read(&page.dir)?;
     let listener = TcpListener::bind(page.listen).await?;
+    // Each connection inherits it.
+    SockRef::from(&listener).set_tcp_user_timeout(Some(UNREAD_LASTS))?;
     let address = listener.local_addr()?;
     let door = Door {
         guard: Arc::new(Guard::new(address)),
@@ -151,18 +157,24 @@ async fn serve(mut listener: TcpListener, router: Router) {
 
 async fn guarded(State(door): State<Door>, mut request: Request, next: Next) -> Response {
     let is_worker = request.headers().contains_key("service-worker");
-    let admitted = door.admit(&request);
+    let admitted = if is_worker {
+        // The page has none, so another program planted this one while the core did not
+        // listen here. The browser drops it with the header below.
+        let why = "the page has no service worker";
+        Err((StatusCode::FORBIDDEN, why.to_owned()))
+    } else {
+        door.admit(&request)
+    };
     let mut response = match admitted {
-        // The page has no service worker, so another program planted this one while the
-        // core did not listen here. The browser drops it with the header below.
-        _ if is_worker => refused(StatusCode::FORBIDDEN, "the page has no service worker"),
         Ok(person) => {
             if let Some(person) = person {
                 request.extensions_mut().insert(person);
             }
             next.run(request).await
         }
-        Err((status, why)) => refused(status, &why),
+        // A hostile page has as many names for this address as it wants, and a browser
+        // keeps connections open for each. They would take the places of the person.
+        Err((status, why)) => ([(CONNECTION, "close")], refused(status, &why)).into_response(),
     };
     let headers = response.headers_mut();
     if is_worker {

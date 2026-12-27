@@ -56,14 +56,13 @@ impl Folder {
         Ok(Self { handle })
     }
 
-    /// The names that are text. Every name of ours is.
+    /// Every name in it. One that is no text comes with `\u{fffd}` in it, and so names no
+    /// file of ours.
     pub(crate) fn names(&self) -> io::Result<Vec<String>> {
         let mut dir = Dir::openat(&self.handle, ".", OFlag::O_DIRECTORY, Mode::empty())?;
         let mut names = Vec::new();
         for entry in dir.iter() {
-            if let Ok(name) = entry?.file_name().to_str() {
-                names.push(name.to_owned());
-            }
+            names.push(entry?.file_name().to_string_lossy().into_owned());
         }
         Ok(names)
     }
