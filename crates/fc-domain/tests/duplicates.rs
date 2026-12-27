@@ -516,6 +516,27 @@ fn the_drop_of_a_copy_names_the_rows_behind_its_original() {
     }
 }
 
+/// The core makes no task that came out of itself. The search for the tasks before T-3 ends all
+/// the same.
+#[test]
+fn the_drop_of_a_task_that_names_itself_as_its_source_names_its_duplicate() {
+    let mut sim = running(2);
+    let of_itself = TaskCreated {
+        source: TaskSource::NeedsDecision { parent: TaskId(3) },
+        ..waits(3)
+    };
+    add(&mut sim, of_itself);
+    is_a_duplicate(&mut sim, 2, 3);
+
+    drop_it(&mut sim, 3);
+
+    let lost = format!(
+        "T-3 was dropped, and no task does the work of these any more, which ended as \
+         duplicates: T-2 (\"task 2\"). {WAY_OUT}"
+    );
+    assert_eq!(told(&sim), [(on(3), lost.as_str())]);
+}
+
 /// T-2 ended as a duplicate of T-1, which runs with option A. Option B replaces A, and the copy
 /// T-4 of T-1 has the work of both. A person drops T-4, and then T-1 ends.
 #[test]
