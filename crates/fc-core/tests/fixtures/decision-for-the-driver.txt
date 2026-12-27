@@ -42,7 +42,8 @@ reason:
 If nobody answers: nothing is chosen, and D-2 stays open for as long as it
 takes. Only the tasks that wait for it stand still.
 
-To answer, run one of these. An answer is final:
+An answer is final.
+To answer, run one of these:
     core decision answer D-2 --draft 1 --option 30-days
     core decision answer D-2 --draft 1 --option never
   Add `--note <text>` to tell something to the tasks that carry it out.

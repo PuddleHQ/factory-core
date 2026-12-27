@@ -1,0 +1,250 @@
+{
+  "at": 120,
+  "draft_no": 1,
+  "question": [
+    {
+      "text": "Which file format should people get when they export a report?",
+      "quoted": true
+    }
+  ],
+  "about": [
+    {
+      "text": "D-1 is the user's decision, because it sets the direction (fundamental).",
+      "quoted": false
+    },
+    {
+      "text": "The mark `fundamental` comes from draft 1, at 2026-12-24T09:12:00Z. The reason:",
+      "quoted": false
+    },
+    {
+      "text": "People build their own sheets on the format, and those break when it changes.",
+      "quoted": true
+    },
+    {
+      "text": "",
+      "quoted": false
+    },
+    {
+      "text": "The question came up in this task:",
+      "quoted": false
+    },
+    {
+      "text": "T-1 (queued):",
+      "quoted": false
+    },
+    {
+      "text": "Export the monthly report",
+      "quoted": true
+    },
+    {
+      "text": "2 tasks wait for the answer, and 1 more waits for them:",
+      "quoted": false
+    },
+    {
+      "text": "T-2 (queued):",
+      "quoted": false
+    },
+    {
+      "text": "Add an export button",
+      "quoted": true
+    },
+    {
+      "text": "T-3 (blocked until it has a new plan):",
+      "quoted": false
+    },
+    {
+      "text": "Export the yearly report",
+      "quoted": true
+    },
+    {
+      "text": "",
+      "quoted": false
+    },
+    {
+      "text": "The run that asked put the question so:",
+      "quoted": false
+    },
+    {
+      "text": "Which file format should the export have?",
+      "quoted": true
+    },
+    {
+      "text": "",
+      "quoted": false
+    },
+    {
+      "text": "What the run that asked says about it:",
+      "quoted": false
+    },
+    {
+      "text": "The task says \"a file that people can open\". It does not say in what.",
+      "quoted": true
+    }
+  ],
+  "options": [
+    {
+      "id": "A",
+      "is_recommended": true,
+      "can_choose": true,
+      "about": [
+        {
+          "text": "Option A, which is recommended:",
+          "quoted": false
+        },
+        {
+          "text": "A plain table (CSV)",
+          "quoted": true
+        },
+        {
+          "text": "Every spreadsheet opens it. Colours and charts are lost.",
+          "quoted": true
+        },
+        {
+          "text": "It takes the factory about 12 hours.",
+          "quoted": false
+        },
+        {
+          "text": "New tasks that it starts:",
+          "quoted": false
+        },
+        {
+          "text": "Write reports as a plain table",
+          "quoted": true
+        },
+        {
+          "text": "It is hard to undo later: it sets the direction, so to undo it is to start that part over.",
+          "quoted": false
+        },
+        {
+          "text": "The reason:",
+          "quoted": false
+        },
+        {
+          "text": "People build their own sheets on the format, and those break when it changes.",
+          "quoted": true
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "is_recommended": false,
+      "can_choose": true,
+      "about": [
+        {
+          "text": "Option B:",
+          "quoted": false
+        },
+        {
+          "text": "A finished page (PDF)",
+          "quoted": true
+        },
+        {
+          "text": "It looks the same everywhere. Nobody can calculate with it.",
+          "quoted": true
+        },
+        {
+          "text": "It takes the factory about 2 days.",
+          "quoted": false
+        },
+        {
+          "text": "It starts no new task.",
+          "quoted": false
+        },
+        {
+          "text": "It is some work to undo later: it takes several changes, or work that was built on it has to be done again.",
+          "quoted": false
+        },
+        {
+          "text": "The reason:",
+          "quoted": false
+        },
+        {
+          "text": "The page layout has to be built, and taken out again.",
+          "quoted": true
+        }
+      ]
+    }
+  ],
+  "recommendation": [
+    {
+      "text": "Why draft 1 recommends option A:",
+      "quoted": false
+    },
+    {
+      "text": "Most people open a report in a spreadsheet, and this is the format that every spreadsheet opens.",
+      "quoted": true
+    }
+  ],
+  "undo": [
+    {
+      "text": "How option A would be undone:",
+      "quoted": false
+    },
+    {
+      "text": "files to change back:",
+      "quoted": false
+    },
+    {
+      "text": "src/export.rs",
+      "quoted": true
+    }
+  ],
+  "detail": [
+    {
+      "text": "Details for a programmer:",
+      "quoted": false
+    },
+    {
+      "text": "## Where",
+      "quoted": true
+    },
+    {
+      "text": "The writer is in `src/export.rs`.",
+      "quoted": true
+    }
+  ],
+  "unanswered": [
+    {
+      "text": "If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.",
+      "quoted": false
+    }
+  ],
+  "answering": [
+    {
+      "text": "An answer is final.",
+      "quoted": false
+    },
+    {
+      "text": "If no option fits, `core decision redraft D-1` orders a new draft.",
+      "quoted": false
+    },
+    {
+      "text": "To have another idea looked into first, run `core decision steer D-1 \"<proposal>\"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.",
+      "quoted": false
+    }
+  ],
+  "history": [
+    {
+      "text": "What happened:",
+      "quoted": false
+    },
+    {
+      "text": "2026-12-24T09:00:00Z a run asked the question (job J-12)",
+      "quoted": false
+    },
+    {
+      "text": "2026-12-24T09:12:00Z draft 1 was written by job J-20",
+      "quoted": false
+    },
+    {
+      "text": "2026-12-24T09:12:00Z draft 1 marked it as fundamental",
+      "quoted": false
+    }
+  ],
+  "can": [
+    "steer",
+    "defer",
+    "mark-irreversible",
+    "redraft"
+  ]
+}

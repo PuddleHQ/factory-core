@@ -4,7 +4,6 @@
 #![expect(
     clippy::indexing_slicing,
     clippy::panic,
-    clippy::unwrap_used,
     reason = "test support: a panic is how a test fails"
 )]
 
@@ -399,10 +398,12 @@ fn page(sim: &Sim, id: &str) -> Vec<String> {
         time: |at| at.0.to_string(),
         defaults_apply: false,
     };
-    let lines = sim.state.decision_page(&id.into(), reader).unwrap();
+    let lines = decision_shown(&sim.state, id, reader);
     let lines = lines.into_iter().map(|line| match line {
-        decision_view::Line::Core(text) | decision_view::Line::Command(text) => text,
         decision_view::Line::Quote(text) => format!("| {text}"),
+        decision_view::Line::Core(text)
+        | decision_view::Line::Command(text)
+        | decision_view::Line::Terminal(text) => text,
     });
     lines.collect()
 }

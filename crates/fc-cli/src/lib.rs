@@ -8,6 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use fc_proto::link;
 use fc_proto::operator::v1 as pb;
 use fc_proto::operator::v1::operator_client::OperatorClient;
+use fc_proto::shown::escaped;
 use std::io::Read as _;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -1005,37 +1006,6 @@ fn shown(judgment: &pb::JudgmentShowReply) -> Vec<String> {
     lines
 }
 
-/// Whether a person at a terminal cannot see `c` for what it is: a control
-/// character, a space other than the ASCII one, a line separator, or one of
-/// Unicode's `Default_Ignorable_Code_Point`, which are shown as nothing. Those
-/// hold the characters that change the direction of text. The set has no
-/// exception for U+200D and U+FE0F, which build emoji: a row of them is a
-/// text that a model reads and a person does not see.
-fn is_unseen(c: char) -> bool {
-    c.is_control()
-        || (c.is_whitespace() && c != ' ')
-        || matches!(
-            c,
-            '\u{ad}'
-                | '\u{34f}'
-                | '\u{61c}'
-                | '\u{115f}'..='\u{1160}'
-                | '\u{17b4}'..='\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fff8}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
-}
-
 /// A line of output with what a person would not see escaped, and its end.
 /// Every line but clap's own goes through here: titles, findings and paths
 /// come from outside, and a newline in one would forge a line.
@@ -1043,18 +1013,5 @@ fn is_unseen(c: char) -> bool {
 pub fn one_line(line: &str) -> String {
     let mut out = escaped(line);
     out.push('\n');
-    out
-}
-
-/// The text with what a person would not see escaped.
-fn escaped(line: &str) -> String {
-    let mut out = String::new();
-    for c in line.chars() {
-        if is_unseen(c) {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
-        }
-    }
     out
 }

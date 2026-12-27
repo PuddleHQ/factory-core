@@ -534,7 +534,7 @@ impl Walk {
             defaults_apply: true,
             time: |_| String::new(),
         };
-        let page = self.state.decision_page(&id.into(), reader).unwrap();
+        let page = decision_shown(&self.state, id, reader);
         let mut printed = BTreeMap::new();
         let mut who = by;
         for line in page {
@@ -544,7 +544,7 @@ impl Walk {
                     let command = command.strip_prefix("    core decision answer ");
                     printed.insert(command.unwrap().to_owned(), who);
                 }
-                Line::Core(_) | Line::Quote(_) => {}
+                Line::Core(_) | Line::Terminal(_) | Line::Quote(_) => {}
             }
         }
         let known = &self.known[id];

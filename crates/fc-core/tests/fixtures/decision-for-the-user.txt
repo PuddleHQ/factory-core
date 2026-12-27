@@ -47,7 +47,8 @@ Why draft 1 recommends option A:
 If nobody answers: nothing is chosen, and D-1 stays open for as long as it
 takes. Only the tasks that wait for it stand still.
 
-To answer, run one of these. An answer is final:
+An answer is final.
+To answer, run one of these:
     core decision answer D-1 --draft 1 --option A
     core decision answer D-1 --draft 1 --option B
   Add `--note <text>` to tell something to the tasks that carry it out.

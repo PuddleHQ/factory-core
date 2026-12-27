@@ -1,0 +1,51 @@
+{
+  "at": 120,
+  "head": [
+    {
+      "text": "2 questions wait for the user. The one that holds up the most work is first.",
+      "quoted": false
+    }
+  ],
+  "decisions": [
+    {
+      "id": "D-1",
+      "about": [
+        {
+          "text": "Which file format should people get when they export a report?",
+          "quoted": true
+        },
+        {
+          "text": "D-1 is the user's decision, because it sets the direction (fundamental).",
+          "quoted": false
+        },
+        {
+          "text": "It holds up 3 tasks. Its priority is P1. It was asked at 2026-12-24T09:00:00Z.",
+          "quoted": false
+        }
+      ]
+    },
+    {
+      "id": "D-3",
+      "about": [
+        {
+          "text": "Who gets the monthly report by mail?",
+          "quoted": true
+        },
+        {
+          "text": "D-3 is the user's decision, because it can lead to something that cannot be undone (irreversible).",
+          "quoted": false
+        },
+        {
+          "text": "It holds up 1 task. Its priority is P0. It was asked at 2026-12-24T09:50:00Z.",
+          "quoted": false
+        }
+      ]
+    }
+  ],
+  "left_out": [
+    {
+      "text": "Not in this list: decision D-2 (the driver's).",
+      "quoted": false
+    }
+  ]
+}

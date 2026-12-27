@@ -2,7 +2,6 @@
 //! that, `core decision defer` asks for it, and `core decision steer` makes the task.
 
 #![expect(
-    clippy::expect_used,
     clippy::indexing_slicing,
     clippy::panic,
     reason = "test support: a panic is how a test fails"
@@ -850,8 +849,7 @@ fn page(sim: &Sim) -> String {
         defaults_apply: false,
         time: |at| at.0.to_string(),
     };
-    let page = sim.state.decision_page(&"D-1".into(), reader);
-    format!("{:?}", page.expect("a page"))
+    format!("{:?}", decision_shown(&sim.state, "D-1", reader))
 }
 
 #[test]

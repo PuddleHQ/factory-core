@@ -25,8 +25,11 @@ const LISTS_ALL: &str = "`core decision list --all` prints every one";
 pub(super) struct Page<'a> {
     pub(super) state: &'a State,
     pub(super) reader: Reader,
-    /// Leaves nothing of a text out.
+    /// Leaves nothing of a text or of a list out.
     pub(super) whole: bool,
+    /// Shows a draft as it was posted: each new task with all of its fields, and nothing of
+    /// what became of an option since.
+    pub(super) as_posted: bool,
     /// How a person gets what is left out of a text.
     pub(super) rest: String,
     lines: Vec<Line>,
@@ -38,6 +41,7 @@ impl<'a> Page<'a> {
             state,
             reader,
             whole: false,
+            as_posted: false,
             rest: IN_STATUS.to_owned(),
             lines: Vec::new(),
         }
@@ -66,6 +70,10 @@ impl<'a> Page<'a> {
 
     pub(super) fn say(&mut self, line: impl Into<String>) {
         self.lines.push(Line::Core(line.into()));
+    }
+
+    pub(super) fn at_terminal(&mut self, line: impl Into<String>) {
+        self.lines.push(Line::Terminal(line.into()));
     }
 
     pub(super) fn command(&mut self, command: &str) {
@@ -115,7 +123,13 @@ impl<'a> Page<'a> {
         self.quote_up_to(TITLE_MAX, &task.title, IN_STATUS);
     }
 
-    pub(super) fn and_more(&mut self, count: usize, named: usize) {
+    /// How many of a list are named one by one.
+    pub(super) fn named_at_most(&self) -> usize {
+        if self.whole { usize::MAX } else { TASKS_NAMED }
+    }
+
+    pub(super) fn and_more(&mut self, count: usize) {
+        let named = self.named_at_most();
         if count > named {
             self.say(format!("  and {} more.", count - named));
         }
@@ -146,10 +160,18 @@ impl<'a> Page<'a> {
     }
 
     pub(super) fn listed_question(&mut self, number: usize, question: &Question<'_>) {
+        self.blank();
+        self.at_terminal(format!(
+            "{number}. Decision {}",
+            question.decision.asked.decision_id
+        ));
+        self.summary(question);
+    }
+
+    /// What a list says of a question under its number.
+    pub(super) fn summary(&mut self, question: &Question<'_>) {
         let decision = question.decision;
         let id = &decision.asked.decision_id;
-        self.blank();
-        self.say(format!("{number}. Decision {id}"));
         let rest = format!("`core decision show {id}` prints the whole text");
         let asked = question.entry.map(|entry| &entry.question);
         self.quote_up_to(TITLE_MAX, asked.unwrap_or(&decision.asked.question), &rest);

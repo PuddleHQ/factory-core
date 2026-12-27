@@ -13,7 +13,8 @@ mod common;
 #[path = "../../fc-domain/tests/common/decisions.rs"]
 mod events;
 
-use common::{Harness, REPO};
+use common::page::{Page, bearer};
+use common::{Harness, OPERATOR_TOKEN, REPO, USER_TOKEN};
 use events::*;
 use fc_domain::decision::{CarriedBy, DecisionSubject, HoldCause, Person, Rating};
 use fc_domain::model::{
@@ -26,6 +27,9 @@ use fc_domain::payload::{
 };
 use fc_domain::{AttemptRef, EventBody, JobId, TaskId, Timestamp, knobs};
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::TcpStream;
 
 const FOR_THE_USER: &str = include_str!("fixtures/decision-for-the-user.txt");
 const FOR_THE_DRIVER: &str = include_str!("fixtures/decision-for-the-driver.txt");
@@ -33,6 +37,9 @@ const SUSPENDED: &str = include_str!("fixtures/decision-suspended.txt");
 const RULED: &str = include_str!("fixtures/decision-ruled.txt");
 const HELD: &str = include_str!("fixtures/decision-held.txt");
 const LIST: &str = include_str!("fixtures/decision-list.txt");
+/// The tests of the page read these too, so the two sides agree on them.
+const PAGE_LIST: &str = include_str!("../../../web/test/fixtures/list.json");
+const PAGE_DECISION: &str = include_str!("../../../web/test/fixtures/decision.json");
 
 fn at(job: u64, attempt: u32) -> AttemptRef {
     AttemptRef {
@@ -368,10 +375,10 @@ async fn the_page_of_one_decision_is_written_for_the_token_that_reads_it() {
     let core = core_on(&three_questions()).await;
     let answers = "    core decision answer D-1 --draft 1 --option A\n    core decision answer D-1 \
                    --draft 1 --option B\n";
-    let own = format!("\nTo answer, run one of these. An answer is final:\n{answers}");
+    let own = format!("\nAn answer is final.\nTo answer, run one of these:\n{answers}");
     let of_the_user = format!(
-        "\nOnly the user can choose these. With the user's own token, run one of these. An\nanswer \
-         is final:\n{answers}"
+        "\nAn answer is final.\nOnly the user can choose options A, B.\nWith the user's own token, run \
+         one of these:\n{answers}"
     );
     for line in [
         &["decision", "show", "D-1"][..],
@@ -636,4 +643,178 @@ async fn the_pages_follow_the_constant_that_holds_the_gate() {
         let page = core.cli(command).await.unwrap().replace('\n', " ");
         assert!(page.contains(told), "{page}");
     }
+}
+
+/// The number of the last event moves with every pass of the core, so the fixtures
+/// have another one.
+fn without_its_place((status, mut read): (u16, Value)) -> Value {
+    assert_eq!(status, 200, "{read}");
+    assert!(read["at"].as_u64().unwrap() > 0);
+    read["at"] = json!(120);
+    read
+}
+
+#[tokio::test]
+async fn the_page_gets_what_the_terminal_prints_in_parts() {
+    let page = Page::on(&three_questions()).await;
+    let read = async |path: &str| without_its_place(page.get(path, USER_TOKEN).await);
+    let expected = |fixture: &str| serde_json::from_str::<Value>(fixture).unwrap();
+
+    let list = read("decisions?for=user").await;
+    assert_eq!(list, expected(PAGE_LIST), "{list:#}");
+    let decision = read("decisions/D-1").await;
+    assert_eq!(decision, expected(PAGE_DECISION), "{decision:#}");
+
+    let ids = async |path: &str| -> Vec<String> {
+        let list = read(path).await;
+        let listed = list["decisions"].as_array().unwrap().iter();
+        listed
+            .map(|one| one["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ids("decisions").await, ["D-1", "D-3", "D-2"]);
+    let by_priority = "decisions?for=user&sort=priority";
+    assert_eq!(ids(by_priority).await, ["D-3", "D-1"]);
+    assert_eq!(ids("decisions?for=driver").await, ["D-2"]);
+
+    // The driver cannot answer what is the user's.
+    let of_the_driver = without_its_place(page.get("decisions/D-1", OPERATOR_TOKEN).await);
+    let options = of_the_driver["options"].as_array().unwrap().iter();
+    let can: Vec<&Value> = options.map(|option| &option["can_choose"]).collect();
+    assert_eq!(can, [&json!(false), &json!(false)]);
+}
+
+#[tokio::test]
+async fn a_read_that_finds_nothing_says_why() {
+    let page = Page::on(&three_questions()).await;
+    let refused = [
+        (
+            "decisions/D-9",
+            USER_TOKEN,
+            404,
+            "unknown decision D-9: the core has no decision with this id",
+        ),
+        (
+            "decisions/9",
+            USER_TOKEN,
+            400,
+            "\"9\" is no id of a decision: write it as D-1",
+        ),
+        (
+            "decisions/%FF",
+            USER_TOKEN,
+            400,
+            "Invalid URL: Invalid UTF-8 in `id`",
+        ),
+        (
+            "decisions?for=me",
+            USER_TOKEN,
+            400,
+            "--for \"me\" is not user or driver",
+        ),
+        ("decisions", "fco_of_nobody", 401, "unknown operator token"),
+        (
+            "decisions/D-1",
+            "fco_of_nobody",
+            401,
+            "unknown operator token",
+        ),
+        ("changes", "fco_of_nobody", 401, "unknown operator token"),
+    ];
+    for (path, token, status, why) in refused {
+        let answer = page.get(path, token).await;
+        assert_eq!(answer, (status, json!({ "error": why })), "{path} {token}");
+    }
+}
+
+#[tokio::test]
+async fn a_text_that_would_look_like_another_one_shows_what_it_is() {
+    let log = [asked("D-1", 1, "Keep it?\u{202e}?on tI", "")];
+    let log = [&[clock(0), task(1, "Export", &[], &[])][..], &log].concat();
+    let page = Page::on(&log).await;
+    let (_, decision) = page.get("decisions/D-1", USER_TOKEN).await;
+    let shown = json!([{ "text": "Keep it?\\u{202e}?on tI", "quoted": true }]);
+    assert_eq!(decision["question"], shown);
+}
+
+/// Asks for the changes as a page does, and reads the first line of the answer.
+async fn follow(page: &Page, token: &str) -> (String, BufReader<TcpStream>) {
+    let mut socket = TcpStream::connect(&page.address).await.unwrap();
+    let request = format!(
+        "GET /api/changes HTTP/1.1\r\nHost: {}\r\n{}\r\n\r\n",
+        page.address,
+        bearer(token)
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut stream = BufReader::new(socket);
+    let mut status = String::new();
+    stream.read_line(&mut status).await.unwrap();
+    (status, stream)
+}
+
+/// Reads the stream up to the next number.
+async fn next_change(stream: &mut BufReader<TcpStream>) -> u64 {
+    let read = async {
+        loop {
+            let mut line = String::new();
+            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0, "it ended");
+            if let Some(number) = line.strip_prefix("data: ") {
+                return number.trim().parse().unwrap();
+            }
+        }
+    };
+    let within = tokio::time::timeout(Duration::from_secs(60), read);
+    within.await.expect("a change")
+}
+
+#[tokio::test]
+async fn the_page_hears_of_each_change() {
+    let page = Page::on(&three_questions()).await;
+    let (_, mut stream) = follow(&page, USER_TOKEN).await;
+    assert!(next_change(&mut stream).await > 0);
+
+    let answer = json!({"key": "k1", "draft_no": 1, "option_id": "B"});
+    let (status, recorded) = page.post("decisions/D-1/answer", USER_TOKEN, &answer).await;
+    assert_eq!(status, 200, "{recorded}");
+    let seq = recorded["event_seq"].as_u64().unwrap();
+    while next_change(&mut stream).await < seq {}
+}
+
+/// The page reads again when the stream is ahead of what it shows, so a read that says more
+/// than it has would hide a change.
+#[tokio::test]
+async fn a_read_says_which_event_is_the_last_one_in_it() {
+    let page = Page::on(&three_questions()).await;
+    for path in ["decisions", "decisions/D-1"] {
+        let (_, mut stream) = follow(&page, USER_TOKEN).await;
+        let before = next_change(&mut stream).await;
+        let (_, read) = page.get(path, USER_TOKEN).await;
+        let (_, mut stream) = follow(&page, USER_TOKEN).await;
+        let after = next_change(&mut stream).await;
+        let at = read["at"].as_u64().unwrap();
+        assert!((before..=after).contains(&at), "{before} {at} {after}");
+    }
+}
+
+#[tokio::test]
+async fn a_person_can_follow_the_changes_in_four_pages() {
+    let page = Page::start().await;
+    let mut open = Vec::new();
+    for token in [USER_TOKEN; 4].into_iter().chain([OPERATOR_TOKEN; 4]) {
+        let (status, stream) = follow(&page, token).await;
+        assert_eq!(status, "HTTP/1.1 200 OK\r\n");
+        open.push(stream);
+    }
+    let why = json!({ "error": "4 pages follow the changes already, so close one of them" });
+    for token in [USER_TOKEN, OPERATOR_TOKEN] {
+        assert_eq!(page.get("changes", token).await, (429, why.clone()));
+        // The rest of the page still works.
+        assert_eq!(page.get("me", token).await.0, 200);
+    }
+    // The first of these is the user's.
+    open.swap_remove(0);
+    while follow(&page, USER_TOKEN).await.0 != "HTTP/1.1 200 OK\r\n" {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(page.get("changes", OPERATOR_TOKEN).await, (429, why));
 }

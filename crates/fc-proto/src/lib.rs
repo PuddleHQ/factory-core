@@ -2,13 +2,14 @@
 //! a host daemon (flow 5 §3.1) and `factory.operator.v1` behind the `core` CLI.
 //! [`branch`] is the one rule both ends of the host link hold a branch name to,
 //! [`checkout`] the one rule for the files beside a checkout or a worktree,
-//! [`link`] the one rule for the size of a message, and [`remote`] the one rule for the
-//! URL of a remote.
+//! [`link`] the one rule for the size of a message, [`remote`] the one rule for the URL
+//! of a remote, and [`shown`] the one rule for a text on the screen of a person.
 
 pub mod branch;
 pub mod checkout;
 pub mod link;
 pub mod remote;
+pub mod shown;
 
 /// Where the run of a `Worktree.judged_head` finds its subject, relative to
 /// its working directory: the checkout of the head, and the diff of the head

@@ -45,14 +45,25 @@ const USER: fn() -> Reader = || reader(Person::User);
 /// The page as text, with a `|` before each line that somebody else wrote.
 fn text(lines: &[Line]) -> String {
     let lines = lines.iter().map(|line| match line {
-        Line::Core(text) | Line::Command(text) => format!("{text}\n"),
+        Line::Core(text) | Line::Command(text) | Line::Terminal(text) => format!("{text}\n"),
         Line::Quote(text) => format!("| {text}\n"),
     });
     lines.collect()
 }
 
+/// The page in the browser has to get each line of a list too.
+#[track_caller]
 fn list(sim: &Sim, view: View) -> String {
-    text(&sim.state.decision_list(view, 0, USER()))
+    let printed = sim.state.decision_list(view, 0, USER());
+    let List {
+        head,
+        decisions,
+        left_out,
+    } = sim.state.decisions_listed(view, USER());
+    let decisions = decisions.iter().flat_map(|listed| &listed.about);
+    let given = head.iter().chain(decisions).chain(&left_out);
+    assert_reach_the_page(printed.iter(), given);
+    text(&printed)
 }
 
 /// The ids of the list, in its order.
@@ -64,12 +75,9 @@ fn order(sim: &Sim, view: View) -> Vec<String> {
     ids.map(|(_, id)| id.to_owned()).collect()
 }
 
+#[track_caller]
 fn page(sim: &Sim, id: &str, person: Person) -> String {
-    text(
-        &sim.state
-            .decision_page(&id.into(), reader(person))
-            .expect("a decision"),
-    )
+    text(&decision_shown(&sim.state, id, reader(person)))
 }
 
 #[track_caller]
@@ -555,7 +563,7 @@ fn the_command_quotes_no_id_that_a_shell_could_read_as_more_than_a_word() {
     assert_has(&page, "Option \"A; rm\", which is recommended:\n");
     assert_has(
         &page,
-        "To answer, run one of these. An answer is final:\n    core decision answer D-1 --draft 1 \
+        "An answer is final.\nTo answer, run one of these:\n    core decision answer D-1 --draft 1 \
          --option <option>\n  <option> is \"A; rm\" here: quote it as your shell needs.\n    core \
          decision answer D-1 --draft 1 --option B\n  Add `--note",
     );
@@ -576,13 +584,13 @@ fn the_driver_sees_which_options_only_the_user_can_choose() {
     assert_has(
         &for_the_driver,
         &format!(
-            "To answer, run this. An answer is final:\n{a}Only the user can choose this one. With \
-             the user's own token, run this. An answer is final:\n{b}"
+            "An answer is final.\nTo answer, run this:\n{a}Only the user can choose option B.\nWith \
+             the user's own token, run this:\n{b}"
         ),
     );
     assert_has(
         &page(&sim, "D-1", Person::User),
-        &format!("To answer, run one of these. An answer is final:\n{a}{b}"),
+        &format!("An answer is final.\nTo answer, run one of these:\n{a}{b}"),
     );
     assert_has(
         &for_the_driver,
@@ -749,6 +757,12 @@ fn scenes() -> Vec<Scene> {
             "a suspended default, and draft 2 is being written",
             easy(),
             and(suspended(), vec![redraft("D-1")]),
+            None,
+        ),
+        (
+            "a suspended default, and the drafter of draft 2 failed",
+            easy(),
+            and(suspended(), failed()),
             None,
         ),
     ]
@@ -1472,7 +1486,7 @@ fn the_page_says_that_the_option_can_apply_by_itself_only_when_it_can() {
             defaults_apply,
             ..USER()
         };
-        let page = text(&sim.state.decision_page(&"D-1".into(), reader).expect("D-1"));
+        let page = text(&decision_shown(&sim.state, "D-1", reader));
         let (_, after) = page.split_once("If nobody answers: ").expect("the part");
         after.split_once(". ").expect("a sentence").0.to_owned()
     };
@@ -1626,7 +1640,7 @@ fn a_text_of_a_run_is_a_quote_line_by_line() {
     let command = "    core decision answer D-1 --draft 1 --option B";
     let count = |lines: &[Line], what: Line| lines.iter().filter(|line| **line == what).count();
 
-    let page = sim.state.decision_page(&id, USER()).expect("a page");
+    let page = decision_shown(&sim.state, "D-1", USER());
     let draft = sim.state.draft_page(&id, 1, USER()).expect("a draft");
 
     assert_eq!(count(&page, Line::Command(command.into())), 1);
@@ -1718,7 +1732,9 @@ fn a_page_with_many_long_drafts_ends_before_a_message_is_full() {
     let size: usize = page
         .iter()
         .map(|line| match line {
-            Line::Core(text) | Line::Command(text) | Line::Quote(text) => text.len() + 16,
+            Line::Core(text) | Line::Command(text) | Line::Terminal(text) | Line::Quote(text) => {
+                text.len() + 16
+            }
         })
         .sum();
     assert!((2_000_000..2_100_000).contains(&size), "{size}");
@@ -1781,7 +1797,11 @@ fn the_page_of_a_steered_decision_says_what_is_looked_into_and_how_to_end_that()
     let mut sim = steered_once();
     let waits = |sim: &Sim| {
         let page = page(sim, "D-1", Person::Driver);
-        between(&page, "The user proposed something else", "To answer, run")
+        between(
+            &page,
+            "The user proposed something else",
+            "An answer is final",
+        )
     };
     let to_drop = "  To go on without it, run `core task drop T-2 --reason <why>`. D-1 is then open \
                    again, with no new draft.\n\n";
@@ -1827,7 +1847,7 @@ fn the_page_of_a_deferred_decision_names_no_way_to_drop_the_task() {
     assert_has(
         &of_a_person,
         "The driver put it off, at +1m.\nThe task that it waits for:\n  T-9 (queued):\n| task 9\n  \
-         `core queue` prints why T-9 has not started, if something holds it.\n\nTo answer",
+         `core queue` prints why T-9 has not started, if something holds it.\n\nAn answer is final",
     );
     assert!(!of_a_person.contains("core task drop"), "{of_a_person}");
 
@@ -2090,4 +2110,234 @@ fn the_page_of_an_answered_decision_names_the_task_that_still_looks_into_it() {
         "T-2 still looks into the proposal for D-1, and nobody waits for that any more. To end it, \
          run `core task drop T-2 --reason <why>`.\n",
     );
+}
+
+fn card(sim: &Sim, id: &str, person: Person) -> Card {
+    let card = sim.state.decision_card(&id.into(), reader(person));
+    card.expect("a decision")
+}
+
+/// The options that the person can answer with.
+fn choices(card: &Card) -> Vec<&str> {
+    let options = card.options.iter().filter(|option| option.can_choose);
+    options.map(|option| option.id.0.as_str()).collect()
+}
+
+#[test]
+fn a_card_offers_each_person_what_the_core_takes_from_them_now() {
+    use Action::{Defer, MarkFundamental, MarkIrreversible, Redraft, Steer, Withdraw};
+    let open = [raised("D-1"), drafted("D-1", 1, &moderate())];
+    let first_judge = judged(1, "D-1", 1, Agreement::Agree, Some(Rating::Moderate));
+    let with = |more: Vec<EventBody>| sim(open.iter().cloned().chain(more));
+    let both = [Person::User, Person::Driver];
+
+    let every = vec![
+        Steer,
+        Defer,
+        MarkFundamental,
+        MarkIrreversible,
+        Withdraw,
+        Redraft,
+    ];
+    let but = |left_out: &[Action]| {
+        let mut rest = every.clone();
+        rest.retain(|action| !left_out.contains(action));
+        rest
+    };
+
+    // The judge can still find that it is the user's.
+    let unrated = with(vec![]);
+    let user = card(&unrated, "D-1", Person::User);
+    assert_eq!((choices(&user), &user.can), (vec!["A", "B"], &every));
+    let driver = card(&unrated, "D-1", Person::Driver);
+    assert_eq!(
+        (choices(&driver), driver.can.clone()),
+        (vec![], but(&[Withdraw]))
+    );
+
+    let rated = with(vec![first_judge.clone()]);
+    for person in both {
+        let card = card(&rated, "D-1", person);
+        assert_eq!((choices(&card), &card.can), (vec!["A", "B"], &every));
+    }
+
+    let marked = with(vec![first_judge.clone(), fundamental("D-1")]);
+    let user = card(&marked, "D-1", Person::User);
+    assert_eq!(
+        (choices(&user), user.can.clone()),
+        (vec!["A", "B"], but(&[MarkFundamental]))
+    );
+    let driver = card(&marked, "D-1", Person::Driver);
+    assert_eq!(
+        (choices(&driver), driver.can.clone()),
+        (vec![], but(&[MarkFundamental, Withdraw]))
+    );
+
+    let held = [
+        row(1, &[], &[]),
+        first_judge.clone(),
+        deferred(1),
+        held(1, HoldCause::Deferred),
+    ];
+    let user = card(&with(held.to_vec()), "D-1", Person::User);
+    assert_eq!(
+        (choices(&user), user.can.clone()),
+        (vec!["A", "B"], but(&[Steer, Defer, Redraft]))
+    );
+
+    let closed = with(vec![first_judge, answered("D-1", 1, "B", Person::User)]);
+    for person in both {
+        let card = card(&closed, "D-1", person);
+        assert_eq!((choices(&card), &card.can), (vec![], &vec![]));
+        assert_eq!([card.unanswered, card.answering], [vec![], vec![]]);
+    }
+}
+
+#[test]
+fn a_card_before_the_first_draft_has_the_question_and_no_option() {
+    let card = card(&sim([raised("D-1")]), "D-1", Person::User);
+    assert_eq!((card.draft_no, card.options), (None, vec![]));
+    assert!(matches!(&card.question[..], [Line::Quote(_)]));
+    let of_a_draft = [card.recommendation, card.undo, card.detail];
+    assert_eq!(of_a_draft, [vec![], vec![], vec![]]);
+    let unknown = sim([]).state.decision_card(&"D-7".into(), USER());
+    let why = "unknown decision D-7: the core has no decision with this id";
+    assert_eq!(unknown, Err(Refused(why.to_owned())));
+}
+
+/// What the person has to know before they press a button. Each command is gone, with the
+/// words that lead to it.
+#[test]
+fn a_card_says_why_an_option_cannot_be_chosen_and_what_became_of_a_newer_draft() {
+    let after = |events: Vec<EventBody>| {
+        let mut sim = with_draft(&easy());
+        for event in events {
+            fold(&mut sim, event);
+        }
+        sim
+    };
+    let other_ways = "To have another idea looked into first, run `core decision steer D-1 \
+                      \"<proposal>\"`. To let a task end first, run `core decision defer D-1 \
+                      --until <task>`. A new draft is then made from what that task left.\n";
+    let failed = || [&[redraft("D-1")][..], &drafter_failed(2)].concat();
+    let suspended = [defaulted("D-1", 1, "A"), fundamental("D-1")];
+    let only_a = |applies: &str| {
+        format!(
+            "Only option A can be chosen now. It {applies}, and no other option can replace it \
+             yet. To choose another one later, do not answer now.\nAn answer is final.\n"
+        )
+    };
+    let cases = [
+        (
+            [&[fundamental("D-1")][..], &failed()].concat(),
+            Person::User,
+            vec!["A", "B"],
+            format!(
+                "An answer is final.\nDraft 2 failed. If no option fits, `core decision redraft \
+                 D-1` orders a new draft.\n{other_ways}"
+            ),
+        ),
+        (
+            vec![fundamental("D-1"), redraft("D-1")],
+            Person::User,
+            vec!["A", "B"],
+            "An answer is final.\nDraft 2 is being written.\n".into(),
+        ),
+        (
+            vec![redraft("D-1")],
+            Person::Driver,
+            vec![],
+            "An answer is final.\nWait for the drafter of draft 2. Until it is rated, only the \
+             user can answer.\nDraft 2 is being written.\n"
+                .into(),
+        ),
+        (
+            vec![defaulted("D-1", 1, "A")],
+            Person::Driver,
+            vec!["A"],
+            format!(
+                "{}To stop it until the user answers, run `core decision mark-fundamental D-1 \
+                 --reason <why>`.\n",
+                only_a("applies already")
+            ),
+        ),
+        (
+            [&suspended[..], &failed()].concat(),
+            Person::Driver,
+            vec![],
+            format!(
+                "{}Only the user can choose option A.\nDraft 2 failed. `core decision redraft \
+                 D-1` orders a new one.\n",
+                only_a("was applied before")
+            ),
+        ),
+    ];
+    for (events, person, can_choose, said) in cases {
+        let card = card(&after(events), "D-1", person);
+        assert_eq!((choices(&card), text(&card.answering)), (can_choose, said));
+    }
+}
+
+/// Its lines are those of the terminal, which `decision_shown` checks. Here each text is too long
+/// for the terminal, and each list too.
+#[test]
+fn a_card_has_the_newest_draft_and_leaves_nothing_of_it_out() {
+    let long = "x".repeat(9_000);
+    let fields = json!({
+        "question": long, "detail_md": long, "recommendation_why": long,
+    });
+    let rows: Vec<Value> = (1..=12).map(|n| entry_row(&format!("r{n}"), &[])).collect();
+    let mut options = [option_with_rows("A", &rows), option("B", "easy")];
+    options[0]["summary"] = json!(long);
+    let tasks = (1..=12).map(|n| row(n, &["D-1"], &[]));
+    let sim = sim([
+        raised("D-1"),
+        drafted("D-1", 1, &moderate()),
+        redraft("D-1"),
+    ]
+    .into_iter()
+    .chain(tasks)
+    .chain([drafted_with("D-1", 2, &options, &fields)]));
+
+    let card = card(&sim, "D-1", Person::User);
+
+    assert_eq!(card.draft_no, Some(2));
+    let whole = Line::Quote(long);
+    assert_eq!(card.question, std::slice::from_ref(&whole));
+    let heading = Line::Core("Details for a programmer:".into());
+    assert_eq!(card.detail, [heading, whole.clone()]);
+    assert!(card.recommendation.contains(&whole));
+    let recommended = card.options.iter().filter(|option| option.is_recommended);
+    let recommended: Vec<_> = recommended.collect();
+    let [a] = &recommended[..] else {
+        panic!("{recommended:?}")
+    };
+    assert_eq!(a.id, OptionId("A".into()));
+    assert!(a.about.contains(&whole));
+    assert_has(&text(&a.about), "| build r12\n  It is easy to undo later");
+    assert_has(&text(&card.about), "12 tasks wait for the answer:\n");
+    assert_has(&text(&card.about), "  T-12 (queued):\n| task 12\n");
+}
+
+#[test]
+fn the_questions_of_a_list_stand_apart_in_the_order_of_the_view() {
+    let sim = one_of_each();
+    let List {
+        head,
+        decisions,
+        left_out,
+    } = sim.state.decisions_listed(of(Person::User), USER());
+    let ids: Vec<String> = decisions.iter().map(|one| one.id.to_string()).collect();
+    assert_eq!(ids, order(&sim, of(Person::User)));
+    let printed = list(&sim, of(Person::User));
+    for one in &decisions {
+        assert_has(
+            &printed,
+            &format!("Decision {}\n{}", one.id, text(&one.about)),
+        );
+    }
+    assert!(printed.starts_with(&text(&head)), "{printed}");
+    assert!(printed.ends_with(&text(&left_out)), "{printed}");
+    assert_has(&text(&left_out), "Not in this list: ");
+    assert_has(&text(&left_out), "nobody has to answer: ");
 }
