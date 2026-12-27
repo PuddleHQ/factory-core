@@ -34,6 +34,7 @@ use fc_store::Appended;
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::sync::Arc;
+use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status};
 
 pub struct OperatorService {
@@ -61,7 +62,12 @@ impl OperatorService {
 
     /// Whose token the request has.
     pub(crate) fn holder<T>(&self, request: &Request<T>) -> Result<OperatorActor, Status> {
-        let hash = token_hash(bearer(request.metadata())?);
+        self.holder_of(request.metadata())
+    }
+
+    /// Whose token these headers have.
+    pub(crate) fn holder_of(&self, headers: &MetadataMap) -> Result<OperatorActor, Status> {
+        let hash = token_hash(bearer(headers)?);
         self.tokens
             .iter()
             .find(|t| t.hash == hash)

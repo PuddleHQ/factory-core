@@ -10,6 +10,7 @@ name = "factory-core"
 path = "src/main.rs"
 
 [dependencies]
+axum.workspace = true
 clap.workspace = true
 fc-domain.workspace = true
 fc-github.workspace = true

@@ -1542,6 +1542,33 @@ user can open the same page to answer the decisions that wait for them.
 | Judgments | newest first, with filters on kind, verdict and flagged. `core judgment show V-<n>` prints one, with its findings | flag |
 | Task row | each decision it needs, and that decision's state | open the decision |
 
+**Built: the door of the page, and no page yet.** With `[page]` in `core.toml` the core listens on a second address
+(`crates/fc-core/src/page.rs`):
+
+```toml
+[page]
+listen = "127.0.0.1:7444"
+dir = "web/build"
+```
+
+- **It is off by default.** Without `[page]` the core opens no second port.
+- It serves the files in `dir`, which it reads once, at its start. So a new build shows after a restart of the core. A page
+  that cannot be served does not stop the factory: the core says why on stderr and works on (**judgment**, F2-J180).
+- `GET /api/me` says whose token the request has. It is the only route so far.
+- **Any page that is open in the same browser can send requests to it**, and an answer steers the factory. So the core
+  refuses each of these (**judgment**, F2-J181):
+
+| a request | gets | because |
+|---|---|---|
+| whose `Host` is not the address of the page or `localhost` with its port, is missing or is there twice | 421 | the name of somebody else can point to this machine (DNS rebinding) |
+| to `/api` with an `Origin` that is not the page's own, or with none when it is no read | 403 | another page sent it (CSRF) |
+| to `/api` with a `Sec-Fetch-Site` other than `same-origin` | 403 | the same, in the words of the browser |
+
+- An address that is not a loopback one ends the start of the core, because the page speaks plain HTTP.
+- No answer has a CORS header, so no other page can read one. Every answer forbids a frame around the page.
+- There is no cookie. A browser sends the cookies of `127.0.0.1` to every port of it, so another program that serves a
+  page on this machine would get them.
+
 ## 13. Judgments introduced by this flow
 
 - **F2-J1**: `D-<n>` ids at raising, the `raised` state, the `ruling` field, "in
@@ -2159,6 +2186,15 @@ Six of 2026-12-26, for the rows of a replaced ruling ([§7](#7-replacing-a-rulin
   somebody opened it again after a close. The core raises the alert `pr-closed` on that pull request, with the task, the option and the branch, which
   stays. It is one report, which nothing clears. Whoever wants the pull request opens it again, and the core leaves it open. Rejected: `pr-pushed` (F6-J196), because it stands only while
   a question or the tasks of an answer are there. Also rejected: to leave the pull request open, because the core would neither review nor land it.
+
+Two of 2026-12-27, for the door of the page ([§12](#12-ui-view)). Both are reversible defaults.
+
+- **F2-J180**: the page is off until the config has `[page]`, and a page that cannot be served leaves the factory at work. Its files
+  come from a build of their own, so a removed folder would otherwise keep the core down. Rejected: to end the start. The one
+  exception is an address that other machines reach, because that is a fault in the config and no fault of the build.
+- **F2-J181**: the page speaks plain HTTP on a loopback address, and checks `Host`, `Origin` and `Sec-Fetch-Site`. A browser treats that
+  address as safe. Rejected: TLS with the development CA, because the user's browser would have to trust that CA, and whoever
+  has its key could then imitate any site. Rejected: `SameSite` cookies, because a browser takes two ports of one address for the same site.
 
 ## 14. Open questions
 
