@@ -563,6 +563,7 @@ name = "fc-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "clap",
  "fc-cli",
  "fc-domain",
@@ -570,6 +571,8 @@ dependencies = [
  "fc-proto",
  "fc-store",
  "fc-testkit",
+ "hyper",
+ "hyper-util",
  "nix",
  "prost",
  "prost-types",
@@ -577,6 +580,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socket2",
  "tempfile",
  "thiserror",
  "tokio",

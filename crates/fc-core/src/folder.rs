@@ -1,5 +1,5 @@
-//! A folder that is held open: that of the dumps, and that of the markers of crash
-//! loops. Every file is named inside the handle and no link is followed, so nothing
+//! A folder that is held open: that of the dumps, that of the markers of crash loops,
+//! and those of the page. Every file is named inside the handle and no link is followed, so nothing
 //! here reads, writes or removes a file outside the folder, also when the folder or a
 //! file in it is swapped for a link meanwhile.
 
@@ -56,14 +56,13 @@ impl Folder {
         Ok(Self { handle })
     }
 
-    /// The names that are text. Every name of ours is.
+    /// Every name in it. One that is no text comes with `\u{fffd}` in it, and so names no
+    /// file of ours.
     pub(crate) fn names(&self) -> io::Result<Vec<String>> {
         let mut dir = Dir::openat(&self.handle, ".", OFlag::O_DIRECTORY, Mode::empty())?;
         let mut names = Vec::new();
         for entry in dir.iter() {
-            if let Ok(name) = entry?.file_name().to_str() {
-                names.push(name.to_owned());
-            }
+            names.push(entry?.file_name().to_string_lossy().into_owned());
         }
         Ok(names)
     }

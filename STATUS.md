@@ -146,7 +146,7 @@ recommendation at once. So show the user the list of those first.
 | R4 | the record of a surgery: `core surgery open`, `close` and `list`. **It needs `factory_repo = "<owner>/<repo>"` at the top of `core.toml`**, and that repo enrolled. The boot and `core status` say so until then. An older binary refuses a config with that line |
 | R5 | the commands that need an open surgery: `core task unstick`, `core attempt kill` and `core host revoke`. **`core task unstick` without `--surgery` is refused from here on**, and the refusal says what to type. `RULES_VERSION` rises, because the alerts name the new form |
 | R6 | the marker of a crash loop: `factory-core crash-marker`, and the boot that records it. **It needs `state_dir = "<folder>"` at the top of `core.toml`**, and each boot says so until then. An older binary refuses a config with that line. No unit runs the command before R10 |
-| R7 | the direct repair |
+| R7 | the direct repair. `factory-core forget-projection` is here, and the record of one is next |
 | R8 | the first boot of a restored store. **A restored store cannot boot before R8**, and R8 holds every launch and all that was still to be sent to GitHub, except a `disarm` |
 | R9 | the alerts `core-was-down` and `backup-stale`. It raises `RULES_VERSION` too |
 | R10, R11 | the files of the services, which it does not install, and the proof |

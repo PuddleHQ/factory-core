@@ -1,4 +1,5 @@
-//! Step 1 of the boot (flow 8 §2): the first connection to Postgres.
+//! Step 1 of the boot (flow 8 §2): the first connection to Postgres. And
+//! `factory-core forget-projection`, after which a boot folds the log.
 
 use fc_store::{Store, StoreError};
 use std::time::Duration;
@@ -54,4 +55,28 @@ pub async fn connect(url: &str) -> Result<Store, StoreError> {
         tokio::time::sleep(wait).await;
         failed = failed.saturating_add(1);
     }
+}
+
+/// `factory-core forget-projection` (F8-J12). It waits for nothing: a person stops the
+/// core first.
+///
+/// # Errors
+///
+/// While a core holds the database, and when Postgres does not answer.
+pub async fn forget_projection(url: &str) -> Result<(), crate::Error> {
+    let tried = tokio::time::timeout(ANSWER_WITHIN, Store::connect_as_core(url)).await;
+    let store = tried
+        .map_err(|_| format!("Postgres gives no answer in {} s", ANSWER_WITHIN.as_secs()))?
+        .map_err(|error| format!("nothing is deleted: {error}"))?;
+    let (forgotten, last) = store.forget_projections().await?;
+    for (name, seq) in &forgotten {
+        crate::say(&format!("deleted {name}, the state at event {seq}"));
+    }
+    if forgotten.is_empty() {
+        crate::say("no state was stored");
+    }
+    crate::say(&format!(
+        "the log is as it was and ends at event {last}. The next boot folds all of it"
+    ));
+    Ok(())
 }

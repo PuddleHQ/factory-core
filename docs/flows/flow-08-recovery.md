@@ -411,7 +411,9 @@ because the cause can be found while somebody repairs the instance. The two do n
 prompt of its run, and that of a run that repairs its pull request, say that it changes the
 repository and must not touch the running factory. So does the prompt of each row that came out of
 that bug, a follow-up or a row of an option, over any number of steps, and that of a repair of its
-pull request. Such a row has a text of its own and no word on the surgery. The task that the runs on
+pull request. An ordinary row is such a row too, once that bug ended as a duplicate of it, or once a
+question of that bug closed as a duplicate of the one that the row came from.
+Such a row has a text of its own and no word on the surgery. The task that the runs on
 the bug and the reviewer read names each surgery for the fault, the newest first, and how far it is.
 When the surgeries are too long together, each is cut. Only above about 100 of them the oldest are
 left out ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)).
@@ -550,12 +552,16 @@ which boots and ticks (**judgment**, F8-J11):
    posts `review` as in §7.3. The driver installs the build of the merged commit. If
    the queue or CI is down too, the driver may run the build of a branch that passed
    `scripts/check.sh` locally. The PR still lands through the gates afterwards.
-6. **Repair the store.** Two changes are allowed: delete a `projection` row,
-   which the core rebuilds from the events, and restore a dump (§9).
+6. **Repair the store.** Two changes are allowed: delete the stored state, which
+   the core rebuilds from the events, and restore a dump (§9).
 
 **The first boot after a direct repair rebuilds the state from the events.** The
-driver deletes the current projection row before it starts the core, so a
-damaged projection cannot survive the repair (**judgment**, F8-J12).
+driver runs `factory-core forget-projection --config <f>` before it starts the core, so a
+damaged projection cannot survive the repair (**judgment**, F8-J12). The command deletes the rows
+of `projection` and nothing else, that of each version, because the driver can start another
+binary next. A core that runs would write its state back at its next pass, so the command is
+refused while one holds the database, and waits for nothing. It says at which event the log ends:
+a driver who has the URL of another database sees it there. Run a second time it changes nothing.
 
 **Record it afterwards** (confirmed). As soon as the core takes commands, the
 driver runs `core surgery open --direct` with the start and end time, the steps,
@@ -867,8 +873,8 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   Without it, or while it is not enrolled, no surgery that needs a new bug can be opened, and the boot and
   `core status` say so beforehand. The bug does not wait for the end of the surgery. A surgery that
   a person added to an earlier bug gets its own when that one ends before a run could read of it.
-  A row is told to leave the running factory alone by its origin, over any number of steps, because
-  a follow-up has a text of its own (§7.1).
+  A row is told to leave the running factory alone by its origin, over any number of steps and over
+  each duplicate, because a follow-up has a text of its own (§7.1).
 - **F8-J23**: the user can revoke a host without a surgery, because a machine that leaves has no
   fault. The driver needs one. `core attempt kill` and `core task unstick` need one from both.
 - **F8-J24**: the marker command, its limits, a file for each crash loop, and no secret in the
