@@ -3,10 +3,10 @@
 //! this run made. It works under a temporary name, and the wanted name comes
 //! last, so what has the wanted name is whole and has the mark of a restore.
 
-use super::folder::Folder;
 use super::{Hashes, Mark, Signals, digest, earlier, ended, events_in_dump, mark_of, say, start};
 use crate::Error;
 use crate::config::Backup;
+use crate::folder::Folder;
 use fc_domain::Timestamp;
 use fc_store::{
     DatabaseName, Failed, Made, Server, Store, StoreError, client_env, database_of, drop_statement,

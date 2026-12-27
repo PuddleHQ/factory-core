@@ -10,7 +10,9 @@ use fc_domain::model::SurgeryOutcome;
 use fc_domain::payload::{AttemptKillRequested, HostRevoked, SurgeryClosed, SurgeryOpened};
 use fc_domain::state::{Host, Refused};
 use fc_domain::surgery::{Surgery, kill_command, revoke_command};
-use fc_domain::{AttemptRef, EventBody, HostId, PoolId, RepoName, State, SurgeryId, TaskId};
+use fc_domain::{
+    AttemptRef, EventBody, HostId, PoolId, RepoName, State, SurgeryId, TaskId, Timestamp,
+};
 use fc_proto::link;
 use fc_proto::operator::v1 as pb;
 use fc_store::Appended;
@@ -76,6 +78,7 @@ pub(crate) async fn open(
         "" => None,
         task => Some(operator::id(task)?),
     };
+    let crash_loop = r.crash_loop.map(Timestamp);
     let (reason, tried) = (r.reason.clone(), r.tried.clone());
     let factory_repo = service.factory_repo.clone();
     let build: Build = Box::new(move |state: &State| {
@@ -91,13 +94,15 @@ pub(crate) async fn open(
             same_as,
             bug_task: same_as.unwrap_or_else(|| state.next_task_id()),
             repo,
+            crash_loop,
         }))
     });
     let (input, appended) = service
         .append(&r.idempotency_key, holder.actor(), build)
         .await?;
     if let EventBody::SurgeryOpened(e) = &input.body
-        && (&e.reason, &e.tried, e.same_as) == (&r.reason, &r.tried, same_as)
+        && (&e.reason, &e.tried, e.same_as, e.crash_loop)
+            == (&r.reason, &r.tried, same_as, crash_loop)
     {
         return Ok(pb::SurgeryOpenReply {
             event_seq: input.seq,

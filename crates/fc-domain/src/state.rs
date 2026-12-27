@@ -25,7 +25,7 @@ use crate::payload::{
     InputRefused, JudgmentRecorded, LanderDisarm, PrClose, PrHeadAttested, PrObserved, ReviewStatus,
 };
 use crate::rules::reviews;
-use crate::surgery::Surgery;
+use crate::surgery::{CrashLoop, Surgery};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 64;
+pub const STATE_VERSION: u32 = 65;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -69,6 +69,8 @@ pub struct State {
     pub stops: Vec<Stop>,
     /// Every surgery of the factory, for ever (flow 8 §7.1).
     pub surgeries: BTreeMap<SurgeryId, Surgery>,
+    /// Every crash loop of the core, for ever, by its `failed_at` (flow 8 §5).
+    pub crash_loops: BTreeMap<Timestamp, CrashLoop>,
     pub alerts: Vec<Alert>,
     /// Attempts a host reported that it may not run (refusal 2), each until
     /// the daemon answers its `Kill` (F5-J47).

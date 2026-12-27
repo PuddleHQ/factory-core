@@ -151,6 +151,7 @@ message SurgeryOpenRequest {
   string reason = 2;                   // at most 1000 characters
   string tried = 3;                    // the ordinary actions that did not help
   string same_as = 4;                  // the bug of an earlier surgery; empty = a new bug
+  optional int64 crash_loop = 5;       // the crash loop that it repaired, as the alert names it
 }
 message SurgeryOpenReply {
   uint64 event_seq = 1; bool duplicate = 2;

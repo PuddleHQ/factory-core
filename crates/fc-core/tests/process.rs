@@ -283,7 +283,8 @@ fn an_unknown_kill_point_fails_the_start() {
                     "factory-core: FC_KILL_AT={unknown} is not a kill point; known: \
                      {of_jobs}, pr-before-create, pr-after-create, arm-after-enable, \
                      status-before-post, status-after-post, queue-status-before-post, \
-                     queue-status-after-post, close-before, close-after\n"
+                     queue-status-after-post, close-before, close-after, \
+                     crash-loop-before-rename\n"
                 )
             )
         );

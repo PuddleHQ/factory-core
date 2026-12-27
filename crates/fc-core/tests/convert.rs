@@ -3336,6 +3336,7 @@ fn of_surgery(n: u64, same_as: Option<TaskId>) -> SurgeryOpened {
         same_as,
         bug_task: TaskId(2),
         repo: RepoName("acme/widgets".into()),
+        crash_loop: None,
     }
 }
 

@@ -7,8 +7,10 @@ pub mod backup;
 pub mod boot;
 pub mod config;
 pub mod convert;
+pub mod crash;
 mod decisions;
 pub mod effects;
+mod folder;
 pub mod hostlink;
 pub mod kill;
 pub mod operator;
@@ -115,6 +117,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
             "no surgery that needs a new bug can be opened: {why}"
         ));
     }
+    crash::record(&writer, &config).await?;
     match &config.github {
         GitHubBackend::Http(credentials) => {
             let gh = HttpGitHub::new(credentials.clone())?;

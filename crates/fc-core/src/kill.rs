@@ -41,6 +41,12 @@ const PR_POINTS: &[&str] = &[
     "close-after",
 ];
 
+/// The points in a boot.
+const BOOT_POINTS: &[&str] = &[
+    // flow 8 §2, step 3b
+    "crash-loop-before-rename",
+];
+
 /// Every value of `FC_KILL_AT`, so a typo in a test is caught.
 #[must_use]
 pub fn known() -> Vec<String> {
@@ -59,8 +65,8 @@ pub fn known() -> Vec<String> {
             .iter()
             .map(move |point| format!("{kind}:{point}"))
     });
-    let of_prs = PR_POINTS.iter().map(ToString::to_string);
-    of_jobs.chain(of_prs).collect()
+    let others = PR_POINTS.iter().chain(BOOT_POINTS);
+    of_jobs.chain(others.map(ToString::to_string)).collect()
 }
 
 fn armed_point() -> Option<&'static str> {
@@ -76,9 +82,10 @@ fn die() -> ! {
     std::process::abort();
 }
 
-/// Aborts the process if `point`, one of a pull request, is the armed one.
+/// Aborts the process if `point`, one of a pull request or a boot, is the armed one.
 pub fn at(point: &str) {
-    debug_assert!(PR_POINTS.contains(&point), "unknown kill point {point}");
+    let is_known = PR_POINTS.contains(&point) || BOOT_POINTS.contains(&point);
+    debug_assert!(is_known, "unknown kill point {point}");
     if armed_point() == Some(point) {
         die();
     }

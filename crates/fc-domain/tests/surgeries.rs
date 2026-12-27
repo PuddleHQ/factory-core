@@ -28,6 +28,7 @@ fn opened(sim: &Sim, same_as: Option<u64>) -> SurgeryOpened {
         same_as,
         bug_task: same_as.unwrap_or_else(|| sim.state.next_task_id()),
         repo: REPO.into(),
+        crash_loop: None,
     }
 }
 
@@ -579,4 +580,98 @@ fn the_text_of_the_longest_bug_stays_short() {
     sim.input(EventBody::SurgeryOpened(opened));
 
     assert_eq!(sim.state.tasks[&TaskId(1)].text.len(), 63_777);
+}
+
+fn crash_looped(failed_at: i64) -> EventBody {
+    EventBody::CoreCrashLooped(CoreCrashLooped {
+        failed_at: Timestamp(failed_at),
+        core_version: "0.1.0".into(),
+        exit_status: "70".into(),
+        journal_tail: "the event store failed".into(),
+    })
+}
+
+fn unrecorded(failed_at: i64) -> Alert {
+    Alert {
+        kind: AlertKind::RepairUnrecorded,
+        subject: Subject::Core,
+        detail: format!(
+            "the core of version 0.1.0 ended again and again, the last time with exit status 70, \
+             and was given up at {failed_at}. Record how it was repaired: `core surgery open \
+             --crash-loop {failed_at} --reason <what was wrong> --tried <what was done>`"
+        ),
+    }
+}
+
+#[test]
+fn each_crash_loop_has_an_alert_until_a_surgery_names_it() {
+    let mut sim = Sim::ready();
+    // The clock went back between the two, and the second is after the boot.
+    assert_eq!(
+        sim.input(crash_looped(i64::MAX)),
+        [EventBody::AlertRaised(unrecorded(i64::MAX))]
+    );
+    assert_eq!(
+        sim.input(crash_looped(5)),
+        [EventBody::AlertRaised(unrecorded(5))]
+    );
+    open(&mut sim, None);
+    let of_both = [unrecorded(i64::MAX), unrecorded(5)];
+    assert!(of_both.iter().all(|alert| sim.state.alerts.contains(alert)));
+
+    for expected in [vec![unrecorded(5)], vec![]] {
+        let repaired = SurgeryOpened {
+            crash_loop: Some(Timestamp(5)),
+            ..opened(&sim, Some(1))
+        };
+        let decisions = sim.input(EventBody::SurgeryOpened(repaired));
+        let cleared = decisions.into_iter().filter_map(|decision| {
+            let EventBody::AlertCleared(alert) = decision else {
+                return None;
+            };
+            Some(alert)
+        });
+        assert_eq!(cleared.collect::<Vec<_>>(), expected);
+    }
+    assert!(sim.state.alerts.contains(&unrecorded(i64::MAX)));
+    let named = &sim.state.crash_loops[&Timestamp(5)];
+    assert_eq!(named.surgery, Some(SurgeryId(2)), "the first that named it");
+}
+
+#[test]
+fn a_surgery_names_only_a_crash_loop_that_is_recorded() {
+    let mut sim = Sim::ready();
+    sim.input(crash_looped(5));
+    let verdict = |at| {
+        let command = SurgeryOpened {
+            crash_loop: Some(Timestamp(at)),
+            ..opened(&sim, None)
+        };
+        refusal(&sim, &EventBody::SurgeryOpened(command))
+    };
+    assert_eq!(verdict(5), "admitted");
+    assert_eq!(
+        verdict(6),
+        "no crash loop of the core is recorded for 6. The alert `repair-unrecorded` in `core \
+         status` has the number to give"
+    );
+}
+
+/// As `the_stored_shapes_of_a_surgery_are_read_for_ever`.
+#[test]
+fn the_stored_shapes_of_a_crash_loop_are_read_for_ever() {
+    let stored = [
+        json!({"type": "core.crash_looped", "version": 1, "payload": {
+            "failed_at": 1_797_000_000_500_i64, "core_version": "0.1.0", "exit_status": "70",
+            "journal_tail": "a\nb",
+        }}),
+        json!({"type": "surgery.opened", "version": 1, "payload": {
+            "surgery_id": "S-1", "reason": "r", "tried": "t", "bug_task": "T-4",
+            "repo": "acme/widgets", "crash_loop": 1_797_000_000_500_i64,
+        }}),
+    ];
+    for event in stored {
+        let read: EventBody = serde_json::from_value(event.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), event);
+    }
 }
