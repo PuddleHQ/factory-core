@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 use tokio_postgres::{Client, NoTls};
 
 /// A database, a folder for its dumps, and a config that names both.
@@ -1000,14 +1001,15 @@ async fn walk(seed: u64) -> [usize; 3] {
     [removed, diverged, holes]
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn no_order_of_dumps_restores_and_losses_costs_an_event_that_a_dump_held() {
     let from = std::env::var("FC_WALK_SEED").map_or(1, |seed| seed.parse().unwrap());
+    // At the same time: each has its own database, and mostly waits for other processes.
+    let mut walks: JoinSet<_> = (from..from + 3).map(walk).collect();
     let mut all = [0; 3];
-    for seed in from..from + 3 {
-        let seen = walk(seed).await;
+    while let Some(seen) = walks.join_next().await {
         all.iter_mut()
-            .zip(seen)
+            .zip(seen.unwrap())
             .for_each(|(all, seen)| *all += seen);
     }
     assert!(

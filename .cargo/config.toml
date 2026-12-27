@@ -2,3 +2,7 @@
 # downloaded once and cached; it matches the major version of the server.
 [env]
 POSTGRESQL_VERSION = "=19.0.0"
+
+# Optimizes the library fc_domain in a dev build, and nothing else.
+[build]
+rustc-workspace-wrapper = "scripts/rustc-workspace.sh"

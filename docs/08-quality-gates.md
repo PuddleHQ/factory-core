@@ -155,6 +155,18 @@ that abort at a kill point. Without continuous mode those processes record
 nothing, and `fc-core` measured 0 % lines. With it, the processes count like
 in-process code.
 
+**One library is optimized.** The random walks of `fc-domain` spend their time in
+the rules of the library `fc_domain`. So `scripts/rustc-workspace.sh`, which
+`.cargo/config.toml` names, compiles that library with `opt-level = 1` in each dev
+build. Overflow checks and debug assertions stay on. The 2,131 tests of the crate
+then take 121 s of processor time and not 779 s, and the longest one 6 s and not
+31 s (mean of 2 runs without coverage, 2026-12-27). So on a busy machine they
+stay far from their limits. One build of the library takes 52 s of processor
+time more, for each mutant of `fc-domain` too. The tests of a mutant save about as
+much: 9 mutants took 2,219 s in all, and 2,189 s before. The setting of cargo,
+`[profile.dev.package.fc-domain]`, holds for the whole package. It would optimize the
+100 test binaries as well, and a build would take four times the processor time.
+
 ### coverage
 
 `cargo llvm-cov report` over the `test` run, then three checks. The `test`
