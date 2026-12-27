@@ -542,6 +542,11 @@ fn a_bug_that_a_redesign_replaced_names_the_rows_that_have_its_work() {
         of_surgeries(replaced).last(),
         Some(&bug_after(4, 2, before))
     );
+    let row = |n| &sim.state.tasks[&TaskId(n)];
+    let read = [1, 2, 3, 4].map(|n| sim.state.surgeries_for(row(n)).count());
+    assert_eq!(read, [1, 0, 0, 1], "T-4 has S-2 now");
+    let began = [1, 2, 3, 4].map(|n| sim.state.began_with_a_surgery(row(n)));
+    assert_eq!(began, [true; 4]);
     let command = EventBody::SurgeryOpened(opened(&sim, Some(1)));
     assert_eq!(
         refusal(&sim, &command),
@@ -580,6 +585,32 @@ fn the_text_of_the_longest_bug_stays_short() {
     sim.input(EventBody::SurgeryOpened(opened));
 
     assert_eq!(sim.state.tasks[&TaskId(1)].text.len(), 63_777);
+}
+
+/// The prompt of a row that began with one has a ban that other work does not need.
+#[test]
+fn a_follow_up_of_the_bug_began_with_the_surgery_and_ordinary_work_did_not() {
+    let mut sim = Sim::ready();
+    let after = |n, parent| {
+        EventBody::TaskCreated(TaskCreated {
+            source: TaskSource::FollowUp {
+                parent: TaskId(parent),
+            },
+            ..task(n, Priority::P2)
+        })
+    };
+    sim.input(EventBody::TaskCreated(task(1, Priority::P2)));
+    open(&mut sim, None);
+    for (n, parent) in [(3, 1), (4, 2), (5, 4)] {
+        sim.input(after(n, parent));
+    }
+
+    let began = [1, 2, 3, 4, 5].map(|n| {
+        let row = &sim.state.tasks[&TaskId(n)];
+        sim.state.began_with_a_surgery(row)
+    });
+
+    assert_eq!(began, [false, true, false, true, true]);
 }
 
 fn crash_looped(failed_at: i64) -> EventBody {

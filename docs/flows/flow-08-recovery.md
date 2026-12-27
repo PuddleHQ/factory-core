@@ -293,7 +293,9 @@ Only the event has the result, so a replay never searches again.
 - **In each spelling**: in quotes, in JSON, in the debug form of Rust, percent-encoded, as a list
   of bytes, with colours, titles and other codes of a terminal, and split over lines. The text is
   also looked at with those codes left in it, because `ESC[password=x` is no code. Only the last
-  form is not looked for there: a commit after a colour code would have it.
+  form is not looked for there: a commit after a colour code would have it. So a colour adds
+  nothing to a word. One that is written out as text, such as `\u{1b}[32m`, is part of the word, and
+  a commit after it is left out.
 - **A commit and a UUID stay**, because a person needs them: 40 small hex digits, and a UUID. Two
   secrets can have such a form. The token of an operator is found by its hash. A token of GitHub
   from before 2021 has the form of a commit. In a file it is known by its value. When the token
@@ -307,9 +309,10 @@ Only the event has the result, so a replay never searches again.
   core can have been started in another folder.
 - **The search has an end.** A text can be made to take long, and a supervisor ends a slow command.
   The command searches a journal for at most 5 s, and a boot the journals of all its markers
-  together for 5 s. After that the event has no journal at all and says why. The exit status and
-  the version are searched apart, each at most 256 bytes long, so the event keeps them. An ordinary
-  journal takes a small part of this time.
+  together for 5 s, the newest first, because the last crash is the one that a person repairs. After
+  that the event has no journal at all and says why. The exit status and the version are searched
+  apart, each at most 256 bytes long, so the event keeps them. An ordinary journal takes a small part
+  of this time.
 - **What it does not find** is a secret that the config does not name, that has none of these forms,
   and that has no such name before it:
   - one of under 16 letters and digits, or one that looks like words;
@@ -406,9 +409,12 @@ say it beforehand, each with the line for `core.toml` or the command that enrols
 **The bug does not wait for the end of the surgery** (F8-J22). It is launched as any other row,
 because the cause can be found while somebody repairs the instance. The two do not meet: the
 prompt of its run, and that of a run that repairs its pull request, say that it changes the
-repository and must not touch the running factory. The task that they and the reviewer read names
-each surgery for the fault, the newest first, and how far it is. When the surgeries are too long
-together, each is cut. Only above about 100 of them the oldest are left out ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)).
+repository and must not touch the running factory. So does the prompt of each row that came out of
+that bug, a follow-up or a row of an option, over any number of steps, and that of a repair of its
+pull request. Such a row has a text of its own and no word on the surgery. The task that the runs on
+the bug and the reviewer read names each surgery for the fault, the newest first, and how far it is.
+When the surgeries are too long together, each is cut. Only above about 100 of them the oldest are
+left out ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)).
 
 **A second surgery for the same fault.** Flow 11's exact duplicate key is
 `(repo, file, symbol, category)`. A surgery knows none of these, so the core
@@ -861,10 +867,12 @@ backoff, relaunched fresh (**judgment**, F8-J10).
   Without it, or while it is not enrolled, no surgery that needs a new bug can be opened, and the boot and
   `core status` say so beforehand. The bug does not wait for the end of the surgery. A surgery that
   a person added to an earlier bug gets its own when that one ends before a run could read of it.
+  A row is told to leave the running factory alone by its origin, over any number of steps, because
+  a follow-up has a text of its own (§7.1).
 - **F8-J23**: the user can revoke a host without a surgery, because a machine that leaves has no
   fault. The driver needs one. `core attempt kill` and `core task unstick` need one from both.
 - **F8-J24**: the marker command, its limits, a file for each crash loop, and no secret in the
-  event (§5). Rejected: one `crash-loop.json`, because a second crash loop before the repair would
+  event (§5). The newest marker is searched first, because a person repairs the last crash. Rejected: one `crash-loop.json`, because a second crash loop before the repair would
   overwrite the first; to replace only the secret in its line, because the rest of the line shows
   where a weak one stood; a boot that stops at a marker that it cannot read; to leave out every
   commit, because the lines about a landing are of no use without it.

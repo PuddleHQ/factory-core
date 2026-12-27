@@ -1,7 +1,7 @@
 //! The prompt of a worker, and what the prompts and files of every kind share.
 
 use super::questions::questions;
-use super::task::{left_to_others, surgeries};
+use super::task::{left_to_others, surgeries_for_a_worker};
 use fc_domain::brief::{Brief, LastFailure};
 use fc_domain::decision::{Decision, Person, Ruling, RulingSource};
 use fc_domain::state::{State, Task};
@@ -30,7 +30,7 @@ pub fn render_prompt(state: &State, task: &Task, brief: &Brief) -> String {
     let findings = findings(state, task);
     let section =
         |texts: Option<String>| texts.map_or_else(String::new, |t| format!("{}\n", t.trim_start()));
-    let surgeries = section(surgeries(state, task));
+    let surgeries = section(surgeries_for_a_worker(state, task));
     let left = section(left_to_others(state, task));
     let questions = questions(state, task);
     let brief = brief_json(brief, BRIEF_SHOWN_MAX);

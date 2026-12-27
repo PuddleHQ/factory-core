@@ -616,8 +616,8 @@ async fn a_boot_goes_on_with_a_marker_that_it_cannot_record() {
     assert!(!log.contains("HUNTER2"), "{log}");
 }
 
-/// All markers together have one time. An event has no journal when it is used up, and
-/// tells the rest.
+/// All markers together have one time, and the newest gets it first. An event has no
+/// journal when it is used up, and tells the rest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markers_that_are_made_to_be_slow_hold_up_no_boot() {
     let place = Place::new();
@@ -626,7 +626,7 @@ async fn markers_that_are_made_to_be_slow_hold_up_no_boot() {
     let slow = "%5cu{25}41 https://a.b/c?d=e%20f 1, 2 x_y\n".repeat(1_400);
     let last = 40;
     for at in 1..=last {
-        let tail = if at == 1 {
+        let tail = if at == last {
             slow_to_name()
         } else {
             slow.clone()
@@ -649,11 +649,11 @@ async fn markers_that_are_made_to_be_slow_hold_up_no_boot() {
     };
     let recorded = recorded(&h).await;
     assert_eq!(recorded.len(), 40);
-    let first = "[1 x left out: a line that can hold a secret]";
-    assert_eq!(recorded.first(), Some(&of(1, first)));
+    let newest = "[1 x left out: a line that can hold a secret]";
+    assert_eq!(recorded.last(), Some(&of(last, newest)));
     let too_slow = "[the journal is left out: the search in it takes too long, so nobody can tell \
                     what must not stand here]";
-    assert_eq!(recorded.last(), Some(&of(last, too_slow)));
+    assert_eq!(recorded.first(), Some(&of(1, too_slow)));
 }
 
 /// The rename fails, so each boot meets the marker again.

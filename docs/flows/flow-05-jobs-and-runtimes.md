@@ -1044,7 +1044,7 @@ a plain directory, and the runtime starts in it. The directory holds:
   they are (**judgment**, F5-J45). When there is more to know, five parts follow the text: the options that
   hold for the task, those of other tasks of the same work, its questions with no answer, the parts that other tasks have
   (**judgment**, F2-J142), and the surgeries for its fault ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)).
-  Each has at most 23 KiB. When options or surgeries are longer than that together, each of
+  Each has at most 30 KiB. When options or surgeries are longer than that together, each of
   them is cut, and none is left out. Without the file the reviewer cannot say that a
   change does the wrong thing well. The text is not always the operator's: a
   follow-up's comes from a worker's result, and a planned row's from the

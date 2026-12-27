@@ -4,8 +4,8 @@
 
 use super::files::{FILE_MAX, Files, brief_text, whose};
 use super::fixer::{
-    Round, TASK, add_the_task, before, below_the_text, found_file, last_attempt, may_change,
-    runs_of, started_again, the_files, what_is_wrong,
+    Round, TASK, add_the_task, before, below_the_text, found_file, hands_off, last_attempt,
+    may_change, runs_of, started_again, the_files, what_is_wrong,
 };
 use super::investigator::{ended_as, name_of};
 use super::prompt::quote;
@@ -174,8 +174,9 @@ fn what_it_can_say(
 
 /// What the plan does with the parts of `task.txt` below the text of the task.
 fn beyond_the_task(round: Round<'_>, dir: &str) -> String {
+    let hands_off = hands_off(round);
     let Some(below) = below_the_text(round, dir) else {
-        return String::new();
+        return hands_off;
     };
     format!(
         "- {below} An option that was chosen for the task goes before its text. Plan nothing against \
@@ -185,7 +186,7 @@ fn beyond_the_task(round: Round<'_>, dir: &str) -> String {
          asks only for such a part, or for what an option rules out, the finding is wrong, and the \
          step is a comment in the code, at the place that it names, on what the code does not do. \
          When an option itself is the cause, or only such a part can turn a check green, take \
-         `needs-redesign` and name the option or the part in the question.\n"
+         `needs-redesign` and name the option or the part in the question.\n{hands_off}"
     )
 }
 

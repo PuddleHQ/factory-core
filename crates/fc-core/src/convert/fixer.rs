@@ -4,7 +4,7 @@ use super::files::{Files, brief_file, whose};
 use super::prompt::{QUOTE, quote};
 use super::review::judgment_file;
 use super::schema::{follow_ups_schema, object, pushed_branch_schema};
-use super::task::{HANDS_OFF, beyond_its_text, surgeries, task_file};
+use super::task::{HANDS_OFF, beyond_its_text, task_file};
 use super::wire_name;
 use fc_domain::brief::Brief;
 use fc_domain::model::{FailedCheck, FixOf, FixReason, TaskKind};
@@ -63,21 +63,34 @@ pub struct Round<'a> {
 pub(super) fn below_the_text(round: Round<'_>, dir: &str) -> Option<String> {
     let owner = round.owner?;
     beyond_its_text(round.state, owner)?;
-    let hands_off = surgeries(round.state, owner).map_or_else(String::new, |_| {
-        format!(" No surgery is your work, so {HANDS_OFF}.")
-    });
     Some(format!(
         "Below the text of the task, `{dir}/{TASK}` says which options were chosen for it and for \
          other tasks, which questions have no answer, what is left to other tasks, and which \
-         surgeries on the running factory its fault needed.{hands_off}"
+         surgeries on the running factory its fault needed."
     ))
+}
+
+/// The ban on the running factory, when the work of the pull request began with a
+/// surgery (F8-J22). It is in the prompt also when the file has no word on a surgery.
+pub(super) fn hands_off(round: Round<'_>) -> String {
+    let owner = round
+        .owner
+        .filter(|it| round.state.began_with_a_surgery(it));
+    owner.map_or_else(String::new, |owner| {
+        format!(
+            "- {} comes from a fault that needed a surgery on the running factory. No surgery is \
+             your work, so {HANDS_OFF}.\n",
+            owner.task_id
+        )
+    })
 }
 
 /// What a fixer does with those parts. The page names a finding or a check only to a
 /// run that has one.
 fn beyond_the_task(round: Round<'_>, dir: &str) -> String {
+    let hands_off = hands_off(round);
     let Some(below) = below_the_text(round, dir) else {
-        return String::new();
+        return hands_off;
     };
     let reason = &round.fix.reason;
     let has_checks = match reason {
@@ -109,6 +122,7 @@ fn beyond_the_task(round: Round<'_>, dir: &str) -> String {
         );
     }
     page.push('\n');
+    page.push_str(&hands_off);
     page
 }
 

@@ -277,8 +277,10 @@ impl Journal {
 }
 
 /// Step 3b of the boot (flow 8 §2): records each marker that no boot has recorded, the
-/// oldest first. Its key holds when the core dies before the rename. A marker that
-/// cannot be recorded stops no boot, or the guard itself would make a crash loop.
+/// oldest first. The search for secrets begins with the newest: a person repairs the
+/// last crash, and the time can be used up before the others get theirs. The key of the
+/// event holds when the core dies before the rename. A marker that cannot be recorded
+/// stops no boot, or the guard itself would make a crash loop.
 pub(crate) async fn record(writer: &Writer, config: &Config) -> Result<(), WriteError> {
     let Some(dir) = &config.state_dir else {
         diag(format_args!(
@@ -311,7 +313,8 @@ pub(crate) async fn record(writer: &Writer, config: &Config) -> Result<(), Write
         .collect();
     markers.sort_unstable();
     let mut time_left = SEARCH_WITHIN;
-    for (_, name) in markers {
+    let mut read = Vec::new();
+    for (_, name) in markers.into_iter().rev() {
         let Some(file) = folder.read(&name) else {
             diag(format_args!(
                 "{shown}/{name} is no file that the core can read, so its crash loop is not \
@@ -319,13 +322,21 @@ pub(crate) async fn record(writer: &Writer, config: &Config) -> Result<(), Write
             ));
             continue;
         };
+        let mut text = Vec::new();
+        file.take(MARKER_MAX).read_to_end(&mut text).ok();
         // The error would quote the file.
-        let marker = serde_json::from_reader::<_, CoreCrashLooped>(file.take(MARKER_MAX));
-        let new_name = if let Ok(marker) = marker {
-            let failed_at = marker.failed_at.0;
+        let marker = serde_json::from_slice::<CoreCrashLooped>(&text).ok();
+        let marker = marker.map(|marker| {
             let begun = Instant::now();
             let marker = checked(marker, &config.secrets, time_left);
             time_left = time_left.saturating_sub(begun.elapsed());
+            marker
+        });
+        read.push((name, marker));
+    }
+    for (name, marker) in read.into_iter().rev() {
+        let new_name = if let Some(marker) = marker {
+            let failed_at = marker.failed_at.0;
             let body = EventBody::CoreCrashLooped(marker);
             let input =
                 NewEvent::new(Actor::Core, body).with_key(format!("crash-loop/{failed_at}"));
