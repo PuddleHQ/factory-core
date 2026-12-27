@@ -1262,6 +1262,34 @@ fn an_edge_goes_to_the_copy_of_a_row_whose_work_went_to_another_option_of_a_rede
     assert_eq!(edges_of(&sim, 9), [done(11)]);
 }
 
+/// T-2 left its work to T-1, and T-3, T-4 and T-5 have that after a redesign. T-3 and T-4 are
+/// duplicates of each other, which a log from before F4-J70 can hold. The walk from T-2 comes to
+/// T-3 twice, and still ends at T-5.
+#[test]
+fn a_circle_of_duplicates_does_not_hide_who_has_the_work_of_a_replaced_option() {
+    let mut sim = with_default(&[row("r1")], &[]);
+    add(&mut sim, without_area(2));
+    ends_as_a_duplicate(&mut sim, 2, 1);
+    asks_for_a_redesign(&mut sim, "D-5", 1, 7);
+    let rows = [row("s1"), row("s2"), row("s3")];
+    redesigned(&mut sim, "D-5", (1, 7), &rows, &[]);
+    ends_as_a_duplicate(&mut sim, 3, 4);
+    sim.start(sim.current(4));
+    let reason = DropReason::DuplicateOf { task_id: TaskId(3) };
+    let (from, to) = (TaskState::Running, TaskState::Dropped { reason });
+    sim.input(changed(4, from, to, TransitionCause::Duplicate));
+    let waiting = TaskCreated {
+        deps: vec![done(5)],
+        ..without_area(9)
+    };
+    add(&mut sim, waiting);
+
+    let decisions = answer_b(&mut sim, "D-1");
+
+    assert_eq!(copies(&decisions), [(11, 2)]);
+    assert_eq!(edges_of(&sim, 9), [done(11)]);
+}
+
 fn defer(id: &str, until: u64) -> EventBody {
     EventBody::DecisionDeferred(DecisionDeferred {
         decision_id: id.into(),
