@@ -276,6 +276,9 @@ pub fn worktree_path(cfg: &Config, task_id: &str, attempt: u32) -> PathBuf {
 /// attempt that still runs on this host. When one of them is in the way, this
 /// is an error and every worktree is as it was (F5-J110). Commits that origin
 /// does not have get a ref first (`keep_commits`).
+///
+/// The files of `wt` are written beside the worktree. Without them there is no
+/// worktree either.
 pub async fn prepare(
     cfg: &Config,
     helper: &str,
@@ -290,7 +293,9 @@ pub async fn prepare(
     let mirror = mirror_path(cfg, &wt.repo);
     let _placing = locked(&MIRROR_LOCKS, &mirror).await;
 
-    if !is_whole(&mirror).await? {
+    if is_whole(&mirror).await? {
+        refuse_another_repo(&mirror, &cfg.repo_url(&wt.repo)).await?;
+    } else {
         clone(cfg, helper, key, &wt.repo, &mirror).await?;
     }
     configure(&mirror).await?;
@@ -324,9 +329,12 @@ pub async fn prepare(
     for worktree in self::linked(&mirror)? {
         worktree.let_go(&wt.branch, tip).await?;
     }
-    if let Err(e) = check_out(&mirror, helper, wt, &path, &start).await {
+    let made = check_out(&mirror, helper, wt, &path, &start).await;
+    if let Err(e) = made.and_then(|()| beside::write(&path, &wt.files)) {
         // The core learns a path from `Started` only, so nothing else would ever remove
-        // a half checkout, or a whole one whose hook was ended.
+        // a half checkout, or a whole one whose hook was ended. No run was in it, so no
+        // keep rule holds it.
+        beside::remove(&path);
         if let Err(e) = clear(&mirror, &path).await {
             crate::log(&format!("{} stays: {e:#}", path.display()));
         }
@@ -396,16 +404,45 @@ async fn is_whole(mirror: &Path) -> anyhow::Result<bool> {
     if !mirror.join("HEAD").exists() {
         return Ok(false);
     }
-    // By its file: git does not take every half repository for one.
-    let read = ["config", "--file", "config", "--get", REFSPEC_KEY];
-    let out = output(mirror, &read, &mut command(mirror, &read)).await?;
-    if out.status.code() == Some(1) {
-        return Ok(false);
-    }
-    answer(mirror, &read, &out)?;
-    Ok(true)
+    Ok(config_of(mirror, REFSPEC_KEY).await?.is_some())
 }
 
+/// Every value that the config of the mirror has for `key`, one on a line.
+async fn config_of(mirror: &Path, key: &str) -> anyhow::Result<Option<String>> {
+    // By its file: git does not take every half repository for one.
+    let read = ["config", "--file", "config", "--get-all", key];
+    let out = output(mirror, &read, &mut command(mirror, &read)).await?;
+    if out.status.code() == Some(1) {
+        return Ok(None);
+    }
+    answer(mirror, &read, &out).map(Some)
+}
+
+/// An error when the mirror is not of the remote `url`. `mirror_path` gives `a_b/c` and
+/// `a/b_c` one folder, and the run of one would get the code of the other and push to it
+/// (F5-J162).
+async fn refuse_another_repo(mirror: &Path, url: &str) -> anyhow::Result<()> {
+    let origin = config_of(mirror, ORIGIN_KEY).await?.unwrap_or_default();
+    if origin == url {
+        return Ok(());
+    }
+    // A version before F5-J161 took a URL with a login.
+    let safe = without_logins(&origin);
+    let cut = if safe == origin {
+        ""
+    } else {
+        " (with a login or a query, left out here)"
+    };
+    let shown = mirror.display();
+    bail!(
+        "the mirror {shown} is of {safe:?}{cut} and not of {url:?}. If the repo moved, or \
+         a run wrote that URL, set the right one with `git -C {shown} config --replace-all \
+         {ORIGIN_KEY} '{url}'`. If they are two repos, their names give one folder: write the URL \
+         of one in another way in [remotes] of the core, such as with https:// or file:// in front"
+    )
+}
+
+const ORIGIN_KEY: &str = "remote.origin.url";
 const REFSPEC_KEY: &str = "remote.origin.fetch";
 const REFSPEC: &str = "+refs/heads/*:refs/remotes/origin/*";
 

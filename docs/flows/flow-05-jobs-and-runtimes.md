@@ -1048,13 +1048,24 @@ a cleanup.
   so only when the folder holds nothing but what a clone makes. Else the placement fails and names what is
   in the way, because `worktrees` or `logs` can belong to work that is nowhere else. When only the refspec is
   missing, it names the command that puts it back.
+- **A mirror is of one remote** (**judgment**, F5-J162). Its folder has the name of the repo, with a `_` for each
+  character that is no letter, digit, `-` or `.`. So `a_b/c` and `a/b_c` give one folder. Before its fetch, a placement
+  compares the URL of the mirror's origin with that of its repo. When they differ it fails, and names both and the
+  command that sets the new URL. That command is for one repo at a new URL, such as after a change of
+  `repo_url_template`. A run that goes on pushes to the new URL from then on, because its worktree has the config of
+  the mirror. A run can write that URL too. Then every later placement of the repo on this host fails until a person
+  sets it back, and no run gets its code from there. Of two repos, one gets a URL in `[remotes]` that is written in
+  another way, such as with `file://` in front. Only a placement compares. A kill needs no mirror, and a cleanup
+  finds it by the same name as before.
 - **A placement that waits for the mirror is named in the log** after 10 s. Another git has the mirror, and a
   git that waits for a disk is not ended (flow 8 §3).
 - **No URL of a remote has a login** (**judgment**, F5-J161). It goes into the log, into the name of the mirror and
   to the core, which records it for good. So the core refuses at its start a URL in `[remotes]` that has one, and
   the daemon one in `repo_url_template`: over HTTP any user, with every scheme a password, and also a query or a
   fragment. The user name alone in `ssh://git@host/path` and `git@host:path` is no secret. An `@` in the path of
-  an HTTP URL looks like the end of a login, and is written `%40`.
+  an HTTP URL looks like the end of a login, and is written `%40`. The rule also refuses a few URLs without a login,
+  such as `ssh://h:22/a@b.git`, `file:///srv/a:b@c.git` and `file:///srv/a?b.git`: write `%40` for the `@` and `%3F`
+  for the `?`, or use a plain path.
 - **What git needs instead.** Over HTTP it gets the token of the attempt from the daemon's credential helper (§3.9),
   and the daemon has it ask no other helper. A server that does not take that token needs `ssh` with a key.
 - **A login that git adds itself** is cut from what git says before that goes into the log or to the core. A
@@ -1245,9 +1256,10 @@ rule of F5-J112. The daemon writes them in the directory `<root>/<task_id>/a<att
 the worktree `a<attempt>`, before the run starts. The prompt names them from the worktree, as
 `../a<attempt>-files/<name>`. They are not in the worktree, so no commit can hold one, and the keep
 rules of cleanup do not take them for work. If a file cannot be written, the daemon removes the
-worktree and answers with a `Reject` with `WORKTREE_FAILED`. The directory goes when the worktree is
-removed, and also when cleanup finds the worktree gone already. The worktree itself can take the
-branch from the owner's on the same host (F5-J110, above).
+worktree and answers with a `Reject` with `WORKTREE_FAILED`. No run was in it, so the keep rules
+are not asked. The directory goes when the worktree is removed, and also when cleanup finds the
+worktree gone already. The worktree itself can take the branch from the owner's on the same host
+(F5-J110, above).
 
 | file | holds | when |
 |---|---|---|
@@ -3652,6 +3664,9 @@ The next eight are of 2026-12-23, for the `review` job.
 - **F5-J161** (2026-12-27): a login in the URL of a remote is refused at the start (§3.10). Rejected: to cut it
   wherever the URL shows. Three reviews each found one more such place. Without the login two repos could also
   have one mirror, and the work of one could be pushed to the other.
+- **F5-J162** (2026-12-27): a placement compares the URL of the mirror's origin with that of its repo, and fails when
+  they differ (§3.10). Rejected: a name that no two repos share. Every mirror of today would get a new name. A cleanup
+  would not find the worktrees of the old one, and its commits that origin does not have would stay where nobody looks.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

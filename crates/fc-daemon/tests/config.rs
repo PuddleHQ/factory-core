@@ -116,12 +116,14 @@ fn a_repo_name_goes_through_the_template_and_a_path_or_url_does_not() {
             own.repo_url("acme/api"),
             own.repo_url("/srv/git/api.git"),
             own.repo_url("ssh://git.example/api.git"),
+            github.repo_url("git@git.example:acme/api.git"),
         ],
         [
             "https://github.com/acme/api.git",
             "git@git.example:acme/api.git",
             "/srv/git/api.git",
             "ssh://git.example/api.git",
+            "git@git.example:acme/api.git",
         ]
     );
 }
