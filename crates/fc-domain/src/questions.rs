@@ -155,9 +155,9 @@ impl State {
             TaskSource::Cli | TaskSource::Surgery { .. } => return None,
             TaskSource::FollowUp { parent } | TaskSource::NeedsDecision { parent } => *parent,
             TaskSource::Fix => row.fix_of.as_ref()?.task_id,
-            TaskSource::Decision { decision_id, .. } | TaskSource::Steer { decision_id } => {
-                asked_in(self.decisions.get(decision_id)?)?
-            }
+            TaskSource::Decision { decision_id, .. }
+            | TaskSource::Steer { decision_id }
+            | TaskSource::Revert { decision_id, .. } => asked_in(self.decisions.get(decision_id)?)?,
         };
         self.tasks.get(&before)
     }
@@ -234,7 +234,8 @@ impl State {
                 TaskSource::Cli
                 | TaskSource::Fix
                 | TaskSource::Steer { .. }
-                | TaskSource::Surgery { .. } => false,
+                | TaskSource::Surgery { .. }
+                | TaskSource::Revert { .. } => false,
             };
             has_a_part && !rows.contains(&row.task_id)
         })

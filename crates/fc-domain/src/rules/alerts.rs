@@ -2,16 +2,19 @@
 //! instance of its condition: the alert's `detail` names the instance, and
 //! an alert already in the state is not raised again. It is cleared once
 //! its instance no longer holds. A report of one occurrence stays, but for those
-//! on a job, a host (F6-J58) or a decision (F2-J42), and for [`AlertKind::DuplicatesDropped`]. One on a job
+//! on a job, a host (F6-J58) or a decision (F2-J42), for [`AlertKind::DuplicatesDropped`], and for
+//! [`AlertKind::OptionNotUndone`] on a task. One on a job
 //! ends with a later job of its subject. One on a host ends when that host shows that it is over. One on a
 //! decision ends once the decision does not wait for the draft that failed. That on lost duplicates ends
-//! when their work merges after all (F4-J107).
+//! when their work merges after all (F4-J107), and that on a dropped undo when another task has it (F2-J180).
 
 use super::reviews::{self, NoReview};
 use super::rounds::{self, NoRound};
 use super::{
-    Batch, drafts, duplicates, edges, fill, gate, investigator, judges, name, raise, redesign,
+    ADD_A_TASK, Batch, drafts, duplicates, edges, fill, gate, investigator, judges, name, raise,
+    redesign, undo,
 };
+use crate::decision::listed;
 use crate::event::EventBody;
 use crate::ids::{HostId, JobId, TaskId, Timestamp};
 use crate::knobs;
@@ -103,8 +106,9 @@ impl<'s> Later<'s> {
                 }
             }
             Subject::Task { task_id } => {
-                alert.kind == AlertKind::DuplicatesDropped
-                    && duplicates::has_merged(self.state, *task_id)
+                let is = |kind| alert.kind == kind;
+                is(AlertKind::DuplicatesDropped) && duplicates::has_merged(self.state, *task_id)
+                    || is(AlertKind::OptionNotUndone) && undo::is_with_another(self.state, *task_id)
             }
             Subject::Pool { .. } | Subject::Pr { .. } | Subject::Repo { .. } | Subject::Core => {
                 false
@@ -276,6 +280,56 @@ fn unreadable_prs(state: &State) -> impl Iterator<Item = Alert> + '_ {
                 pr: record.pr.clone(),
             },
             detail: with_the_way_out(state, record.task_id, record.unreadable.as_ref()?),
+        })
+    })
+}
+
+/// An open pull request of an ended task of a replaced option. Somebody opened it again, or
+/// the core would have asked for its close (F6-J141).
+fn prs_still_open(state: &State) -> impl Iterator<Item = Alert> + '_ {
+    let open = state.landings.iter().filter(|record| record.is_open());
+    let open = open.filter(|record| record.unreadable.is_none());
+    let open = open.filter(|record| record.close_requested().is_none());
+    open.filter_map(|record| {
+        let task = state.tasks.get(&record.task_id)?;
+        let task_id = task.state.is_terminal().then_some(task.task_id)?;
+        let option = state.replaced_in_words(task_id)?;
+        let undo = state.replaced_rulings(task).flat_map(|old| &old.undone_by);
+        let undo = undo.filter_map(|id| state.tasks.get(id));
+        // Each of them waits for this one (flow 2 §7.2): the task has ended, so it is in no ring.
+        let undo = undo.filter(|it| it.state.is_unstarted());
+        let undo: BTreeSet<&TaskId> = undo.map(|it| &it.task_id).collect();
+        let close_it = "so close it on GitHub, or add a task that takes its work back once it has \
+                        merged";
+        let what = if undo.is_empty() {
+            format!(
+                "{task_id} worked for {option}. The undo of that option does not wait for this \
+                 pull request, {close_it}"
+            )
+        } else {
+            let undo = listed(undo.into_iter());
+            let merged = if state.too_late_for(task).next().is_some() {
+                format!("A part of the undo has run already, {close_it}")
+            } else {
+                format!(
+                    "The undo then takes back what has merged. If that work still matters and no \
+                     other task has it, add a task for it: {ADD_A_TASK}"
+                )
+            };
+            format!(
+                "{task_id} worked for {option}. No run starts of {undo} before somebody merges or \
+                 closes it on GitHub. {merged}"
+            )
+        };
+        Some(Alert {
+            kind: AlertKind::PrStillOpen,
+            subject: Subject::Pr {
+                pr: record.pr.clone(),
+            },
+            detail: format!(
+                "{task_id} has ended, so the core neither lands this pull request nor closes it. \
+                 {what}"
+            ),
         })
     })
 }
@@ -612,12 +666,16 @@ fn failing_effects(state: &State) -> impl Iterator<Item = Alert> + '_ {
 }
 
 /// Why the core cannot open or read a pull request, and how a person ends its row when
-/// that is of a replaced ruling. While a run works on the branch the reason stands alone,
-/// because no drop is taken before that ends.
+/// that is of a replaced ruling or undoes one. While a run works on the branch the reason
+/// stands alone, because no drop is taken before that ends.
 fn with_the_way_out(state: &State, task_id: TaskId, reason: &str) -> String {
     let row = state.tasks.get(&task_id);
     let at_rest = row.filter(|row| !row.state.is_terminal() && state.writer_of(row).is_none());
-    let way_out = at_rest.and_then(|row| state.starts_no_new_run(row));
+    let undo = |row| {
+        let waits_for_a_drop = state.has_only_unreadable_prs(row);
+        waits_for_a_drop.then(|| state.gives_the_undo_up(task_id))?
+    };
+    let way_out = at_rest.and_then(|row| state.starts_no_new_run(row).or_else(|| undo(row)));
     way_out.map_or_else(
         || reason.to_owned(),
         |way_out| format!("{}. {way_out}", reason.trim_end_matches('.')),
@@ -831,6 +889,7 @@ fn wanted(state: &State) -> Vec<Alert> {
     out.extend(unqueued_prs(state));
     out.extend(prs_merged_elsewhere(state));
     out.extend(unreadable_prs(state));
+    out.extend(prs_still_open(state));
     out.extend(unlisted_prs(state));
     out.extend(unjudged_prs(state));
     out.extend(repos_without_a_reviewer(state));

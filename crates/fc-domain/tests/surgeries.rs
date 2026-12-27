@@ -5,6 +5,7 @@ mod common;
 use common::deaths::{death_verdict, reach_the_cap, start_investigator};
 use common::decisions::*;
 use common::drafts::*;
+use common::replaced::{answer_b, copies, default_a, finish, goes_on_with};
 use common::*;
 use fc_domain::decision::Person;
 use fc_domain::model::*;
@@ -444,6 +445,29 @@ fn the_row_that_goes_on_with_a_bug_takes_over_its_surgeries() {
     }));
     assert_eq!(of_surgeries(dropped).len(), 1);
     assert_eq!(bugs(&sim), [1, 3]);
+}
+
+/// T-2 went on with the bug T-1 under option A of D-1. Option B replaces A, and the copy T-4 of
+/// T-2 is about the same fault.
+#[test]
+fn the_copy_of_a_bug_goes_on_with_it() {
+    let mut sim = Sim::ready();
+    default_a(&mut sim, "D-1", &[], &json!({}), &[]);
+    open(&mut sim, None);
+    assert_eq!(goes_on_with(&mut sim, 1, "D-1"), 2);
+    finish(&mut sim, 2);
+    assert_eq!(copies(&answer_b(&mut sim, "D-1")), [(4, 2)]);
+
+    let verdict = |same_as| {
+        let command = EventBody::SurgeryOpened(opened(&sim, Some(same_as)));
+        refusal(&sim, &command)
+    };
+    assert_eq!(verdict(4), "admitted");
+    assert_eq!(
+        verdict(2),
+        "T-2 has ended, and T-4 goes on with it: write --same-as T-4. Leave out --same-as, and the \
+         surgery gets a bug of its own"
+    );
 }
 
 /// T-1 handed over to T-2, and each of them got a surgery that no run read. The fault

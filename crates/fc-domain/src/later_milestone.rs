@@ -113,7 +113,7 @@ impl State {
         ways: Ways,
     ) -> BTreeMap<TaskId, Vec<Wait<'a>>> {
         let edges = rows.iter().flat_map(|row| {
-            let on = self.unmet_deps(row).into_iter();
+            let on = self.waits_on(row).into_iter();
             on.map(|on| (on, row.task_id, None))
         });
         let mut waits: Vec<(TaskId, TaskId, Option<&str>)> = edges.collect();
@@ -195,7 +195,7 @@ impl State {
             };
             let awaited = self.awaited_milestone(row);
             last = last.max(awaited.map_or(last, |(place, m)| (place, m.milestone_id)));
-            open.extend(self.unmet_deps(row));
+            open.extend(self.waits_on(row));
         }
         last.1
     }

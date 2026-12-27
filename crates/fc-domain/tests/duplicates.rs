@@ -9,6 +9,10 @@ mod common;
 use common::decisions::*;
 use common::goals::{add_goal, goal_withdrawn};
 use common::red::*;
+use common::replaced::{
+    self, answer_b, copies, default_a, ends_as_a_duplicate, finish, goes_on_with, needing, row,
+    show_closed, show_merged, show_open, with_default,
+};
 use common::*;
 use fc_domain::decision::Person;
 use fc_domain::model::*;
@@ -382,8 +386,8 @@ fn a_merge_of_a_task_that_left_a_rest_does_not_have_the_rest() {
     );
 }
 
-/// T-1 worked for option A of D-1, and B replaces that one.
-fn option_of_t1_is_replaced(sim: &mut Sim) {
+/// T-1 ran with option A of D-1, and B replaces that one.
+fn option_of_t1_is_replaced(sim: &mut Sim) -> Vec<EventBody> {
     sim.input(EventBody::DecisionRaised(DecisionRaised {
         subject: None,
         raised_by: None,
@@ -393,11 +397,13 @@ fn option_of_t1_is_replaced(sim: &mut Sim) {
     sim.input(drafted("D-1", 1, &options));
     sim.input(defaulted("D-1", 1, "A"));
     let task = sim.state.tasks.get_mut(&TaskId(1)).unwrap();
-    task.rulings.push(RulingRef {
+    let option_a = RulingRef {
         decision_id: "D-1".into(),
         ruling_no: 1,
-    });
-    sim.input(answered("D-1", 1, "B", Person::User));
+    };
+    task.rulings.push(option_a.clone());
+    task.ran_with.push(option_a);
+    sim.input(answered("D-1", 1, "B", Person::User))
 }
 
 fn for_the_option() -> TaskState {
@@ -406,17 +412,155 @@ fn for_the_option() -> TaskState {
     TaskState::Dropped { reason }
 }
 
-/// What merged for a replaced option does not stay.
+/// T-1 merged for option A, whose undo T-4 takes that back. T-5 is the copy of T-2.
 #[test]
-fn a_merge_for_a_replaced_option_does_not_have_the_work() {
+fn the_copy_of_a_duplicate_has_its_work() {
     let mut sim = with_a_closed_pull_request();
     merges(&mut sim);
 
-    option_of_t1_is_replaced(&mut sim);
+    let decisions = option_of_t1_is_replaced(&mut sim);
 
     assert_eq!(sim.task_state(1), for_the_option());
+    assert_eq!(copies(&decisions), [(5, 2)]);
+    assert_eq!(ever_told(&sim), []);
+}
+
+/// A person drops T-1, and somebody merges pull request 7 when option B has replaced that of
+/// T-1. The undo T-4 is to take the work back. Then a person drops T-4, and the work stays.
+#[test]
+fn a_merge_for_a_replaced_option_has_the_work_only_when_nobody_undoes_it() {
+    let mut sim = with_a_closed_pull_request();
+    drop_it(&mut sim, 1);
     let of_t2 = format!("{T1_DROPPED}{WAY_OUT}");
     assert_eq!(told(&sim), [(on(1), of_t2.as_str())]);
+    assert_eq!(copies(&option_of_t1_is_replaced(&mut sim)), []);
+
+    merges(&mut sim);
+
+    assert!(matches!(sim.task_state(4), TaskState::Queued { .. }));
+    assert_eq!(told(&sim), [(on(1), of_t2.as_str())]);
+
+    drop_it(&mut sim, 4);
+
+    assert_eq!(told(&sim), []);
+}
+
+/// T-1 ran with option A of D-1 and D-2, and T-2 ended as its duplicate. Pull request 7 of T-1
+/// merged when the undo T-3 of D-1 had started, so T-3 leaves that work there. The undo of D-2
+/// finds it, when there is one. Only then the drop of the copy T-4 loses the work.
+#[test]
+fn work_that_merged_too_late_for_one_undo_is_lost_when_another_one_takes_it() {
+    for is_undone in [false, true] {
+        let mut sim = Sim::ready();
+        default_a(&mut sim, "D-1", &[], &json!({}), &[]);
+        default_a(&mut sim, "D-2", &[], &json!({}), &[]);
+        replaced::add(&mut sim, needing(1, &["D-1", "D-2"]));
+        replaced::add(&mut sim, without_area(2));
+        ends_as_a_duplicate(&mut sim, 2, 1);
+        open_pr(&mut sim, 1, 7, HEAD);
+        assert_eq!(copies(&answer_b(&mut sim, "D-1")), [(4, 1)]);
+        show_closed(&mut sim, 7);
+        assert_eq!(sim.task_state(3), TaskState::Running);
+        show_open(&mut sim, 7);
+        show_merged(&mut sim, 7);
+        if is_undone {
+            assert_eq!(copies(&answer_b(&mut sim, "D-2")), []);
+        }
+
+        drop_it(&mut sim, 4);
+
+        let lost: &[Subject] = if is_undone { &[on(4)] } else { &[] };
+        assert_eq!(ever_told(&sim), lost);
+    }
+}
+
+/// T-1 is for option A of D-1. T-2 ended as its duplicate, and T-3 as one of T-2. Option B
+/// replaces A, T-4 undoes it, and the copy T-5 of T-2 has the work of both. Whoever drops T-5, or
+/// the task that goes on with it after a question, knows what T-2 was for.
+#[test]
+fn the_drop_of_a_copy_names_the_rows_behind_its_original() {
+    let ways = [(&[][..], false), (&[row("b1")], false), (&[], true)];
+    for (b, asks) in ways {
+        let mut sim = with_default(&[row("r1")], b);
+        sim.start(sim.current(1));
+        for n in [2, 3] {
+            add(&mut sim, needing(n, &["D-1"]));
+            ends_as_a_duplicate(&mut sim, n, n - 1);
+        }
+        let finish = worker_payload(&json!({"outcome": "finish"}));
+        sim.input(result(sim.current(1), finish, None));
+        let decisions = answer_b(&mut sim, "D-1");
+        let [(mut copy, 2)] = copies(&decisions)[..] else {
+            panic!("one copy of T-2: {decisions:?}");
+        };
+        if asks {
+            let finish = worker_payload(&json!({"outcome": "finish"}));
+            sim.start(sim.current(4));
+            sim.input(result(sim.current(4), finish, None));
+            let asks = json!({"outcome": "finish-needs-decision", "needs_decision": "q1"});
+            sim.start(sim.current(copy));
+            sim.input(result(sim.current(copy), worker_payload(&asks), None));
+            copy = 6;
+            let source = &sim.state.tasks[&TaskId(copy)].source;
+            assert_eq!(source, &TaskSource::NeedsDecision { parent: TaskId(5) });
+        }
+        assert_eq!(told(&sim), []);
+
+        drop_it(&mut sim, copy);
+
+        let of_t3 = format!(
+            "T-{copy} was dropped, and no task does the work of these any more, which ended as \
+             duplicates: T-3 (\"task 3\"). {WAY_OUT}"
+        );
+        assert_eq!(told(&sim), [(on(copy), of_t3.as_str())]);
+    }
+}
+
+/// T-2 ended as a duplicate of T-1, which runs with option A. Option B replaces A, and the copy
+/// T-4 of T-1 has the work of both. A person drops T-4, and then T-1 ends.
+#[test]
+fn the_end_of_a_row_that_left_its_work_to_a_copy_names_nobody_again() {
+    let mut sim = with_default(&[], &[]);
+    add(&mut sim, needing(1, &["D-1"]));
+    add(&mut sim, needing(2, &["D-1"]));
+    ends_as_a_duplicate(&mut sim, 2, 1);
+    assert_eq!(copies(&answer_b(&mut sim, "D-1")), [(4, 1)]);
+    drop_it(&mut sim, 4);
+    let of_t2 = format!(
+        "T-4 was dropped, and no task does the work of these any more, which ended as duplicates: \
+         T-2 (\"task 2\"). {WAY_OUT}"
+    );
+    assert_eq!(told(&sim), [(on(4), of_t2.as_str())]);
+
+    sim.input(death(sim.current(1), Cause::HostLost));
+
+    assert_eq!(sim.task_state(1), for_the_option());
+    assert_eq!(told(&sim), [(on(4), of_t2.as_str())]);
+}
+
+/// T-1 needs D-1 and went on as T-2 after a question, so T-2 is for option A of D-1. It ended as a
+/// duplicate of T-3, which stays when option B replaces that. Then the option of D-2 goes, and a
+/// person drops the copy T-6 of T-3. Nobody asks for T-2 any more, but somebody does for T-1.
+#[test]
+fn a_lost_duplicate_is_named_when_somebody_asked_for_a_row_before_it() {
+    let mut sim = Sim::ready();
+    default_a(&mut sim, "D-1", &[], &json!({}), &[]);
+    default_a(&mut sim, "D-2", &[], &json!({}), &[]);
+    add(&mut sim, needing(1, &["D-1"]));
+    assert_eq!(goes_on_with(&mut sim, 1, "D-2"), 2);
+    add(&mut sim, needing(3, &["D-2"]));
+    ends_as_a_duplicate(&mut sim, 2, 3);
+    finish(&mut sim, 3);
+    assert_eq!(copies(&answer_b(&mut sim, "D-1")), []);
+    assert_eq!(copies(&answer_b(&mut sim, "D-2")), [(6, 3)]);
+
+    drop_it(&mut sim, 6);
+
+    let of_t2 = format!(
+        "T-6 was dropped, and no task does the work of these any more, which ended as duplicates: \
+         T-2 (\"task 1\"). {WAY_OUT}"
+    );
+    assert_eq!(told(&sim), [(on(6), of_t2.as_str())]);
 }
 
 fn ended_as_a_duplicate(sim: &mut Sim, n: u64, of: u64) {

@@ -5,7 +5,7 @@ use super::dispatch::token_scope;
 use super::raise::Asked;
 use super::{
     Batch, at, death, death_that, drafts, finished, fixer, investigator, judges, landing, name,
-    release, research, reviews, stopped, subject_job_failed,
+    release, research, reviews, stopped, subject_job_failed, undo,
 };
 use crate::event::EventBody;
 use crate::ids::{DecisionId, PrRef, TaskId, Timestamp};
@@ -627,6 +627,10 @@ fn apply_worker(
                     format!("duplicate of {of_task}, which is not another task"),
                 );
             }
+            if let Some(why) = state.keeps_the_undo(task.task_id) {
+                let what = format!("duplicate of {of_task}: {why}");
+                return refuse(ResultRefusal::UnknownTask, what);
+            }
             // Nobody would do the work of the row once that of the old option is undone.
             let followed_by = state.followed_by(*of_task);
             let is_old = |task_id: &TaskId| state.replaced_in_words(*task_id).is_some();
@@ -749,6 +753,8 @@ pub(super) fn follow_up_rows(
     let first = state.next_task_id().0;
     let followed = inherited.rulings.iter().chain(&inherited.ran_with);
     let rulings = once_each(followed.chain(&parent.ran_with));
+    let undoes = state.undoes(parent.task_id);
+    let leave_nothing = undoes.map_or_else(String::new, |old| undo::leave_nothing(state, old));
     entries
         .iter()
         .zip(needs)
@@ -758,7 +764,7 @@ pub(super) fn follow_up_rows(
                 task_id: TaskId(number),
                 repo: parent.repo.clone(),
                 title: entry.name.clone(),
-                text: entry.text.clone(),
+                text: format!("{}{leave_nothing}", entry.text),
                 kind: TaskKind::Worker,
                 goal: state.open_goal(inherited),
                 priority: inherited.priority,
@@ -777,7 +783,9 @@ pub(super) fn follow_up_rows(
 }
 
 /// The items in their order, each of them once.
-fn once_each<'a, T: Clone + PartialEq + 'a>(items: impl Iterator<Item = &'a T>) -> Vec<T> {
+pub(super) fn once_each<'a, T: Clone + PartialEq + 'a>(
+    items: impl Iterator<Item = &'a T>,
+) -> Vec<T> {
     items.fold(Vec::new(), |mut kept, item| {
         if !kept.contains(item) {
             kept.push(item.clone());

@@ -177,16 +177,8 @@ fn of_dead_runs(state: &State) -> Option<Redesign<'_>> {
     })
 }
 
-/// Each pull request of the row, also one that it lost by a close. Whether the core saw
-/// that somebody closed it and opened it again depends on when it looked, so nothing else
-/// may depend on that.
-pub(super) fn prs<'s>(state: &'s State, row: &'s Task) -> impl Iterator<Item = &'s LandingRecord> {
-    let records = state.landings.iter();
-    records.filter(|record| record.task_id == row.task_id)
-}
-
 fn open_prs<'s>(state: &'s State, row: &'s Task) -> impl Iterator<Item = &'s LandingRecord> {
-    prs(state, row).filter(|record| record.is_open())
+    state.prs_of(row).filter(|record| record.is_open())
 }
 
 /// The task that a redesign is about. `None` for a decision of another source.
@@ -340,7 +332,7 @@ pub(super) fn alerts(state: &State) -> impl Iterator<Item = Alert> + '_ {
     let about = state.decisions.values();
     let about = about.filter_map(|decision| Some((decision, subject(state, decision)?)));
     about.flat_map(move |(decision, row)| {
-        prs(state, row).filter_map(move |record| {
+        state.prs_of(row).filter_map(move |record| {
             let why = why_wanted(state, row, record)?;
             let what = what_becomes_of(state, decision, row, record)?;
             Some(Alert {

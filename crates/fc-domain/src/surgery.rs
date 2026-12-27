@@ -9,6 +9,7 @@ use crate::payload::{
 };
 use crate::state::{Attempt, Refused, State, Task};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Surgery {
@@ -87,7 +88,7 @@ impl State {
     /// The surgeries that showed the fault of `task`, or of the row whose text it
     /// took over, oldest first.
     pub fn surgeries_for(&self, task: &Task) -> impl Iterator<Item = &Surgery> {
-        let rows = self.one_task(task);
+        let rows = self.with_the_text_of(task);
         self.surgeries
             .values()
             .filter(move |surgery| rows.contains(&surgery.bug_task))
@@ -203,7 +204,7 @@ impl State {
         };
         let why = match self.tasks.get(&bug) {
             None => format!("{bug} is not a task"),
-            Some(task) if !self.one_task(task).iter().any(is_filed) => {
+            Some(task) if !self.with_the_text_of(task).iter().any(is_filed) => {
                 format!("{bug} did not come from a surgery")
             }
             Some(task) if task.state.is_terminal() => {
@@ -335,18 +336,32 @@ impl State {
         }
     }
 
+    /// The row, and each one that it has its text from: over a decision, or as its copy.
+    fn with_the_text_of(&self, task: &Task) -> BTreeSet<TaskId> {
+        let mut rows = BTreeSet::new();
+        let mut open = vec![task];
+        while let Some(row) = open.pop() {
+            let mut more = self.one_task(row);
+            more.retain(|it| !rows.contains(it));
+            let copied = more.iter().filter_map(|it| self.tasks.get(it)?.copy_of);
+            open.extend(copied.filter_map(|of| self.tasks.get(&of)));
+            rows.extend(more);
+        }
+        rows
+    }
+
     /// `bug`, and the rows that took over its text and its surgeries.
     fn rows_after(&self, bug: TaskId) -> impl Iterator<Item = &Task> {
         let rows = self.followed_by(bug).into_iter();
         rows.filter_map(|id| self.tasks.get(&id))
-            .filter(move |row| self.one_task(row).contains(&bug))
+            .filter(move |row| self.with_the_text_of(row).contains(&bug))
     }
 
     /// Whether one of them took over the text of the other, over any number of steps.
     pub(crate) fn is_one_bug(&self, one: TaskId, other: TaskId) -> bool {
         // A row is younger than the one whose text it took over.
         let first = |bug| {
-            let rows = self.tasks.get(&bug).map(|row| self.one_task(row));
+            let rows = self.tasks.get(&bug).map(|row| self.with_the_text_of(row));
             rows.and_then(|rows| rows.first().copied())
         };
         first(one) == first(other)

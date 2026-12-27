@@ -14,7 +14,7 @@ use fc_core::convert::{
     proto_time, registered, render_prompt, timestamp, token_grant, whole_secs, wire_name,
 };
 use fc_domain::brief::{Brief, Claim, LastFailure};
-use fc_domain::decision::{DecisionSource, DecisionSubject, Person, WordList, Words};
+use fc_domain::decision::{DecisionSource, DecisionSubject, Person, Replaced, WordList, Words};
 use fc_domain::knobs;
 use fc_domain::model::{
     AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, Check, CleanupOf, Conclusion,
@@ -23,7 +23,7 @@ use fc_domain::model::{
     KillReason, LastRemoval, MergeState, Mergeable, PrState, Priority, ProbeDownReason, Protocol,
     RejectReason, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RulingRef,
     RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, SurgeryOutcome,
-    TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, UsageWindow, Work,
+    TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, Until, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptRejected, AttemptResultResumed,
@@ -1578,6 +1578,57 @@ fn a_prompt_tells_of_a_pull_request_that_was_merged_into_another_branch() {
          `branch`: the factory checks that at GitHub."
     );
     assert!(!shown("release").contains("another branch"));
+}
+
+/// T-1 undoes an old option of D-1 and has a dep on T-2, which needs D-1. So T-1 did not wait
+/// for T-2 (flow 2 §7.2).
+#[test]
+fn a_prompt_names_each_task_that_the_run_did_not_wait_for() {
+    let mut state = state();
+    with_a_default(&mut state, 1, "which store?", "One file for each task.");
+    let row = state.tasks.get_mut(&TaskId(1)).unwrap();
+    row.ran_with.clear();
+    row.deps.insert(TaskId(2), Until::Done);
+    let waiting = TaskCreated {
+        task_id: TaskId(2),
+        repo: row.repo.clone(),
+        title: "@title of the row".into(),
+        text: "@text of the row".into(),
+        kind: TaskKind::Worker,
+        goal: None,
+        priority: Priority::P2,
+        footprint: Footprint::default(),
+        required_tags: ["linux".to_owned()].into(),
+        deps: Vec::new(),
+        needs: vec!["D-1".into()],
+        source: TaskSource::Cli,
+        fix_of: None,
+        rulings: Vec::new(),
+    };
+    apply(&mut state, EventBody::TaskCreated(waiting));
+    let prompt = |state: &State| render_prompt(state, &task(state), &Brief::default());
+    let title = "Tasks that come later";
+    assert!(!prompt(&state).contains(title));
+
+    let row = state.tasks.get_mut(&TaskId(1)).unwrap();
+    row.source = TaskSource::Revert {
+        decision_id: "D-1".into(),
+        ruling_no: 1,
+    };
+    state.has_undos = true;
+    let decision = state.decisions.get_mut(&"D-1".into()).unwrap();
+    decision.replaced.push(Replaced {
+        decision_id: "D-1".into(),
+        ruling: decision.ruling.clone().unwrap(),
+        undone_by: vec![TaskId(1)],
+    });
+
+    assert_eq!(
+        section(&prompt(&state), title),
+        "Each of these tasks had to come before this one, but waits for it in its turn: T-2. So \
+         this one goes first. What such a task builds is not on the integration branch yet, and \
+         what it takes back can still be there. Leave that to it."
+    );
 }
 
 /// D-`<n>` with a default that J-5 of T-1 was launched with. `summary` and

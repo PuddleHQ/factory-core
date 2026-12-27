@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// version is rebuilt from the events (J88 step 1). Bump it with any change
 /// to `State` or to what `apply` does. A change that shows only after an event
 /// that no log holds yet needs none, since no stored state has it.
-pub const STATE_VERSION: u32 = 65;
+pub const STATE_VERSION: u32 = 66;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -65,6 +65,9 @@ pub struct State {
     /// Every decision, for ever. The ids are in string order: `D-10` comes
     /// before `D-2`.
     pub decisions: BTreeMap<DecisionId, Decision>,
+    /// Whether the core ever made a task that undoes an option. Until then a row waits for
+    /// its deps alone, and no pass looks further (flow 2 §7.2).
+    pub has_undos: bool,
     pub landings: Vec<LandingRecord>,
     pub stops: Vec<Stop>,
     /// Every surgery of the factory, for ever (flow 8 §7.1).
@@ -433,6 +436,9 @@ pub struct Task {
     pub evidence: Vec<EvidenceFrom>,
     /// On a fix row only: what it repairs.
     pub fix_of: Option<FixOf>,
+    /// The row that ran with a replaced ruling and whose work this one does once more
+    /// (flow 2 §7.1).
+    pub copy_of: Option<TaskId>,
     /// The rulings that the row exists for (F2-J16).
     pub rulings: Vec<RulingRef>,
     /// The rulings that a launch of the row followed: the one in force of each
@@ -1120,6 +1126,9 @@ pub struct LandingRecord {
     /// passing verdict of the core on it, on a repo that required `review`
     /// then. It is judged once and stays (F6-J32).
     pub merged_unreviewed: Option<String>,
+    /// The decisions for whose replaced option it merged when the undo of that option had
+    /// started already, or none was left. It is judged once and stays (flow 2 §7.2).
+    pub too_late_for: BTreeSet<DecisionId>,
     /// The commit of the newest completed run of each workflow on the
     /// integration branch when the core saw the merge, without a run of the
     /// merge commit itself. A run that tells whether the merge broke something
@@ -1557,6 +1566,14 @@ impl State {
     pub fn has_live_attempt(&self, task: &Task) -> bool {
         self.current_attempt(task)
             .is_some_and(|(_, attempt)| attempt.state.is_live())
+    }
+
+    /// Each pull request of the row, also one that it lost by a close. Whether the core saw
+    /// that somebody closed it and opened it again depends on when it looked, so nothing else
+    /// may depend on that.
+    pub(crate) fn prs_of<'a>(&'a self, row: &'a Task) -> impl Iterator<Item = &'a LandingRecord> {
+        let records = self.landings.iter();
+        records.filter(|record| record.task_id == row.task_id)
     }
 
     /// The pull requests of the row that somebody merged into a branch that is

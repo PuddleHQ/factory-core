@@ -86,6 +86,16 @@ pub fn drafted(id: &str, draft_no: u32, options: &[Value]) -> EventBody {
     })
 }
 
+/// `draft` with another plan to undo what it recommends.
+pub fn with_undo_plan(mut draft: EventBody, plan: &Value) -> EventBody {
+    if let EventBody::DecisionPosted(posted) = &mut draft {
+        let mut entry = serde_json::to_value(&posted.entry).expect("an entry");
+        entry["undo_plan"] = plan.clone();
+        posted.entry = serde_json::from_value(entry).expect("an entry");
+    }
+    draft
+}
+
 pub fn defaulted(id: &str, draft_no: u32, option_id: &str) -> EventBody {
     EventBody::DecisionDefaulted(DecisionDefaulted {
         decision_id: id.into(),
@@ -111,6 +121,8 @@ pub fn carried(id: &str, ruling_no: u32, option_id: &str, carried_by: CarriedBy)
         ruling_no,
         option_id: option_id.into(),
         carried_by,
+        revert_tasks: vec![],
+        copies: vec![],
     })
 }
 
