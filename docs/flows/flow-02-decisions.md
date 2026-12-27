@@ -1685,8 +1685,8 @@ The commands of §8 (`page/commands.rs`). Each one is a `POST` with a JSON objec
 | `/api/judgments/V-<n>/flag` | `reason` | |
 
 - **Both doors call the same function**, so a rule and its refusal are the same in the page and in the CLI. That also holds for
-  `key`, the idempotency key: a command that was sent at both doors with one key is recorded once. A refusal can
-  name a command of the CLI.
+  `key`, the idempotency key: a command that was sent at both doors with one key is recorded once. A refusal and
+  `goes_on` can name a command of the CLI.
 - The person is the one of the token, and never a field of the command. A field that the core does not know refuses the
   command (**judgment**, F2-J182).
 - A command that is not whole, or not there within 10 seconds, gets 400, an unknown token 401, and one that the state of the core

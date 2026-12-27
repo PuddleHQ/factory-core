@@ -5,11 +5,12 @@
 use crate::config::{OperatorActor, Page};
 use crate::operator::OperatorService;
 use axum::Router;
-use axum::extract::{Extension, Request, State};
+use axum::extract::{Extension, FromRequestParts, Path, Request, State};
 use axum::http::header::{
     ALLOW, CACHE_CONTROL, CONNECTION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, InvalidHeaderValue,
     REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
 };
+use axum::http::request::Parts;
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -110,6 +111,20 @@ impl From<tonic::Status> for Refused {
 impl IntoResponse for Refused {
     fn into_response(self) -> Response {
         refused(self.0, &self.1)
+    }
+}
+
+/// The id in the address of a request. `Path` alone refuses one that is no UTF-8 in plain
+/// text, and every refusal here is JSON.
+struct Id(String);
+
+impl FromRequestParts<Door> for Id {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, door: &Door) -> Result<Self, Refused> {
+        let id = Path::from_request_parts(parts, door).await;
+        let Path(id) = id.map_err(|why| Refused(why.status(), why.body_text()))?;
+        Ok(Self(id))
     }
 }
 

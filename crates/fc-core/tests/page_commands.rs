@@ -21,9 +21,9 @@ use fc_domain::decision::Person;
 use fc_domain::model::{Footprint, Priority, TaskKind, TaskSource};
 use fc_domain::payload::{
     DecisionAnswered, DecisionDeferred, DecisionRedraft, DecisionSteered, DecisionWithdrawn,
-    TaskCreated,
+    JudgmentFlagged, TaskCreated,
 };
-use fc_domain::{Actor, AttemptRef, DecisionId, EventBody, JobId, TaskId};
+use fc_domain::{Actor, AttemptRef, DecisionId, EventBody, JobId, JudgmentId, TaskId};
 use serde_json::{Value, json};
 
 fn at(job: u64, attempt: u32) -> AttemptRef {
@@ -69,48 +69,75 @@ async fn page() -> Page {
     page
 }
 
-#[tokio::test]
-async fn each_command_is_recorded_once_as_the_person_gave_it() {
-    let page = page().await;
-    let by = Person::User;
+fn goes_on(task: &str, decision: &str) -> String {
+    format!(
+        "{task} still looks into the proposal for {decision}, and nobody waits for that any more. \
+         To end it, run `core task drop {task} --reason <why>`"
+    )
+}
+
+/// An address, a command without its key, the event, and what else the reply says.
+type Case = (&'static str, Value, EventBody, Value);
+
+/// Every command, in an order that gives the answer and the withdrawal a task that still
+/// looks into a proposal.
+fn commands(by: Person) -> [Case; 10] {
     let id = |n: u64| DecisionId::from(format!("D-{n}").as_str());
     let text = "why not X?";
-    let commands = [
+    let steered = |n: u64| {
+        EventBody::DecisionSteered(DecisionSteered {
+            decision_id: id(n),
+            proposal: words(text),
+            by,
+        })
+    };
+    let answered = |n: u64, note: Option<&str>| {
+        EventBody::DecisionAnswered(DecisionAnswered {
+            decision_id: id(n),
+            draft_no: 1,
+            option_id: "B".into(),
+            note: note.map(words),
+            by,
+        })
+    };
+    [
         (
             "decisions/D-1/answer",
-            json!({"key": "k1", "draft_no": 1, "option_id": "B", "note": "keep it small"}),
-            EventBody::DecisionAnswered(DecisionAnswered {
-                decision_id: id(1),
-                draft_no: 1,
-                option_id: "B".into(),
-                note: Some(words("keep it small")),
-                by,
-            }),
+            json!({"draft_no": 1, "option_id": "B", "note": "keep it small"}),
+            answered(1, Some("keep it small")),
             json!({"option": "\"a title\"", "goes_on": ""}),
         ),
         (
+            "decisions/D-2/steer",
+            json!({ "proposal": text }),
+            steered(2),
+            json!({"task_id": "T-2"}),
+        ),
+        (
             "decisions/D-2/withdraw",
-            json!({"key": "k2", "reason": text}),
+            json!({ "reason": text }),
             EventBody::DecisionWithdrawn(DecisionWithdrawn {
                 decision_id: id(2),
                 reason: words(text),
                 by,
             }),
-            json!({"goes_on": ""}),
+            json!({ "goes_on": goes_on("T-2", "D-2") }),
         ),
         (
             "decisions/D-3/steer",
-            json!({"key": "k3", "proposal": text}),
-            EventBody::DecisionSteered(DecisionSteered {
-                decision_id: id(3),
-                proposal: words(text),
-                by,
-            }),
-            json!({"task_id": "T-2"}),
+            json!({ "proposal": text }),
+            steered(3),
+            json!({"task_id": "T-3"}),
+        ),
+        (
+            "decisions/D-3/answer",
+            json!({"draft_no": 1, "option_id": "B"}),
+            answered(3, None),
+            json!({ "option": "\"a title\"", "goes_on": goes_on("T-3", "D-3") }),
         ),
         (
             "decisions/D-4/defer",
-            json!({"key": "k4", "until": "T-1"}),
+            json!({"until": "T-1"}),
             EventBody::DecisionDeferred(DecisionDeferred {
                 decision_id: id(4),
                 until: TaskId(1),
@@ -120,19 +147,19 @@ async fn each_command_is_recorded_once_as_the_person_gave_it() {
         ),
         (
             "decisions/D-5/mark-fundamental",
-            json!({"key": "k5", "reason": text}),
+            json!({ "reason": text }),
             EventBody::DecisionMarkedFundamental(marked("D-5", text, by)),
             json!({}),
         ),
         (
             "decisions/D-6/mark-irreversible",
-            json!({"key": "k6", "reason": text}),
+            json!({ "reason": text }),
             EventBody::DecisionMarkedIrreversible(marked("D-6", text, by)),
             json!({}),
         ),
         (
             "decisions/D-7/redraft",
-            json!({"key": "k7"}),
+            json!({}),
             EventBody::DecisionRedraftRequested(DecisionRedraft {
                 decision_id: id(7),
                 by,
@@ -141,32 +168,55 @@ async fn each_command_is_recorded_once_as_the_person_gave_it() {
         ),
         (
             "judgments/V-1/flag",
-            json!({"key": "k8", "reason": text}),
-            flagged(1, text),
+            json!({ "reason": text }),
+            EventBody::JudgmentFlagged(JudgmentFlagged {
+                judgment_id: JudgmentId(1),
+                reason: words(text),
+                by,
+            }),
             json!({}),
         ),
+    ]
+}
+
+#[tokio::test]
+async fn each_command_is_recorded_once_as_the_person_gave_it() {
+    let people = [
+        (Person::User, Actor::User, USER_TOKEN),
+        (Person::Driver, Actor::Driver, OPERATOR_TOKEN),
     ];
+    for (by, actor, token) in people {
+        let page = page().await;
+        for (n, (path, mut command, recorded, more)) in commands(by).into_iter().enumerate() {
+            command["key"] = json!(format!("k{n}"));
+            // Whose it is comes from the token alone.
+            let mut signed = command.clone();
+            signed["by"] = json!("user");
+            let (status, refusal) = page.post(path, token, &signed).await;
+            let said = refusal["error"].as_str().unwrap();
+            assert_eq!(status, 400, "{path}: {said}");
+            assert!(said.starts_with("unknown field `by`"), "{path}: {said}");
 
-    for (n, (path, command, recorded, more)) in (1..).zip(commands) {
-        let first = page.post(path, USER_TOKEN, &command).await;
-        let again = page.post(path, USER_TOKEN, &command).await;
+            let first = page.post(path, token, &command).await;
+            let again = page.post(path, token, &command).await;
 
-        let events = page.core.events().await;
-        let key = format!("op/k{n}");
-        let mut events = events.iter();
-        let event = events.find(|event| event.idem_key.as_deref() == Some(&key));
-        let event = event.unwrap();
-        assert_eq!((event.actor.clone(), &event.body), (Actor::User, &recorded));
-        for ((status, mut reply), duplicate) in [(first, false), (again, true)] {
-            // The drafter gets the number of its event, which other passes move.
-            if path.ends_with("redraft") {
-                let job = reply.as_object_mut().unwrap().remove("job_id").unwrap();
-                assert!(job.as_str().unwrap().starts_with("J-"), "{job}");
+            let events = page.core.events().await;
+            let key = format!("op/k{n}");
+            let mut events = events.iter();
+            let event = events.find(|event| event.idem_key.as_deref() == Some(&key));
+            let event = event.unwrap_or_else(|| panic!("{path}: {first:?}"));
+            assert_eq!((&event.actor, &event.body), (&actor, &recorded));
+            for ((status, mut reply), duplicate) in [(first, false), (again, true)] {
+                // The drafter gets the number of its event, which other passes move.
+                if path.ends_with("redraft") {
+                    let job = reply.as_object_mut().unwrap().remove("job_id").unwrap();
+                    assert!(job.as_str().unwrap().starts_with("J-"), "{job}");
+                }
+                let mut expected = json!({"event_seq": event.seq, "duplicate": duplicate});
+                let more = more.as_object().unwrap().clone();
+                expected.as_object_mut().unwrap().extend(more);
+                assert_eq!((status, reply), (200, expected), "{path}");
             }
-            let mut expected = json!({"event_seq": event.seq, "duplicate": duplicate});
-            let more = more.as_object().unwrap().clone();
-            expected.as_object_mut().unwrap().extend(more);
-            assert_eq!((status, reply), (200, expected), "{path}");
         }
     }
 }
@@ -222,11 +272,10 @@ async fn the_driver_cannot_answer_for_the_user() {
 #[tokio::test]
 async fn a_command_that_is_not_whole_is_refused_and_records_nothing() {
     let page = page().await;
-    let before = page.core.events().await.len();
     let path = "decisions/D-1/answer";
     let whole = json!({"key": "k1", "draft_no": 1, "option_id": "B"});
     let error = |why: &str| json!({ "error": why });
-    let refused: [(&str, &str, Value, u16, Value); 6] = [
+    let refused: [(&str, &str, Value, u16, Value); 8] = [
         (
             path,
             "fco_of_nobody",
@@ -250,6 +299,21 @@ async fn a_command_that_is_not_whole_is_refused_and_records_nothing() {
                 "unknown field `by`, expected one of `key`, `draft_no`, `option_id`, `note` at \
                  line 1 column 5",
             ),
+        ),
+        // The same fields in their order.
+        (
+            path,
+            USER_TOKEN,
+            json!(["k1", 1, "B", ""]),
+            400,
+            error("a command is a JSON object"),
+        ),
+        (
+            "decisions/%FF/answer",
+            USER_TOKEN,
+            whole.clone(),
+            400,
+            error("Invalid URL: Invalid UTF-8 in `id`"),
         ),
         (
             "decisions/D-01/answer",
@@ -302,5 +366,5 @@ async fn a_command_that_is_not_whole_is_refused_and_records_nothing() {
     let answered = now
         .iter()
         .any(|event| matches!(event.body, EventBody::DecisionAnswered(_)));
-    assert!(now.len() >= before && !answered);
+    assert!(!answered);
 }
