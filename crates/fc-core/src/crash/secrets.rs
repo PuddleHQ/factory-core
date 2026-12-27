@@ -1071,6 +1071,8 @@ mod tests {
         let text = "\
 factory-core 0.1.0 listening on 127.0.0.1:7443
 factory-core: the boot waits for Postgres, and tries again in 30 s: postgres: error connecting to server: Connection refused (os error 111)
+factory-core: the boot begins again in 1 s: no answer from Postgres to the migration can come any more: Postgres has ended its session
+factory-core: the boot begins again in 30 s: no answer from Postgres to the read of the state can come any more: Postgres has answered no new connection for 120 s
 factory-core: postgres: db error: FATAL: password authentication failed for user \"factory\"
 factory-core: the event store failed, stopping: stored event 4711 does not decode: unknown variant `core.crash_looped`
 factory-core: the writer stopped, stopping: task 12 panicked with message \"index out of bounds: the len is 3 but the index is 7\"
@@ -1087,6 +1089,7 @@ factory-core: parsing /etc/core.toml: line 7: missing field `credentials`
 factory-core: reading the file that `token_file` names: No such file or directory (os error 2)
 factory-core: reading the file that `key_file` names: Permission denied (os error 13)
 factory-core: `gh auth token` cannot be run: No such file or directory (os error 2)
+factory-core: `gh auth token` cannot be run: no answer in 60 s
 factory-core: `gh auth token` prints nothing. Log in with `gh auth login`, or set token_file in core.toml
 factory-core: github backend http needs a [credentials] section
 factory-core: the hash of an operator token of `user` is not sha256:<hex>, as `factory-core token-hash` prints it

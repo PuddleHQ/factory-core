@@ -2,7 +2,7 @@
 //! §2.3, §3.8, §4.1, §7.4): worktree, spawn in a new process group, stream
 //! normalisation, kill with grace, bounded result resume, branch attestation.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -30,7 +30,7 @@ use crate::config::Config;
 use crate::cred::Creds;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
 use crate::mcp::{self, Desk};
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, Runtimes};
 use crate::sample::Sampler;
 use crate::spool::Outbox;
 use crate::stream::{Out, StreamParser, Verdict, verdict};
@@ -156,7 +156,7 @@ pub struct Ctx {
     pub ledger: Ledger,
     pub creds: Arc<Creds>,
     pub briefs: Arc<Desk>,
-    pub runtimes: BTreeMap<String, Arc<dyn Runtime>>,
+    pub runtimes: Runtimes,
     pub live: Mutex<HashMap<AttemptKey, mpsc::UnboundedSender<Control>>>,
     /// Held while an attempt ends: from its terminal message entering the
     /// spool until its record says `Ended`.
@@ -326,12 +326,7 @@ enum End {
 )]
 async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Controls) -> End {
     let key = rec.key.clone();
-    let Some(rt) = ctx
-        .runtimes
-        .get(&assign.runtime)
-        .filter(|r| r.info().available)
-        .cloned()
-    else {
+    let Some(rt) = ctx.runtimes.available(&assign.runtime) else {
         return End::Rejected(
             Reason::RuntimeUnavailable,
             format!("runtime `{}` is not available", assign.runtime),

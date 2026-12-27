@@ -4,7 +4,6 @@
 //! whole process and for every child it starts, so this test has a binary to
 //! itself, under `cargo test` as under nextest.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +12,7 @@ use fc_daemon::config::Config;
 use fc_daemon::cred::Creds;
 use fc_daemon::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
 use fc_daemon::mcp::Desk;
+use fc_daemon::runtime::Runtimes;
 use fc_daemon::spool::{Outbox, Spool};
 use fc_proto::hostlink::v1::{Accept, Cause, daemon_msg::Body};
 use tokio::signal::unix::{SignalKind, signal};
@@ -45,7 +45,7 @@ mirror_root = "{d}/mirrors"
         ledger: Ledger::open(&cfg.state_dir).unwrap(),
         creds: Creds::new(outbox.clone()),
         briefs: Arc::new(Desk::new(outbox.clone(), "boot-t")),
-        runtimes: BTreeMap::new(),
+        runtimes: Runtimes::default(),
         live: std::sync::Mutex::default(),
         ending: std::sync::Mutex::default(),
         procs: Procs::default(),

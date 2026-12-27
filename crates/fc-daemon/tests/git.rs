@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{LOG_IN, git, web_remote};
+use fc_daemon::attempt::marker;
 use fc_daemon::config::Config;
 use fc_daemon::git::{self, keep_reason, mirror_path, remove, worktree_path};
 use fc_daemon::ledger::{AttemptKey, Placed};
@@ -328,7 +329,7 @@ async fn a_repo_that_cannot_be_cloned_is_an_error_naming_the_clone() {
             "git -c credential.helper= -c credential.helper=!true clone --bare {repo} {mirror} in {root}: \
              fatal: repository '{repo}' does not exist",
             repo = wt.repo,
-            mirror = mirror.display(),
+            mirror = mirror.with_extension("half").display(),
             root = rig.dir.path().join("mirrors").display()
         )
     );
@@ -2048,6 +2049,301 @@ async fn a_judged_head_is_placed_under_a_work_root_that_is_a_link() {
 
     assert!(real.join("J-1/a1/head/NEWS").exists());
     assert!(!real.join("J-1/a1/left").exists());
+}
+
+/// F5-J159. The clock is paused once the remote has the request, and goes on when
+/// nothing else can.
+#[tokio::test]
+async fn a_clone_from_a_remote_that_says_nothing_is_ended_and_the_next_one_begins_anew() {
+    let mut rig = Rig::new();
+    let (url, requests) = web_remote(None);
+    rig.cfg.repo_url_template.clone_from(&url);
+    let wt = Worktree {
+        repo: "acme/api".into(),
+        ..rig.wt("T-1", "")
+    };
+    let marker = marker(&rig.cfg, &job_key("T-1"));
+    let begun = || {
+        let begun = !requests.lock().unwrap().is_empty();
+        // The next daemon finds a clone that outlives this one by it.
+        assert!(!begun || environments_of(&url).iter().all(|e| e.contains(&marker)));
+        begun
+    };
+    let (error, waited) = standing_still(refused(&rig, "T-1", &wt), begun).await;
+
+    assert!((230..=280).contains(&waited), "{waited}");
+    assert!(error.starts_with("git -c credential.helper="), "{error}");
+    let end = ": ended, because it stood still for 240s";
+    assert!(error.ends_with(end), "{error}");
+    assert_eq!(processes_that_name(&url), Vec::<String>::new());
+
+    rig.cfg.repo_url_template = rig.remote.display().to_string();
+    let placed = prepare(&rig.cfg, HELPER, &job_key("T-1"), &wt).await;
+    assert_eq!(placed.unwrap().base_sha, rig.base_sha);
+}
+
+/// What `call` gives, and the seconds from the moment that `begun` holds. The clock is
+/// paused then, and goes on when nothing else can.
+async fn standing_still<T>(call: impl Future<Output = T>, begun: impl Fn() -> bool) -> (T, u64) {
+    let pause = async {
+        while !begun() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::pause();
+        tokio::time::Instant::now()
+    };
+    let (out, from) = tokio::join!(call, pause);
+    let waited = from.elapsed().as_secs();
+    tokio::time::resume();
+    (out, waited)
+}
+
+/// The environment of each process with `text` in its command line. There is one at
+/// least.
+fn environments_of(text: &str) -> Vec<String> {
+    let text_of = |file: PathBuf| {
+        let text = std::fs::read(file).unwrap_or_default();
+        String::from_utf8_lossy(&text).replace('\0', " ")
+    };
+    let of: Vec<String> = std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter(|p| text_of(p.path().join("cmdline")).contains(text))
+        .map(|p| text_of(p.path().join("environ")))
+        .filter(|environment| !environment.is_empty())
+        .collect();
+    assert_ne!(of, Vec::<String>::new());
+    of
+}
+
+fn executable(file: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(file, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The files that a git made and that keep every later one out.
+fn lock_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if entry.path().is_dir() {
+            found.extend(lock_files(&entry.path()));
+        } else if entry.path().extension().is_some_and(|e| e == "lock") {
+            found.push(entry.path());
+        }
+    }
+    found
+}
+
+/// A fetch that has its refs locked, and a hook that never ends.
+#[tokio::test]
+async fn a_git_that_is_ended_leaves_no_lock_in_the_mirror() {
+    let rig = Rig::new();
+    rig.place("T-1", 1, "").await;
+    let head = rig.push("main", "NEWS");
+    let hook = rig.mirror().join("hooks/reference-transaction");
+    executable(&hook, "[ \"$1\" != prepared ] || exec sleep 1000");
+    let locked = || !lock_files(&rig.mirror().join("refs")).is_empty();
+
+    let wt = rig.wt("T-2", "");
+    let (error, _) = standing_still(refused(&rig, "T-2", &wt), locked).await;
+
+    assert!(error.ends_with("it stood still for 240s"), "{error}");
+    assert!(error.contains(" fetch --prune origin in "), "{error}");
+    assert_eq!(lock_files(&rig.mirror()), Vec::<PathBuf>::new());
+    std::fs::remove_file(hook).unwrap();
+    assert_eq!(rig.place("T-2", 1, "").await.base_sha, head);
+}
+
+/// The core never hears of its path, so no cleanup would come for it.
+#[tokio::test]
+async fn a_worktree_whose_checkout_is_ended_is_gone() {
+    let rig = Rig::new();
+    rig.place("T-1", 1, "").await;
+    let mirror = rig.mirror();
+    let begun = rig.dir.path().join("begun");
+    let hangs = format!("touch {}; exec sleep 1000", begun.display());
+    let hook = mirror.join("hooks/post-checkout");
+    let of_t2 = mirror.join("worktrees/a11");
+
+    // Once with all of its files, and once with a part of them.
+    executable(&hook, &hangs);
+    let wt = rig.wt("T-2", "");
+    let (error, _) = standing_still(refused(&rig, "T-2", &wt), || begun.exists()).await;
+    assert!(error.contains("git worktree add -B task/T-2 "), "{error}");
+    assert!(error.ends_with("it stood still for 240s"), "{error}");
+    assert!(!of_t2.exists());
+
+    std::fs::remove_file(hook).unwrap();
+    std::fs::remove_file(&begun).unwrap();
+    std::fs::write(mirror.join("info/attributes"), "* filter=slow\n").unwrap();
+    git(&mirror, &["config", "filter.slow.smudge", &hangs]);
+    let (error, _) = standing_still(refused(&rig, "T-2", &wt), || begun.exists()).await;
+    assert!(error.contains("git worktree add -B task/T-2 "), "{error}");
+    assert!(!of_t2.exists());
+
+    git(&mirror, &["config", "--unset", "filter.slow.smudge"]);
+    assert_eq!(
+        rig.place("T-2", 1, "").await,
+        placed(&rig, "T-2", 1, &rig.base_sha)
+    );
+}
+
+/// The placement says why it failed, and not why the rest of it is still there.
+#[tokio::test]
+async fn a_failed_checkout_that_cannot_be_removed_is_replaced_by_the_next_one() {
+    let rig = Rig::new();
+    rig.place("T-1", 1, "").await;
+    let hook = rig.mirror().join("hooks/post-checkout");
+    executable(&hook, "chmod 500 ..; echo no >&2; exit 1");
+    let wt = rig.wt("T-2", "");
+
+    let error = prepare(&rig.cfg, HELPER, &job_key("T-2"), &wt).await;
+
+    let error = format!("{:#}", error.unwrap_err());
+    assert!(error.contains("git worktree add -B task/T-2 "), "{error}");
+    let left = worktree_path(&rig.cfg, "T-2", 1);
+    assert!(left.exists());
+    let task_dir = left.parent().unwrap();
+    let writable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(task_dir, writable).unwrap();
+    std::fs::remove_file(hook).unwrap();
+    assert_eq!(
+        rig.place("T-2", 1, "").await,
+        placed(&rig, "T-2", 1, &rig.base_sha)
+    );
+}
+
+/// The deletion of many files on a slow disk moves no byte and needs next to no CPU. Here
+/// a filter makes the removal wait.
+#[tokio::test]
+async fn a_removal_that_seems_to_stand_still_is_not_ended() {
+    let rig = Rig::new();
+    let placed = rig.place("T-1", 1, "").await;
+    let begun = rig.dir.path().join("begun");
+    let slow = format!("touch {}; sleep 5; cat", begun.display());
+    let mirror = rig.mirror();
+    std::fs::write(mirror.join("info/attributes"), "* filter=slow\n").unwrap();
+    git(&mirror, &["config", "filter.slow.clean", &slow]);
+    // Git reads a file again whose time has changed.
+    let readme = std::fs::File::options()
+        .append(true)
+        .open(placed.worktree.join("README"))
+        .unwrap();
+    readme.set_modified(std::time::UNIX_EPOCH).unwrap();
+
+    let repo = rig.wt("T-1", "").repo;
+    let removal = remove(&rig.cfg, &repo, &placed.worktree, "task/T-1");
+    let (removed, _) = standing_still(removal, || begun.exists()).await;
+
+    removed.unwrap();
+    assert!(!placed.worktree.exists());
+}
+
+/// What a clone leaves that was killed, by this version and by the one before it, which
+/// cloned into the mirror itself.
+#[tokio::test]
+async fn the_rest_of_a_clone_that_was_cut_off_is_replaced() {
+    let rig = Rig::new();
+    let mirror = rig.mirror();
+    std::fs::create_dir_all(mirror.join("objects/pack")).unwrap();
+    std::fs::write(mirror.join("config.lock"), "").unwrap();
+    let half = mirror.with_extension("half");
+    std::fs::create_dir_all(half.join("objects")).unwrap();
+    assert_eq!(rig.place("T-1", 1, "").await.base_sha, rig.base_sha);
+    assert!(!half.exists());
+
+    let rig = Rig::new();
+    let mirror = rig.mirror();
+    git(
+        rig.dir.path(),
+        &["init", "-q", "--bare", &mirror.to_string_lossy()],
+    );
+    git(
+        &mirror,
+        &["config", "remote.origin.url", &rig.remote.to_string_lossy()],
+    );
+    assert_eq!(rig.place("T-1", 1, "").await.base_sha, rig.base_sha);
+}
+
+#[tokio::test]
+async fn a_broken_mirror_with_more_than_a_clone_in_it_is_left_alone() {
+    let rig = Rig::new();
+    rig.place("T-1", 1, "").await;
+    let mirror = rig.mirror();
+    std::fs::remove_file(mirror.join("HEAD")).unwrap();
+
+    let error = refused(&rig, "T-2", &rig.wt("T-2", "")).await;
+
+    let why = format!(
+        "the mirror {} is not whole, and no clone makes the \"worktrees\" in it: save what you \
+         need of it and remove the folder",
+        mirror.display()
+    );
+    assert_eq!(error, why);
+    assert!(mirror.join("worktrees/a1").exists());
+}
+
+/// An error goes to the core, which records it for good.
+#[tokio::test]
+async fn no_error_shows_the_login_in_the_url_of_a_remote() {
+    let mut rig = Rig::new();
+    let (url, _) = web_remote(Some(LOG_IN));
+    rig.cfg.repo_url_template = url.replace("http://", "http://robot:hunt@er2@");
+    let clone = Worktree {
+        repo: "acme/api".into(),
+        ..rig.wt("T-1", "")
+    };
+    let judged = Worktree {
+        repo: "acme/api".into(),
+        ..judged(&rig, "J-1", &rig.base_sha)
+    };
+
+    for (job, wt, command) in [
+        ("T-1", clone, "clone --bare"),
+        ("J-1", judged, "--no-auto-maintenance"),
+    ] {
+        let error = refused(&rig, job, &wt).await;
+        assert!(error.contains(&format!("{command} {url} ")), "{error}");
+        assert!(
+            !error.contains("robot") && !error.contains("er2"),
+            "{error}"
+        );
+    }
+}
+
+/// Such as the window of a desktop, which waits for a person. A run can also write
+/// one into the config of the mirror.
+#[tokio::test]
+async fn git_asks_nobody_for_a_password() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new();
+    let (url, _) = web_remote(Some(LOG_IN));
+    let mirror = mirror_path(&rig.cfg, &url);
+    std::fs::create_dir_all(&rig.cfg.mirror_root).unwrap();
+    let (from, to) = (rig.remote.to_string_lossy(), mirror.to_string_lossy());
+    git(rig.dir.path(), &["clone", "-q", "--bare", &from, &to]);
+    git(&mirror, &["remote", "set-url", "origin", &url]);
+    let refspec = "+refs/heads/*:refs/remotes/origin/*";
+    git(&mirror, &["config", "remote.origin.fetch", refspec]);
+    let window = rig.dir.path().join("window");
+    let asked = rig.dir.path().join("asked");
+    let script = format!("#!/bin/sh\ntouch {}\n", asked.display());
+    std::fs::write(&window, script).unwrap();
+    std::fs::set_permissions(&window, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &mirror,
+        &["config", "core.askPass", &window.to_string_lossy()],
+    );
+    let wt = Worktree {
+        repo: url,
+        ..rig.wt("T-1", "")
+    };
+
+    let error = refused(&rig, "T-1", &wt).await;
+
+    assert!(!asked.exists(), "{error}");
+    assert!(error.contains("terminal prompts disabled"), "{error}");
 }
 
 /// The error of a git command that runs `script`, after the words that name

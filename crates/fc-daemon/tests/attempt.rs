@@ -175,7 +175,7 @@ bin = "{FAKE}"
             ledger: Ledger::open(&cfg.state_dir).unwrap(),
             creds: Creds::new(outbox.clone()),
             briefs: Arc::new(Desk::new(outbox, "boot-t")),
-            runtimes,
+            runtimes: runtimes.into(),
             live: std::sync::Mutex::default(),
             ending: std::sync::Mutex::default(),
             procs,
@@ -439,7 +439,7 @@ async fn a_repo_that_cannot_be_cloned_is_rejected_as_a_worktree_failure() {
         helper =
             fc_daemon::git::helper_command(&rig.ctx.exe, &rig.ctx.cfg.cred_socket(), &key("A2-1")),
         repo = repo.display(),
-        mirror = mirror.display(),
+        mirror = mirror.with_extension("half").display(),
         root = rig.dir.path().join("mirrors").display(),
     );
     assert_eq!(

@@ -2,18 +2,32 @@
 //! stream-json, so they differ only in the process they start; the stream
 //! parser (`stream`) and the supervisor (`attempt`) are shared.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::Context;
 use fc_proto::hostlink::v1::{Assign, RuntimeInfo, Worktree};
 use tokio::process::Command;
+use tokio::sync::Notify;
 
+use crate::command::output_within;
 use crate::config::RuntimeConfig;
 
 /// The oldest `claude` the adapter runs (J103: the documented
 /// `system/api_retry` `usage_limit` event).
 pub const CLAUDE_MIN_VERSION: (u32, u32, u32) = (2, 1, 348);
+
+/// How long `claude --version` and `mise which claude` may take. Without an answer the
+/// daemon has no such runtime, until it asks again ([`Runtimes::keep_asking`]).
+pub const CLAUDE_WITHIN: Duration = Duration::from_secs(60);
+
+/// How long the daemon waits before it asks again, when no session begins meanwhile.
+pub const ASK_AGAIN: Duration = Duration::from_mins(5);
+
+const CLAUDE_CLI: &str = "claude-cli";
 
 /// The turn cap of the bounded result resume (§7.4).
 pub const RESUME_MAX_TURNS: u32 = 3;
@@ -37,6 +51,66 @@ pub trait Runtime: Send + Sync {
     fn env(&self) -> Vec<(&'static str, OsString)>;
 }
 
+/// The runtimes of the host by their names, as the daemon found them last.
+#[derive(Default)]
+pub struct Runtimes {
+    found: Mutex<BTreeMap<String, Arc<dyn Runtime>>>,
+    session: Notify,
+}
+
+impl From<BTreeMap<String, Arc<dyn Runtime>>> for Runtimes {
+    fn from(found: BTreeMap<String, Arc<dyn Runtime>>) -> Self {
+        Self {
+            found: Mutex::new(found),
+            session: Notify::new(),
+        }
+    }
+}
+
+impl Runtimes {
+    fn found(&self) -> MutexGuard<'_, BTreeMap<String, Arc<dyn Runtime>>> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The runtime `name`, when it can start a run.
+    #[must_use]
+    pub fn available(&self, name: &str) -> Option<Arc<dyn Runtime>> {
+        let found = self.found().get(name).cloned();
+        found.filter(|runtime| runtime.info().available)
+    }
+
+    #[must_use]
+    pub fn infos(&self) -> Vec<RuntimeInfo> {
+        self.found().values().map(|r| r.info().clone()).collect()
+    }
+
+    /// A session with the core has begun, so what is missing is looked for again.
+    pub fn session_begins(&self) {
+        self.session.notify_waiters();
+    }
+
+    /// Waits until it is time to look again for what is missing.
+    pub async fn time_to_ask(&self, every: Duration) {
+        tokio::time::timeout(every, self.session.notified())
+            .await
+            .ok();
+    }
+
+    /// Looks for `claude` again until it is available: at each new session, and `every`
+    /// so often. It can have been slow once, on a busy host, or come later. The next
+    /// heartbeat tells the core.
+    pub async fn keep_asking(&self, cfg: &RuntimeConfig, every: Duration) {
+        while self.available(CLAUDE_CLI).is_none() {
+            self.time_to_ask(every).await;
+            let claude = ClaudeCli::detect(cfg, CLAUDE_WITHIN).await;
+            if !self.infos().contains(claude.info()) {
+                crate::log(&format!("runtime {CLAUDE_CLI}: {:?}", claude.info()));
+                self.found().insert(CLAUDE_CLI.to_owned(), Arc::new(claude));
+            }
+        }
+    }
+}
+
 pub struct ClaudeCli {
     bin: PathBuf,
     info: RuntimeInfo,
@@ -44,31 +118,35 @@ pub struct ClaudeCli {
 
 impl ClaudeCli {
     /// Resolves the binary once and asks it for its version (F5-J7: no auth
-    /// probe). Unavailable when missing or older than 2.1.348.
-    #[must_use]
-    pub fn detect(cfg: &RuntimeConfig) -> Self {
+    /// probe). Unavailable when missing, older than 2.1.348, or silent for `limit`.
+    pub async fn detect(cfg: &RuntimeConfig, limit: Duration) -> Self {
         let unavailable = |detail: String| RuntimeInfo {
-            runtime: "claude-cli".to_owned(),
+            runtime: CLAUDE_CLI.to_owned(),
             slots: cfg.slots,
             probe_detail: detail,
             // `available` defaults to false.
             ..RuntimeInfo::default()
         };
-        let Some(bin) = resolve_claude(cfg.bin.as_deref()) else {
-            return Self {
-                bin: PathBuf::new(),
-                info: unavailable("claude not found".to_owned()),
-            };
+        let bin = match resolve_claude(cfg.bin.as_deref(), limit).await {
+            Ok(bin) => bin,
+            Err(why) => {
+                return Self {
+                    bin: PathBuf::new(),
+                    info: unavailable(why),
+                };
+            }
         };
-        let version = std::process::Command::new(&bin)
-            .arg("--version")
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-            .unwrap_or_default();
+        let asked = output_within(Command::new(&bin).arg("--version"), limit).await;
+        let version = match asked {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+            Err(why) => {
+                let info = unavailable(format!("{} --version: {why:#}", bin.display()));
+                return Self { bin, info };
+            }
+        };
         let info = match parse_version(&version) {
             Some(v) if v >= CLAUDE_MIN_VERSION => RuntimeInfo {
-                runtime: "claude-cli".to_owned(),
+                runtime: CLAUDE_CLI.to_owned(),
                 version: format!("{}.{}.{}", v.0, v.1, v.2),
                 available: true,
                 slots: cfg.slots,
@@ -284,25 +362,28 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// The real `claude` binary: the configured path or the first on `PATH`,
-/// with symlinks resolved and a mise shim replaced by `mise which claude`.
-#[must_use]
-pub fn resolve_claude(configured: Option<&Path>) -> Option<PathBuf> {
-    let found = match configured {
-        Some(p) => p.to_owned(),
-        None => std::env::split_paths(&std::env::var_os("PATH")?)
+/// with symlinks resolved and a mise shim replaced by `mise which claude`, which
+/// may take `limit`.
+///
+/// # Errors
+///
+/// Why there is none, for the core.
+pub async fn resolve_claude(configured: Option<&Path>, limit: Duration) -> Result<PathBuf, String> {
+    let on_path = || {
+        std::env::split_paths(&std::env::var_os("PATH")?)
             .map(|d| d.join("claude"))
-            .find(|p| p.is_file())?,
+            .find(|p| p.is_file())
     };
-    let real = std::fs::canonicalize(&found).ok()?;
+    let found = configured.map(Path::to_owned).or_else(on_path);
+    let real = found.and_then(|found| Some((std::fs::canonicalize(&found).ok()?, found)));
+    let (real, found) = real.ok_or("claude not found")?;
     let is_shim = real.file_name().is_some_and(|n| n == "mise")
         || found.components().any(|c| c.as_os_str() == "shims");
     if !is_shim {
-        return Some(real);
+        return Ok(real);
     }
-    let out = std::process::Command::new("mise")
-        .args(["which", "claude"])
-        .output()
-        .ok()?;
+    let out = output_within(Command::new("mise").args(["which", "claude"]), limit).await;
+    let out = out.map_err(|why| format!("claude not found: mise which claude: {why:#}"))?;
     let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    std::fs::canonicalize(path).ok()
+    std::fs::canonicalize(path).map_err(|_| "claude not found".to_owned())
 }

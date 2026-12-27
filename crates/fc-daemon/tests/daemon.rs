@@ -17,6 +17,57 @@ use serde_json::{Value, json};
 
 // ---------- the tests ----------
 
+/// Flow 8 §3. The daemon does not wait for long without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_git_that_takes_long_is_named_in_the_log_and_goes_on() {
+    let mut core = Core::start().await;
+    let fake = env!("CARGO_BIN_EXE_fc-fake-runtime");
+    let host = Host::with_top_config(
+        &core,
+        "repo_url_template = \"https://robot:hunter2@git.example/{repo}.git\"\n",
+        &format!("[runtimes.fake]\nbin = \"{fake}\"\n"),
+    );
+    let real = Command::new("sh").args(["-c", "command -v git"]).output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *' clone '*) sleep 12;; esac\n\
+         exec {} -c 'url.{}.insteadOf=https://robot:hunter2@git.example/acme/api.git' \"$@\"\n",
+        real.trim(),
+        host.remote.display()
+    );
+    let bin = host.dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("git"), script).unwrap();
+    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(bin.join("git"), executable).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let _daemon = Daemon(host.spawn_daemon_in(1, &[("PATH", Path::new(&path))]));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+
+    let steps = json!({"steps": [init("sess-1"), result(&json!({"outcome": "finish"}))]});
+    let mut assign = host.assign("J-1", "T-1", &steps);
+    if let core_msg::Body::Assign(assign) = &mut assign {
+        assign.worktree.as_mut().unwrap().repo = "acme/api".into();
+    }
+    link.send(1, assign).await;
+    let ran = link.until(is_terminal).await;
+    assert_eq!(shapes(&ran).last().unwrap(), "result J-1", "{ran:?}");
+
+    let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
+    let slow: Vec<&str> = log.lines().filter(|l| l.contains("still runs")).collect();
+    let [slow] = &slow[..] else {
+        panic!("{log}");
+    };
+    assert!(
+        slow.contains("] still runs after 10s: git -c credential"),
+        "{slow}"
+    );
+    let url = " clone --bare https://git.example/acme/api.git ";
+    assert!(slow.contains(url), "{slow}");
+    assert!(!log.contains("hunter2"), "{log}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,

@@ -25,7 +25,7 @@ use crate::attempt::{self, Control, Ctx, Procs};
 use crate::config::Config;
 use crate::cred::Creds;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase};
-use crate::runtime::{ClaudeCli, Fake, Runtime};
+use crate::runtime::{ASK_AGAIN, CLAUDE_WITHIN, ClaudeCli, Fake, Runtime};
 use crate::spool::{Outbox, Spool};
 use crate::stream::cause_of_kill_reason;
 use crate::{beside, git, host, kill, probe, wire};
@@ -41,6 +41,23 @@ pub const PROTOCOL_MINOR: u32 = 4;
 /// KILL, which carries none (F5-J14).
 const DEFAULT_GRACE: Duration = Duration::from_secs(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// How long the core may say nothing. It acks each heartbeat, so a silent one
+/// stands still or the connection is lost. This is the core's `knobs::HOST_LOST`,
+/// which a test ties to it: by then the core has given up the runs of this host,
+/// and a new `Register` ends none that it still wants (F5-J160).
+pub const CORE_SILENT: Duration = Duration::from_mins(10);
+
+/// What the core says to `call`, or an error after `CORE_SILENT`.
+async fn heard<T>(
+    call: &str,
+    answer: impl Future<Output = Result<T, tonic::Status>>,
+) -> anyhow::Result<T> {
+    match tokio::time::timeout(CORE_SILENT, answer).await {
+        Ok(answer) => Ok(answer?),
+        Err(_) => bail!("the core said nothing for {CORE_SILENT:?}, at {call}"),
+    }
+}
 
 pub struct Daemon {
     ctx: Arc<Ctx>,
@@ -73,7 +90,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let mut runtimes: BTreeMap<String, Arc<dyn Runtime>> = BTreeMap::new();
     for (name, rc) in cfg.runtimes.iter().filter(|(_, rc)| rc.enabled) {
         let rt: Arc<dyn Runtime> = match name.as_str() {
-            "claude-cli" => Arc::new(ClaudeCli::detect(rc)),
+            "claude-cli" => Arc::new(ClaudeCli::detect(rc, CLAUDE_WITHIN).await),
             _ => Arc::new(Fake::new(rc)?),
         };
         crate::log(&format!("runtime {name}: {:?}", rt.info()));
@@ -90,7 +107,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             ledger,
             creds: creds.clone(),
             briefs: briefs.clone(),
-            runtimes,
+            runtimes: runtimes.into(),
             live: Mutex::default(),
             ending: Mutex::default(),
             procs: Procs::default(),
@@ -118,6 +135,13 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         };
         if let Err(e) = briefs.serve(&socket, live).await {
             crate::log(&format!("mcp socket: {e}"));
+        }
+    });
+    let ctx = daemon.ctx.clone();
+    tokio::spawn(async move {
+        let claude = ctx.cfg.runtimes.get("claude-cli").filter(|rc| rc.enabled);
+        if let Some(claude) = claude {
+            ctx.runtimes.keep_asking(claude, ASK_AGAIN).await;
         }
     });
     let flushing = outbox.clone();
@@ -172,10 +196,9 @@ impl Daemon {
         let tls = ClientTlsConfig::new()
             .ca_certificate(Certificate::from_pem(ca))
             .domain_name(cfg.tls_domain());
-        Ok(Endpoint::from_shared(cfg.core_url.clone())?
-            .tls_config(tls)?
-            .connect()
-            .await?)
+        let endpoint = Endpoint::from_shared(cfg.core_url.clone())?.tls_config(tls)?;
+        let connected = fc_proto::link::connect(&endpoint).await;
+        connected.map_err(anyhow::Error::msg)
     }
 
     fn authed<T>(&self, msg: T) -> anyhow::Result<tonic::Request<T>> {
@@ -237,12 +260,7 @@ impl Daemon {
                 load_ceiling_pct: cfg.load_ceiling_pct,
                 max_jobs: cfg.max_jobs,
             }),
-            runtimes: self
-                .ctx
-                .runtimes
-                .values()
-                .map(|r| r.info().clone())
-                .collect(),
+            runtimes: self.ctx.runtimes.infos(),
             running,
             spool,
             last_cmd_seq_applied: self.last_cmd_seq.load(Ordering::SeqCst),
@@ -252,21 +270,29 @@ impl Daemon {
 
     /// One Register + Link session; returns when the stream ends.
     async fn session(self: Arc<Self>, backoff: &mut Duration) -> anyhow::Result<()> {
-        let mut client = HostLinkClient::new(self.connect().await?)
-            .max_decoding_message_size(fc_proto::link::MESSAGE_MAX);
-        let reply = client
-            .register(self.authed(self.register_request()?)?)
-            .await?
-            .into_inner();
+        let core = self.connect().await?;
+        self.session_on(core, backoff).await
+    }
+
+    async fn session_on(
+        self: Arc<Self>,
+        core: Channel,
+        backoff: &mut Duration,
+    ) -> anyhow::Result<()> {
+        let mut client =
+            HostLinkClient::new(core).max_decoding_message_size(fc_proto::link::MESSAGE_MAX);
+        let register = client.register(self.authed(self.register_request()?)?);
+        let reply = heard("Register", register).await?.into_inner();
         *backoff = Duration::from_secs(1);
         crate::log(&format!("registered, epoch {}", reply.session_epoch));
+        self.ctx.runtimes.session_begins();
         self.on_register(&reply)?;
 
         let (tx, rx) = mpsc::channel(256);
         let mut req = self.authed(ReceiverStream::new(rx))?;
         req.metadata_mut()
             .insert("x-session-epoch", MetadataValue::from(reply.session_epoch));
-        let mut inbound = client.link(req).await?.into_inner();
+        let mut inbound = heard("Link", client.link(req)).await?.into_inner();
 
         let acked: HashMap<String, u64> = reply
             .acked
@@ -283,18 +309,13 @@ impl Daemon {
                 tick.tick().await;
                 beating.ctx.send(Body::Heartbeat(Heartbeat {
                     load: Some(host::load(&beating.ctx.cfg.work_root)),
-                    runtimes: beating
-                        .ctx
-                        .runtimes
-                        .values()
-                        .map(|r| r.info().clone())
-                        .collect(),
+                    runtimes: beating.ctx.runtimes.infos(),
                 }));
             }
         });
         let result = async {
             loop {
-                match inbound.message().await? {
+                match heard("the stream", inbound.message()).await? {
                     Some(msg) => self.on_core_msg(msg)?,
                     None => return Ok(()),
                 }
@@ -739,6 +760,105 @@ async fn keep_reason(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use crate::mcp::Desk;
+    use crate::runtime::Runtimes;
+    use fc_proto::hostlink::v1::host_link_server::{HostLink, HostLinkServer};
+    use tokio_stream::StreamExt as _;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_core_that_says_nothing_for_10_min_is_given_up() {
+        let start = tokio::time::Instant::now();
+        let error = heard("Register", std::future::pending::<Result<(), _>>()).await;
+        assert_eq!(start.elapsed().as_secs(), 600);
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "the core said nothing for 600s, at Register"
+        );
+        let refused = async { Err::<(), _>(tonic::Status::unavailable("down")) };
+        let error = heard("Register", refused).await.unwrap_err();
+        assert!(error.to_string().contains("down"), "{error}");
+        assert_eq!(heard("Link", async { Ok(7) }).await.unwrap(), 7);
+    }
+
+    /// A core that takes a `Register`, answers it when `answers`, and then says one
+    /// thing on the stream and nothing more.
+    struct Silent {
+        answers: bool,
+    }
+
+    #[tonic::codegen::async_trait]
+    impl HostLink for Silent {
+        async fn register(
+            &self,
+            _: tonic::Request<RegisterRequest>,
+        ) -> Result<tonic::Response<RegisterReply>, tonic::Status> {
+            if !self.answers {
+                std::future::pending::<()>().await;
+            }
+            let heartbeat_s = 3600;
+            Ok(tonic::Response::new(RegisterReply {
+                heartbeat_s,
+                ..RegisterReply::default()
+            }))
+        }
+
+        type LinkStream = std::pin::Pin<
+            Box<dyn tokio_stream::Stream<Item = Result<CoreMsg, tonic::Status>> + Send>,
+        >;
+
+        async fn link(
+            &self,
+            _: tonic::Request<tonic::Streaming<fc_proto::hostlink::v1::DaemonMsg>>,
+        ) -> Result<tonic::Response<Self::LinkStream>, tonic::Status> {
+            let one = tokio_stream::once(Ok(CoreMsg::default()));
+            let never = tokio_stream::pending();
+            Ok(tonic::Response::new(Box::pin(one.chain(never))))
+        }
+    }
+
+    /// How a session with a silent core ends, and after how many seconds.
+    async fn session_with(core: Silent) -> (String, u64) {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = unlinked(dir.path());
+        let daemon = Arc::new(Daemon {
+            boot_id: "boot-t".into(),
+            token: "t".into(),
+            last_cmd_seq: AtomicU64::new(0),
+            probe_started: AtomicBool::new(false),
+            tmux: Arc::new(probe::Tmux::new(ctx.cfg.tmux_socket())),
+            ctx,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tonic::transport::Server::builder().add_service(HostLinkServer::new(core));
+        let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+        tokio::spawn(server.serve_with_incoming(incoming));
+        let channel = Endpoint::from_shared(url).unwrap().connect().await.unwrap();
+        let start = tokio::time::Instant::now();
+
+        let mut backoff = Duration::ZERO;
+        let ended = daemon.session_on(channel, &mut backoff).await;
+
+        (ended.unwrap_err().to_string(), start.elapsed().as_secs())
+    }
+
+    /// The clock is paused, and goes on when nothing else can.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_ends_when_the_core_says_nothing_at_any_point_of_it() {
+        assert_eq!(
+            session_with(Silent { answers: false }).await,
+            (
+                "the core said nothing for 600s, at Register".to_owned(),
+                600
+            )
+        );
+        assert_eq!(
+            session_with(Silent { answers: true }).await,
+            (
+                "the core said nothing for 600s, at the stream".to_owned(),
+                600
+            )
+        );
+    }
 
     #[test]
     fn the_reconnect_wait_doubles_up_to_thirty_seconds() {
@@ -786,7 +906,7 @@ mod tests {
             ledger: Ledger::open(&cfg.state_dir).unwrap(),
             creds: Creds::new(outbox.clone()),
             briefs: Arc::new(Desk::new(outbox, "boot-t")),
-            runtimes: BTreeMap::new(),
+            runtimes: Runtimes::default(),
             live: Mutex::default(),
             ending: Mutex::default(),
             procs: Procs::default(),

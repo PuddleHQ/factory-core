@@ -12,10 +12,10 @@ mod common;
 
 use common::daemon::StubDaemon;
 use common::*;
-use fc_core::boot::{connect, retry_after};
+use fc_core::boot::{connect, load, retry_after};
 use fc_domain::model::Cause;
-use fc_domain::{Event, EventBody};
-use fc_testkit::TestServer;
+use fc_domain::{Event, EventBody, State};
+use fc_testkit::{Cut, Lost, TestServer};
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
@@ -238,6 +238,50 @@ async fn a_server_that_takes_the_connection_and_says_nothing_is_tried_again() {
     assert!(waited.is_err(), "it waits for as long as it takes");
     let calls = calls.load(Ordering::Relaxed);
     assert!((80..=100).contains(&calls), "{calls} tries in an hour");
+}
+
+/// F8-J25. A proxy hides from a boot that Postgres has lost its connection.
+/// Returns what the boot gives, for each request at which that happens.
+async fn boot_that_loses_its_connection_at(at: u32) -> (bool, usize) {
+    let db = fc_testkit::test_db().await;
+    let cut = Cut::new(&db.url, at, Lost::Unseen);
+    let (store, state) = load(&cut.url).await.unwrap();
+    assert_eq!(state, State::default(), "{at}");
+    drop(store);
+    (
+        cut.happened(),
+        db.store().await.load_events().await.unwrap().len(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_boot_that_gets_no_answer_at_any_request_begins_again() {
+    let mut boots = tokio::task::JoinSet::new();
+    for at in 0..40 {
+        boots.spawn(boot_that_loses_its_connection_at(at));
+    }
+    let ended = boots.join_all().await;
+
+    assert!(ended.iter().all(|(_, events)| *events == 0));
+    let happened = ended.iter().filter(|(happened, _)| *happened).count();
+    assert!((10..40).contains(&happened), "{happened}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_boot_that_begins_again_says_why_and_comes_up() {
+    let db = fc_testkit::test_db().await;
+    // The requests before this are of the connection and its lock.
+    let cut = Cut::new(&db.url, 8, Lost::Unseen);
+    let (name, url) = (db.name.clone(), cut.url.clone());
+    let mut h = Harness::on(fc_testkit::TestDb { name, url });
+
+    h.start(None).await;
+
+    let log = h.log();
+    let begins = "factory-core: the boot begins again in 1 s: no answer from Postgres to the \
+                  migration can come any more: Postgres has ended its session\n";
+    assert!(log.contains(begins), "{log}");
+    assert_eq!((boots(&h.events().await), h.deaths), (1, 0));
 }
 
 /// F8-J3 as it happens: the machine sleeps for over 2 min and wakes.

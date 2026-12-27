@@ -266,6 +266,12 @@ fn the_limit_on_a_judged_placement_leaves_room_for_the_wait_before_it_and_a_minu
 }
 
 #[test]
+fn a_silent_core_is_given_up_when_the_core_gives_up_the_host() {
+    let silent = i64::try_from(fc_daemon::link::CORE_SILENT.as_secs());
+    assert_eq!(silent.unwrap(), fc_domain::knobs::HOST_LOST.as_secs());
+}
+
+#[test]
 fn a_try_to_read_the_remote_head_takes_a_minute_at_most() {
     let with = |seconds: u64| format!("{REQUIRED}remote_head_try_s = {seconds}\n");
     let dir = tempfile::tempdir().unwrap();

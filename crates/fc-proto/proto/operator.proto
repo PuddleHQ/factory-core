@@ -361,7 +361,9 @@ message PrStatus { string repo = 1; uint64 number = 2; string landing_state = 3;
                    // of a task that ended: what became of the core's close
                    string close = 8; }
 message HostStatus { string host_id = 1; string name = 2; string state = 3;
-                     uint32 live_attempts = 4; }
+                     uint32 live_attempts = 4;
+                     // each runtime that it cannot start, with the reason
+                     repeated string unavailable = 5; }
 message PoolStatus { string pool = 1; string state = 2; float five_h_pct = 3;
                      float seven_d_pct = 4; }
 message AlertStatus { string kind = 1; string subject = 2; string detail = 3; }

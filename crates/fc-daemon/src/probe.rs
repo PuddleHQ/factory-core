@@ -13,12 +13,18 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 use crate::attempt::Ctx;
+use crate::command::output_within;
 use crate::config::ProbeConfig;
+use crate::runtime::{ASK_AGAIN, CLAUDE_WITHIN, resolve_claude};
 use crate::stream::epoch_ts;
 
 /// How long one prompt may take to refresh the status line, at most, when
 /// the config does not say it.
 const REFRESH_WAIT_MAX: Duration = Duration::from_secs(120);
+
+/// How long one call of tmux may take, and the tries to start a session together.
+/// The server answers from its memory, so one that takes longer stands still.
+const TMUX_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long a daemon that stops waits for tmux to end the probe.
 const END_WAIT: Duration = Duration::from_secs(5);
@@ -60,8 +66,9 @@ impl Tmux {
     /// exits fails. So a failed start is tried again (F5-J106).
     async fn new_session(&self, args: &[&str]) -> Result<(), String> {
         let mut tries = 1;
+        let until = Instant::now() + TMUX_WITHIN;
         while let Err(why) = self.try_call(args).await {
-            if tries == NEW_SESSION_TRIES {
+            if tries == NEW_SESSION_TRIES || Instant::now() >= until {
                 return Err(format!("tmux starts no session: {why}"));
             }
             tries += 1;
@@ -71,14 +78,11 @@ impl Tmux {
     }
 
     async fn run(&self, args: &[&str]) -> Result<String, String> {
-        let out = Command::new("tmux")
-            .arg("-S")
-            .arg(&self.socket)
-            .args(["-f", "/dev/null"])
-            .args(args)
-            .output()
+        let mut tmux = Command::new("tmux");
+        let tmux = tmux.arg("-S").arg(&self.socket).args(["-f", "/dev/null"]);
+        let out = output_within(tmux.args(args), TMUX_WITHIN)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("{e:#}"))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
@@ -172,17 +176,24 @@ pub fn refreshed(before: Option<&Reading>, after: &Reading, prompt_at: SystemTim
 pub async fn run(ctx: Arc<Ctx>, pool: String, tmux: Arc<Tmux>) {
     let cfg = ctx.cfg.probe.clone();
     let dir = ctx.cfg.state_dir.join("probe");
-    let program = cfg.command.clone().or_else(|| {
-        crate::runtime::resolve_claude(
-            ctx.cfg
-                .runtimes
-                .get("claude-cli")
-                .and_then(|r| r.bin.as_deref()),
-        )
-    });
-    let Some(program) = program else {
-        report(&ctx, &pool, State::Down, "no claude binary for the probe");
-        return;
+    let runtime = ctx.cfg.runtimes.get("claude-cli");
+    let configured = runtime.and_then(|r| r.bin.as_deref());
+    let mut said = String::new();
+    let program = loop {
+        let program = match cfg.command.clone() {
+            Some(command) => Ok(command),
+            None => resolve_claude(configured, CLAUDE_WITHIN).await,
+        };
+        match program {
+            Ok(program) => break program,
+            Err(why) if why == said => {}
+            Err(why) => {
+                let detail = format!("no claude binary for the probe: {why}");
+                report(&ctx, &pool, State::Down, &detail);
+                said = why;
+            }
+        }
+        ctx.runtimes.time_to_ask(ASK_AGAIN).await;
     };
     let p = Probe {
         tmux,

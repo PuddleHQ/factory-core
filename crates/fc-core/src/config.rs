@@ -9,19 +9,18 @@ use fc_domain::{Actor, PoolId, RepoName, RuntimeName};
 use fc_github::{Credentials, Secret};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// No error shows a value of the file: a secret can stand in it, also in the
 /// wrong place.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("reading {path}: {source}")]
-    Read {
-        path: PathBuf,
-        source: std::io::Error,
-    },
+    Read { path: PathBuf, source: io::Error },
     #[error("parsing {path}: line {line}: {message}")]
     Parse {
         path: PathBuf,
@@ -164,7 +163,7 @@ fn secrets(file: &File) -> Result<Secrets, String> {
         Err(_) if !file.tls_dir.is_absolute() => {
             return Err("`tls_dir` is not an absolute path, and there is no private key".into());
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return Err("the private key in `tls_dir` cannot be read".into()),
     }
     let mut secrets = Secrets::new(&known);
@@ -422,6 +421,30 @@ impl Config {
     }
 }
 
+/// How long `gh auth token` may take. It can ask the keyring of the desktop, and a
+/// locked one waits for a person whom a service does not have.
+const GH_WITHIN: Duration = Duration::from_secs(60);
+
+/// What a short command prints. At `limit` it is killed.
+fn output_within(command: &mut std::process::Command, limit: Duration) -> io::Result<Output> {
+    let piped = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = piped.spawn()?;
+    let until = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= until {
+            child.kill()?;
+            child.wait()?;
+            let why = format!("no answer in {} s", limit.as_secs());
+            return Err(io::Error::new(io::ErrorKind::TimedOut, why));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output()
+}
+
 /// J105: the dev token is read once at startup, from a file or from `gh`.
 fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError> {
     let read = |key: &str, path: &Path| {
@@ -439,9 +462,8 @@ fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError
             token: Secret::new(read("token_file", &path)?.trim()),
         }),
         Some(CredentialsFile::Dev { token_file: None }) => {
-            let out = std::process::Command::new("gh")
-                .args(["auth", "token"])
-                .output()
+            let mut gh = std::process::Command::new("gh");
+            let out = output_within(gh.args(["auth", "token"]), GH_WITHIN)
                 .map_err(|e| ConfigError::Invalid(format!("`gh auth token` cannot be run: {e}")))?;
             let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
             if !out.status.success() || token.is_empty() {
@@ -492,6 +514,27 @@ mod tests {
 
     fn http(credentials: &str) -> String {
         format!("{BASE}[github]\nbackend = \"http\"\n{credentials}")
+    }
+
+    #[test]
+    fn a_command_gives_what_it_prints_and_is_killed_at_the_limit() {
+        let sh = |script, limit| {
+            let mut sh = std::process::Command::new("sh");
+            output_within(sh.args(["-c", script]), limit)
+        };
+        let out = sh(
+            "cat; echo token; echo why >&2; exit 3",
+            Duration::from_mins(1),
+        )
+        .unwrap();
+        assert_eq!(
+            (out.status.code(), &out.stdout[..], &out.stderr[..]),
+            (Some(3), &b"token\n"[..], &b"why\n"[..])
+        );
+        let start = Instant::now();
+        let hung = sh("exec sleep 60", Duration::from_secs(1)).unwrap_err();
+        assert_eq!(hung.to_string(), "no answer in 1 s");
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
