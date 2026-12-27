@@ -779,6 +779,7 @@ fn the_copy_of_a_bug_is_about_the_same_surgeries() {
     let mut sim = with_default(&[row("r1")], &[]);
     let open = |sim: &mut Sim, surgery, bug, same_as| {
         let opened = EventBody::SurgeryOpened(SurgeryOpened {
+            crash_loop: None,
             surgery_id: SurgeryId(surgery),
             reason: "nothing is launched".into(),
             tried: "core effect retry".into(),
