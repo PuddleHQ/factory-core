@@ -1,5 +1,5 @@
-//! A folder that is held open: that of the dumps, and that of the markers of crash
-//! loops. Every file is named inside the handle and no link is followed, so nothing
+//! A folder that is held open: that of the dumps, that of the markers of crash loops,
+//! and those of the page. Every file is named inside the handle and no link is followed, so nothing
 //! here reads, writes or removes a file outside the folder, also when the folder or a
 //! file in it is swapped for a link meanwhile.
 

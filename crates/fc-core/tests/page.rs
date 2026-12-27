@@ -16,10 +16,19 @@ use common::{CI, Harness, OPERATOR_TOKEN, USER_TOKEN};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
-const START: &str = "<!doctype html><title>factory</title>";
+/// Its two scripts have line ends of both kinds, which a browser takes for the same.
+const START: &str = "<!doctype html><title>factory</title>\
+                     <script>\r\nstart()\n</script><SCRIPT type=module>go()</SCRIPT>";
+/// The policy with the hash of `"\nstart()\n"` and that of `go()`.
+const POLICY: &str = "default-src 'self'; script-src 'self' \
+    'sha256-Vr57vMWq2hNgrKy/aFxYtLAB3PwHlV8B/NfZeGEgedw=' \
+    'sha256-5KYv+PUboo5h+0+YAtGRPbwv5d/QxzHslP4YGnUaxRw='; style-src-attr 'unsafe-inline'; \
+    frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; \
+    frame-ancestors 'none'";
 
 struct Answer {
     status: u16,
@@ -167,8 +176,17 @@ async fn a_request_for_another_host_gets_nothing() {
             assert_eq!(answer.seen(), (421, JSON, misdirected), "{path} {host}");
         }
     }
-    let localhost = format!("Host: localhost:{port}");
-    let answer = page.send("GET /api/me", &[&localhost, &user]).await;
+    // As to a proxy. The first line names another server than `Host`.
+    for server in [
+        "evil.example",
+        "evil.example:80",
+        &format!("localhost:{port}"),
+    ] {
+        let answer = page.own(&format!("GET http://{server}/"), &[]).await;
+        assert_eq!(answer.seen(), (421, JSON, misdirected), "{server}");
+    }
+    let own = format!("GET http://{}/api/me", page.address);
+    let answer = page.own(&own, &[&user]).await;
     assert_eq!(answer.seen(), (200, JSON, r#"{"person":"user"}"#));
 }
 
@@ -184,7 +202,7 @@ async fn another_page_of_the_browser_cannot_use_the_api() {
         "Origin: null".to_owned(),
         // Another program on this machine that serves a page.
         "Origin: http://127.0.0.1:1".to_owned(),
-        // The other name of the page is another origin too.
+        // The core does not own this name.
         format!("Origin: http://localhost:{port}"),
         format!("Origin: https://127.0.0.1:{port}"),
         format!("{own}\r\nOrigin: https://evil.example"),
@@ -218,7 +236,10 @@ async fn another_page_of_the_browser_cannot_use_the_api() {
     assert_eq!(answer.seen(), (200, JSON, r#"{"person":"user"}"#));
     // It passes the check, and then nothing takes a POST there.
     let answer = page.own("POST /api/me", &[&user, &own, same]).await;
-    assert_eq!(answer.status, 405);
+    let another_method = r#"{"error":"this address takes another method"}"#;
+    assert_eq!(answer.seen(), (405, JSON, another_method));
+    assert_eq!(answer.header("cache-control"), "no-store");
+    assert_eq!(answer.header("allow"), "GET,HEAD");
     let answer = page.own("HEAD /api/me", &[&user]).await;
     assert_eq!((answer.status, answer.body.as_str()), (200, ""));
 }
@@ -258,9 +279,14 @@ async fn the_door_serves_the_files_of_the_build_and_no_other() {
         assert_eq!(answer.seen(), (404, JSON, no_file), "{path}");
     }
     let no_address = r#"{"error":"there is no such address"}"#;
+    let user = bearer(USER_TOKEN);
+    let none = r#"{"error":"authorization: Bearer <token> is required"}"#;
     for path in ["/api", "/api/", "/api/you"] {
-        let answer = page.own(&format!("GET {path}"), &[]).await;
+        let answer = page.own(&format!("GET {path}"), &[&user]).await;
         assert_eq!(answer.seen(), (404, JSON, no_address), "{path}");
+        // Nobody else hears which addresses there are.
+        let answer = page.own(&format!("GET {path}"), &[]).await;
+        assert_eq!(answer.seen(), (401, JSON, none), "{path}");
     }
     let answer = page.own("HEAD /icon.svg", &[]).await;
     assert_eq!(answer.seen(), (200, "image/svg+xml", ""));
@@ -271,13 +297,13 @@ async fn the_door_serves_the_files_of_the_build_and_no_other() {
 }
 
 #[tokio::test]
-async fn every_answer_keeps_the_page_out_of_a_frame() {
+async fn every_answer_has_the_policy_of_the_page() {
     let page = Page::start().await;
-    let policy = "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+    let user = bearer(USER_TOKEN);
     let answers = [
         page.own("GET /", &[]).await,
         page.own("GET /api/me", &[]).await,
-        page.own("GET /api/you", &[]).await,
+        page.own("GET /api/you", &[&user]).await,
         page.send("GET /", &["Host: evil.example"]).await,
     ];
     assert_eq!(
@@ -293,7 +319,7 @@ async fn every_answer_keeps_the_page_out_of_a_frame() {
             "cross-origin-resource-policy",
         ];
         let kept = [
-            policy,
+            POLICY,
             "nosniff",
             "no-referrer",
             "same-origin",
@@ -301,6 +327,61 @@ async fn every_answer_keeps_the_page_out_of_a_frame() {
         ];
         assert_eq!(names.map(|name| answer.header(name)), kept);
     }
+}
+
+/// Another program listened at the address of the page while the core was down, and gave
+/// the browser a service worker. The browser asks for its script again.
+#[tokio::test]
+async fn a_service_worker_that_somebody_planted_is_cleared() {
+    let page = Page::start().await;
+    let localhost = format!("Host: localhost:{}", page.port());
+    let own = format!("Host: {}", page.address);
+    for host in [&own, &localhost] {
+        for path in ["/", "/sw.js", "/_app/immutable/entry/start.js"] {
+            let headers = [host.as_str(), "Service-Worker: script"];
+            let answer = page.send(&format!("GET {path}"), &headers).await;
+            let why = r#"{"error":"the page has no service worker"}"#;
+            assert_eq!(answer.seen(), (403, JSON, why), "{host} {path}");
+            assert_eq!(answer.header("clear-site-data"), "\"storage\"");
+        }
+    }
+    let answer = page.own("GET /", &[]).await;
+    assert_eq!((answer.status, answer.header("clear-site-data")), (200, ""));
+}
+
+/// A program that holds connections open and sends nothing on them.
+#[tokio::test]
+async fn idle_connections_are_ended_and_leave_the_other_door_open() {
+    let page = Page::start().await;
+    let started = Instant::now();
+    let mut idle = Vec::new();
+    for _ in 0..64 {
+        idle.push(TcpStream::connect(&page.address).await.unwrap());
+    }
+    // All slots are taken, so the page answers once those have run out of time.
+    page.core.cli(&["status"]).await.unwrap();
+    assert_eq!(page.own("GET /", &[]).await.status, 200);
+    assert!(started.elapsed() > Duration::from_secs(5));
+    for mut socket in idle {
+        let mut rest = Vec::new();
+        socket.read_to_end(&mut rest).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_door_speaks_no_http_2() {
+    let page = Page::start().await;
+    let mut socket = TcpStream::connect(&page.address).await.unwrap();
+    let preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+    socket.write_all(preface).await.unwrap();
+    let mut answer = Vec::new();
+    // It closes the connection while the client still writes, so a reset is fine too.
+    socket.read_to_end(&mut answer).await.ok();
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(
+        answer.is_empty() || answer.starts_with("HTTP/1.1 4"),
+        "{answer:?}"
+    );
 }
 
 #[tokio::test]
@@ -384,31 +465,61 @@ async fn a_core_whose_page_cannot_be_served_says_why_and_works_on() {
     let shown = dir.display();
     assert_eq!(
         no_page(&dir.join("gone")).await,
-        format!("reading {shown}/gone: No such file or directory (os error 2)")
+        format!("reading \"{shown}/gone\": No such file or directory (os error 2)")
     );
     write(dir, "icon.svg", "<svg/>");
     assert_eq!(
         no_page(dir).await,
-        format!("{shown} has no index.html: build the page first")
+        format!("\"{shown}\" has no index.html: build the page first")
     );
     build(dir);
-    write(dir, "_app/core.toml", "a secret");
-    assert_eq!(
-        no_page(dir).await,
-        format!("{shown}/_app/core.toml is of a type that the page does not have")
-    );
-    std::fs::remove_file(dir.join("_app/core.toml")).unwrap();
+
+    let unknown = [
+        "_app/core.toml",
+        "page",
+        ".env.json",
+        ".x.js",
+        ".well-known/a.json",
+        "a\nfactory-core: all is well.js",
+    ];
+    for name in unknown {
+        write(dir, name, "a secret");
+        let named = if name.starts_with(".well") {
+            ".well-known"
+        } else {
+            name
+        };
+        let path = format!("{:?}", dir.join(named));
+        let why = format!("{path} has a name or a type that the page does not have");
+        assert_eq!(no_page(dir).await, why);
+        std::fs::remove_file(dir.join(name)).unwrap();
+        std::fs::remove_dir(dir.join(".well-known")).ok();
+    }
+
+    // Each of these has the name of a file that the page can have.
+    let no_file = async |name: &str| {
+        let why = "is no file and no folder that the core can read. A link and a pipe are neither";
+        assert_eq!(no_page(dir).await, format!("\"{shown}/{name}\" {why}"));
+        std::fs::remove_file(dir.join(name)).unwrap();
+    };
     let icon = dir.join("icon.svg");
     std::fs::set_permissions(&icon, std::fs::Permissions::from_mode(0o000)).unwrap();
-    assert_eq!(
-        no_page(dir).await,
-        format!("reading {shown}/icon.svg: Permission denied (os error 13)")
-    );
-    std::fs::remove_file(&icon).unwrap();
+    no_file("icon.svg").await;
     std::os::unix::fs::symlink("/etc", dir.join("etc")).unwrap();
+    no_file("etc").await;
+    std::os::unix::fs::symlink(dir.join("index.html"), dir.join("link.html")).unwrap();
+    no_file("link.html").await;
+    let pipe = nix::unistd::mkfifo(&dir.join("pipe.js"), nix::sys::stat::Mode::S_IRWXU);
+    pipe.unwrap();
+    no_file("pipe.js").await;
+
+    // The start file and the others have this much room together.
+    let most = 32 * 1024 * 1024;
+    let large = std::fs::File::create(dir.join("_app/large.js")).unwrap();
+    large.set_len(most).unwrap();
     assert_eq!(
         no_page(dir).await,
-        format!("{shown}/etc is a link, and the page has only files")
+        format!("\"{shown}\" has more than 32 MiB, so it is no built page")
     );
 }
 

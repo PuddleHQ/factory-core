@@ -17,6 +17,9 @@ fc-github = { path = "crates/fc-github" }
 fc-cli = { path = "crates/fc-cli" }
 
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+base64 = "=0.22.1"
+hyper = { version = "=1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", default-features = false, features = ["service", "tokio"] }
 postgresql_embedded = { version = "=0.22.0", features = ["bundled"] }
 prost = "=0.14.6"
 prost-types = "=0.14.6"
