@@ -542,6 +542,11 @@ fn a_bug_that_a_redesign_replaced_names_the_rows_that_have_its_work() {
         of_surgeries(replaced).last(),
         Some(&bug_after(4, 2, before))
     );
+    let row = |n| &sim.state.tasks[&TaskId(n)];
+    let read = [1, 2, 3, 4].map(|n| sim.state.surgeries_for(row(n)).count());
+    assert_eq!(read, [1, 0, 0, 1], "T-4 has S-2 now");
+    let began = [1, 2, 3, 4].map(|n| sim.state.began_with_a_surgery(row(n)));
+    assert_eq!(began, [true; 4]);
     let command = EventBody::SurgeryOpened(opened(&sim, Some(1)));
     assert_eq!(
         refusal(&sim, &command),

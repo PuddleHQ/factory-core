@@ -93,6 +93,15 @@ impl State {
             .filter(move |surgery| rows.contains(&surgery.bug_task))
     }
 
+    /// Whether the work of `task` began with the bug of a surgery: a follow-up of that
+    /// bug, a row of an option for it and a repair of its pull request are about the
+    /// running factory too, under a text of their own.
+    #[must_use]
+    pub fn began_with_a_surgery(&self, task: &Task) -> bool {
+        let first = self.tasks.get(&self.origin_of(task)).unwrap_or(task);
+        matches!(first.source, TaskSource::Surgery { .. })
+    }
+
     pub(crate) fn surgery_opened(&mut self, e: &SurgeryOpened) {
         // No other rule of this pass may take the number.
         self.next_task_no = self.next_task_no.max(e.bug_task.0 + 1);

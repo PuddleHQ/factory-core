@@ -71,7 +71,7 @@ pub(super) fn beyond_its_text(state: &State, task: &Task) -> Option<String> {
     (!parts.is_empty()).then_some(parts)
 }
 
-/// What each run is told that works on the bug of a surgery.
+/// What each run with a shell is told whose work began with the bug of a surgery.
 pub(super) const HANDS_OFF: &str = "do not touch the running factory: not its processes, its \
     database, its files, or its `core` commands";
 
@@ -100,6 +100,21 @@ pub(super) fn surgeries(state: &State, task: &Task) -> Option<String> {
          itself to get over this fault. That is not the work of this task. Change this repository, \
          and {HANDS_OFF}. The lines that start with `{QUOTE}` quote who did it.\n\n{texts}"
     ))
+}
+
+/// What the worker of `task` reads of surgeries: those for its fault, or, when its work
+/// only began with one, that this one is not its work (F8-J22).
+pub(super) fn surgeries_for_a_worker(state: &State, task: &Task) -> Option<String> {
+    surgeries(state, task).or_else(|| {
+        state.began_with_a_surgery(task).then(|| {
+            format!(
+                "\n## Surgery on the factory\n\n{} comes from a fault that needed a surgery on the \
+                 running factory. A person or the driver does that, and it is not the work of this \
+                 task. Change this repository, and {HANDS_OFF}.\n",
+                task.task_id
+            )
+        })
+    })
 }
 
 /// What was tried comes last, because it can be the longest and loses its end first.

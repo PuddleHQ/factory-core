@@ -495,6 +495,16 @@ fn a_plan_keeps_to_what_the_task_leaves_to_others() {
     );
     assert!(!without.rendered_prompt.contains("Below the text"));
     assert!(file(&sent, "task.txt").contains("## Left to other tasks"));
+
+    // It has a shell, so it is told to leave the running factory alone.
+    let row = core.0.tasks.get_mut(&TaskId(1)).expect("T-1");
+    let surgery_id = SurgeryId(1);
+    row.source = TaskSource::Surgery { surgery_id };
+    let ban = "- T-1 comes from a fault that needed a surgery on the running factory. No surgery is \
+        your work, so do not touch the running factory: not its processes, its database, its files, \
+        or its `core` commands.\n\n## What you may change\n";
+    let told = core.sent(LOOKS, 1).rendered_prompt;
+    assert!(told.contains(ban), "{told}");
 }
 
 /// A log could name a judgment that is no plan. The round is then a plain one.
