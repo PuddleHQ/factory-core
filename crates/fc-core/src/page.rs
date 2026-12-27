@@ -13,8 +13,9 @@ use axum::http::header::{
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::serve::Listener;
+use fc_domain::EventBody;
 use files::{Files, FilesError};
 use guard::Guard;
 use hyper::server::conn::http1;
@@ -25,9 +26,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
-use tonic::Status;
+use tonic::Code;
 use tonic::metadata::MetadataMap;
 
+mod commands;
 mod files;
 mod guard;
 
@@ -76,17 +78,38 @@ struct Door {
 
 impl Door {
     /// Whether the request comes from the page itself, and for `/api` also from whom.
-    fn admit(&self, request: &Request) -> Result<Option<OperatorActor>, (StatusCode, String)> {
+    fn admit(&self, request: &Request) -> Result<Option<OperatorActor>, Refused> {
         let (uri, headers) = (request.uri(), request.headers());
         let checked = self.guard.check(request.method(), uri, headers);
-        checked.map_err(|(status, why)| (status, why.to_owned()))?;
+        checked.map_err(|(status, why)| Refused(status, why.to_owned()))?;
         if !guard::is_api(uri.path()) {
             return Ok(None);
         }
         let holder = MetadataMap::from_headers(headers.clone());
-        let holder = self.operator.holder_of(&holder);
-        let unknown = |status: Status| (StatusCode::UNAUTHORIZED, status.message().to_owned());
-        holder.map(Some).map_err(unknown)
+        Ok(Some(self.operator.holder_of(&holder)?))
+    }
+}
+
+/// Why a request got nothing, in words for a person.
+struct Refused(StatusCode, String);
+
+impl From<tonic::Status> for Refused {
+    fn from(status: tonic::Status) -> Self {
+        let known = [
+            (Code::InvalidArgument, StatusCode::BAD_REQUEST),
+            (Code::Unauthenticated, StatusCode::UNAUTHORIZED),
+            // The state of the core does not allow it now.
+            (Code::FailedPrecondition, StatusCode::CONFLICT),
+        ];
+        let found = known.into_iter().find(|(code, _)| *code == status.code());
+        let code = found.map_or(StatusCode::INTERNAL_SERVER_ERROR, |(_, code)| code);
+        Self(code, status.message().to_owned())
+    }
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        refused(self.0, &self.1)
     }
 }
 
@@ -133,6 +156,20 @@ pub(crate) async fn open(page: &Page, operator: Arc<OperatorService>) -> Result<
 fn routes() -> Router<Door> {
     Router::new()
         .route("/api/me", get(me))
+        .route("/api/decisions/{id}/answer", post(commands::answer))
+        .route("/api/decisions/{id}/withdraw", post(commands::withdraw))
+        .route("/api/decisions/{id}/steer", post(commands::steer))
+        .route("/api/decisions/{id}/defer", post(commands::defer))
+        .route("/api/decisions/{id}/redraft", post(commands::redraft))
+        .route(
+            "/api/decisions/{id}/mark-fundamental",
+            commands::mark(EventBody::DecisionMarkedFundamental),
+        )
+        .route(
+            "/api/decisions/{id}/mark-irreversible",
+            commands::mark(EventBody::DecisionMarkedIrreversible),
+        )
+        .route("/api/judgments/{id}/flag", post(commands::flag))
         .fallback(file)
         .method_not_allowed_fallback(wrong_method)
 }
@@ -161,7 +198,7 @@ async fn guarded(State(door): State<Door>, mut request: Request, next: Next) -> 
         // The page has none, so another program planted this one while the core did not
         // listen here. The browser drops it with the header below.
         let why = "the page has no service worker";
-        Err((StatusCode::FORBIDDEN, why.to_owned()))
+        Err(Refused(StatusCode::FORBIDDEN, why.to_owned()))
     } else {
         door.admit(&request)
     };
@@ -174,7 +211,7 @@ async fn guarded(State(door): State<Door>, mut request: Request, next: Next) -> 
         }
         // A hostile page has as many names for this address as it wants, and a browser
         // keeps connections open for each. They would take the places of the person.
-        Err((status, why)) => ([(CONNECTION, "close")], refused(status, &why)).into_response(),
+        Err(refused) => ([(CONNECTION, "close")], refused).into_response(),
     };
     let headers = response.headers_mut();
     if is_worker {
@@ -239,4 +276,18 @@ fn json(status: StatusCode, body: &serde_json::Value) -> Response {
         (CACHE_CONTROL, "no-store"),
     ];
     (status, headers, body.to_string()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fault_of_the_core_is_not_one_of_the_request() {
+        let Refused(status, why) = tonic::Status::unavailable("the core is stopping").into();
+        assert_eq!(
+            (status.as_u16(), why.as_str()),
+            (500, "the core is stopping")
+        );
+    }
 }

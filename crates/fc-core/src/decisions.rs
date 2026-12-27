@@ -1,6 +1,8 @@
 //! The commands on a decision and on a judgment (flow 2 §8): what comes in, and
-//! what a person reads back. `fc_domain::decision` holds the refusals, which need the state.
+//! what a person reads back. Whoever calls one found the person first, by a token.
+//! `fc_domain::decision` holds the refusals, which need the state.
 
+use crate::config::OperatorActor;
 use crate::operator::{self, OperatorService, invalid, judgment_id};
 use crate::stops::{echoed, echoed_to, utc};
 use fc_domain::decision::{Bounded, Person, Words};
@@ -13,14 +15,13 @@ use fc_domain::payload::{
 use fc_domain::{DecisionId, Event, EventBody, JobId, OptionId, State, TaskId};
 use fc_proto::operator::v1 as pb;
 use fc_store::Appended;
-use tonic::{Request, Status};
+use tonic::Status;
 
 pub(crate) async fn answer(
     service: &OperatorService,
-    request: Request<pb::DecisionAnswerRequest>,
+    by: OperatorActor,
+    r: pb::DecisionAnswerRequest,
 ) -> Result<pb::DecisionAnswerReply, Status> {
-    let holder = service.holder(&request)?;
-    let r = request.into_inner();
     let answered = DecisionAnswered {
         decision_id: id(&r.decision_id)?,
         draft_no: r.draft_no,
@@ -29,11 +30,11 @@ pub(crate) async fn answer(
             "" => None,
             _ => Some(words("the note", r.note)?),
         },
-        by: holder.person(),
+        by: by.person(),
     };
     let command = EventBody::DecisionAnswered(answered.clone());
     let (input, duplicate) = service
-        .record_as_is(&r.idempotency_key, holder.actor(), command)
+        .record_as_is(&r.idempotency_key, by.actor(), command)
         .await?;
     let state = service.state();
     Ok(pb::DecisionAnswerReply {
@@ -48,18 +49,17 @@ pub(crate) async fn answer(
 
 pub(crate) async fn withdraw(
     service: &OperatorService,
-    request: Request<pb::DecisionWithdrawRequest>,
+    by: OperatorActor,
+    r: pb::DecisionWithdrawRequest,
 ) -> Result<pb::DecisionWithdrawReply, Status> {
-    let holder = service.holder(&request)?;
-    let r = request.into_inner();
     let decision_id = id(&r.decision_id)?;
     let command = EventBody::DecisionWithdrawn(DecisionWithdrawn {
         decision_id: decision_id.clone(),
         reason: reason("a withdrawal", r.reason)?,
-        by: holder.person(),
+        by: by.person(),
     });
     let (input, duplicate) = service
-        .record_as_is(&r.idempotency_key, holder.actor(), command)
+        .record_as_is(&r.idempotency_key, by.actor(), command)
         .await?;
     let goes_on = service.state().still_looking_into(&decision_id);
     Ok(pb::DecisionWithdrawReply {
@@ -71,10 +71,9 @@ pub(crate) async fn withdraw(
 
 pub(crate) async fn steer(
     service: &OperatorService,
-    request: Request<pb::DecisionSteerRequest>,
+    by: OperatorActor,
+    r: pb::DecisionSteerRequest,
 ) -> Result<pb::DecisionSteerReply, Status> {
-    let holder = service.holder(&request)?;
-    let r = request.into_inner();
     let decision_id = id(&r.decision_id)?;
     if r.proposal.trim().is_empty() {
         return Err(invalid(
@@ -84,10 +83,10 @@ pub(crate) async fn steer(
     let command = EventBody::DecisionSteered(DecisionSteered {
         decision_id: decision_id.clone(),
         proposal: words("the proposal", r.proposal)?,
-        by: holder.person(),
+        by: by.person(),
     });
     let (input, appended) = service
-        .append_as_is(&r.idempotency_key, holder.actor(), command)
+        .append_as_is(&r.idempotency_key, by.actor(), command)
         .await?;
     let task_id = held_on(appended.events(), &decision_id)
         .ok_or_else(|| Status::internal("no task looks into the proposal"))?;
@@ -95,7 +94,7 @@ pub(crate) async fn steer(
         event_seq: input.seq,
         duplicate: matches!(appended, Appended::Duplicate(_)),
         task_id: task_id.to_string(),
-        standing: service.state().standing(&decision_id, holder.person()),
+        standing: service.state().standing(&decision_id, by.person()),
     })
 }
 
@@ -111,63 +110,62 @@ fn held_on(events: &[Event], id: &DecisionId) -> Option<TaskId> {
 
 pub(crate) async fn defer(
     service: &OperatorService,
-    request: Request<pb::DecisionDeferRequest>,
+    by: OperatorActor,
+    r: pb::DecisionDeferRequest,
 ) -> Result<pb::DecisionDeferReply, Status> {
-    let holder = service.holder(&request)?;
-    let r = request.into_inner();
     let decision_id = id(&r.decision_id)?;
     let command = EventBody::DecisionDeferred(DecisionDeferred {
         decision_id: decision_id.clone(),
         until: operator::id(&r.until)?,
-        by: holder.person(),
+        by: by.person(),
     });
     let (input, duplicate) = service
-        .record_as_is(&r.idempotency_key, holder.actor(), command)
+        .record_as_is(&r.idempotency_key, by.actor(), command)
         .await?;
     Ok(pb::DecisionDeferReply {
         event_seq: input.seq,
         duplicate,
-        standing: service.state().standing(&decision_id, holder.person()),
+        standing: service.state().standing(&decision_id, by.person()),
     })
 }
 
-/// `mark` is one of the two events that a mark can be.
+/// One of the two events that a mark can be.
+pub(crate) type Mark = fn(DecisionMarked) -> EventBody;
+
 pub(crate) async fn mark(
     service: &OperatorService,
-    request: Request<pb::DecisionMarkRequest>,
-    mark: fn(DecisionMarked) -> EventBody,
+    by: OperatorActor,
+    r: pb::DecisionMarkRequest,
+    mark: Mark,
 ) -> Result<pb::DecisionMarkReply, Status> {
-    let holder = service.holder(&request)?;
-    let r = request.into_inner();
     let decision_id = id(&r.decision_id)?;
     let command = mark(DecisionMarked {
         decision_id: decision_id.clone(),
         reason: reason("a mark", r.reason)?,
-        by: holder.person(),
+        by: by.person(),
     });
     let (input, duplicate) = service
-        .record_as_is(&r.idempotency_key, holder.actor(), command)
+        .record_as_is(&r.idempotency_key, by.actor(), command)
         .await?;
     Ok(pb::DecisionMarkReply {
         event_seq: input.seq,
         duplicate,
-        standing: service.state().standing(&decision_id, holder.person()),
+        standing: service.state().standing(&decision_id, by.person()),
     })
 }
 
 pub(crate) async fn redraft(
     service: &OperatorService,
-    request: Request<pb::DecisionRedraftRequest>,
+    by: OperatorActor,
+    r: pb::DecisionRedraftRequest,
 ) -> Result<pb::DecisionRedraftReply, Status> {
-    let holder = service.holder(&request)?;
-    let r = request.into_inner();
     let decision_id = id(&r.decision_id)?;
     let command = EventBody::DecisionRedraftRequested(DecisionRedraft {
         decision_id: decision_id.clone(),
-        by: holder.person(),
+        by: by.person(),
     });
     let (input, appended) = service
-        .append_as_is(&r.idempotency_key, holder.actor(), command)
+        .append_as_is(&r.idempotency_key, by.actor(), command)
         .await?;
     let (job_id, draft_no) = ordered(appended.events(), &decision_id)
         .ok_or_else(|| Status::internal("no drafter was ordered"))?;
@@ -176,7 +174,7 @@ pub(crate) async fn redraft(
         duplicate: matches!(appended, Appended::Duplicate(_)),
         draft_no,
         job_id: job_id.to_string(),
-        standing: service.state().standing(&decision_id, holder.person()),
+        standing: service.state().standing(&decision_id, by.person()),
     })
 }
 
@@ -199,17 +197,16 @@ fn ordered(events: &[Event], decision_id: &DecisionId) -> Option<(JobId, u32)> {
 
 pub(crate) async fn flag(
     service: &OperatorService,
-    request: Request<pb::JudgmentFlagRequest>,
+    by: OperatorActor,
+    r: pb::JudgmentFlagRequest,
 ) -> Result<pb::JudgmentFlagReply, Status> {
-    let holder = service.holder(&request)?;
-    let r = request.into_inner();
     let command = EventBody::JudgmentFlagged(JudgmentFlagged {
         judgment_id: judgment_id(&r.judgment_id)?,
         reason: reason("a flag", r.reason)?,
-        by: holder.person(),
+        by: by.person(),
     });
     let (input, duplicate) = service
-        .record_as_is(&r.idempotency_key, holder.actor(), command)
+        .record_as_is(&r.idempotency_key, by.actor(), command)
         .await?;
     Ok(pb::JudgmentFlagReply {
         event_seq: input.seq,
@@ -219,10 +216,9 @@ pub(crate) async fn flag(
 
 pub(crate) fn list(
     service: &OperatorService,
-    request: Request<pb::DecisionListRequest>,
+    by: OperatorActor,
+    r: &pb::DecisionListRequest,
 ) -> Result<pb::DecisionPage, Status> {
-    let reader = reader(service, &request)?;
-    let r = request.into_inner();
     let mut view = view(&r.whose, &r.sort)?;
     if r.all {
         if !r.whose.is_empty() {
@@ -231,42 +227,40 @@ pub(crate) fn list(
         view.which = Which::All;
     }
     let skip = usize::try_from(r.skip).unwrap_or(usize::MAX);
-    Ok(page(service.state().decision_list(view, skip, reader)))
+    Ok(page(service.state().decision_list(view, skip, reader(by))))
 }
 
 pub(crate) fn next(
     service: &OperatorService,
-    request: Request<pb::DecisionNextRequest>,
+    by: OperatorActor,
+    r: &pb::DecisionNextRequest,
 ) -> Result<pb::DecisionPage, Status> {
-    let reader = reader(service, &request)?;
-    let r = request.into_inner();
     let view = view(&r.whose, &r.sort)?;
-    Ok(page(service.state().next_decision(view, reader)))
+    Ok(page(service.state().next_decision(view, reader(by))))
 }
 
 pub(crate) fn show(
     service: &OperatorService,
-    request: &Request<pb::DecisionShowRequest>,
+    by: OperatorActor,
+    r: &pb::DecisionShowRequest,
 ) -> Result<pb::DecisionPage, Status> {
-    let reader = reader(service, request)?;
-    let r = request.get_ref();
     let id = id(&r.decision_id)?;
     let state = service.state();
     let lines = match r.draft_no {
-        0 => state.decision_page(&id, reader),
-        draft_no => state.draft_page(&id, draft_no, reader),
+        0 => state.decision_page(&id, reader(by)),
+        draft_no => state.draft_page(&id, draft_no, reader(by)),
     };
     lines
         .map(page)
         .map_err(|refused| Status::not_found(refused.0))
 }
 
-fn reader<T>(service: &OperatorService, request: &Request<T>) -> Result<Reader, Status> {
-    Ok(Reader {
-        person: service.holder(request)?.person(),
+fn reader(by: OperatorActor) -> Reader {
+    Reader {
+        person: by.person(),
         time: utc,
         defaults_apply: fc_domain::knobs::DEFAULTS_APPLY,
-    })
+    }
 }
 
 fn view(whose: &str, sort: &str) -> Result<View, Status> {

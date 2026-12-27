@@ -1542,7 +1542,7 @@ user can open the same page to answer the decisions that wait for them.
 | Judgments | newest first, with filters on kind, verdict and flagged. `core judgment show V-<n>` prints one, with its findings | flag |
 | Task row | each decision it needs, and that decision's state | open the decision |
 
-**Built: the door of the page, and no page yet.** With `[page]` in `core.toml` the core listens on a second address
+**Built: the door of the page and its commands, and no page yet.** With `[page]` in `core.toml` the core listens on a second address
 (`crates/fc-core/src/page.rs`):
 
 ```toml
@@ -1557,7 +1557,7 @@ dir = "web/build"
 - The folder has only what a build puts there: files of five types with plain names, and 32 MiB in all. A link, a pipe or a hidden
   file, such as `.env.json`, leaves the core without a page. The core looks at each file after it opened it, so a swap in between changes
   nothing.
-- `GET /api/me` says whose token the request has. It is the only route so far. Nothing under `/api` answers without a token, not even
+- `GET /api/me` says whose token the request has. Nothing under `/api` answers without a token, not even
   that an address is not there.
 - **Any page that is open in the same browser can send requests to it**, and an answer steers the factory. So the core
   refuses each of these (**judgment**, F2-J181):
@@ -1583,6 +1583,26 @@ dir = "web/build"
   request by the table above or for its token. An answer that goes on, but has nothing to send for a while, may stay open.
 - There is no cookie. A browser sends the cookies of `127.0.0.1` to every port of it, so another program that serves a
   page on this machine would get them.
+
+The commands of §8 (`page/commands.rs`). Each one is a `POST` with a JSON object:
+
+| address | fields besides `key` | reply besides `event_seq` and `duplicate` |
+|---|---|---|
+| `/api/decisions/D-<n>/answer` | `draft_no`, `option_id`, and `note` if there is one | `option`, `goes_on` |
+| `/api/decisions/D-<n>/withdraw` | `reason` | `goes_on` |
+| `/api/decisions/D-<n>/steer` | `proposal` | `task_id` |
+| `/api/decisions/D-<n>/defer` | `until`, a task | |
+| `/api/decisions/D-<n>/mark-fundamental`, `/mark-irreversible` | `reason` | |
+| `/api/decisions/D-<n>/redraft` | | `draft_no`, `job_id` |
+| `/api/judgments/V-<n>/flag` | `reason` | |
+
+- **Both doors call the same function**, so a rule and its refusal are the same in the page and in the CLI. That also holds for
+  `key`, the idempotency key: a command that was sent at both doors with one key is recorded once. A refusal can
+  name a command of the CLI.
+- The person is the one of the token, and never a field of the command. A field that the core does not know refuses the
+  command (**judgment**, F2-J182).
+- A command that is not whole, or not there within 10 seconds, gets 400, an unknown token 401, and one that the state of the core
+  refuses 409. Each has the reason as `error`.
 
 ## 13. Judgments introduced by this flow
 
@@ -2210,6 +2230,9 @@ Two of 2026-12-27, for the door of the page ([§12](#12-ui-view)). Both are reve
 - **F2-J181**: the page speaks plain HTTP on a loopback address, and checks `Host`, `Origin` and `Sec-Fetch-Site`. A browser treats that
   address as safe. Rejected: TLS with the development CA, because the user's browser would have to trust that CA, and whoever
   has its key could then imitate any site. Rejected: `SameSite` cookies, because a browser takes two ports of one address for the same site.
+- **F2-J182**: a command of the page is a JSON object of its own, with only the fields that a person fills in, and it is
+  `application/json`, which no form of another page can send. An unknown field refuses it, because a misspelt `note` would
+  otherwise be lost without a word. Rejected: gRPC-web, which needs a generated client and one more layer in the browser.
 - **F2-J185**: the core gives the policy of the page itself, with the hashes of the scripts in `index.html`. Rejected: to refuse an `index.html`
   that has no policy, because the core would then have to judge whether that policy is good enough. What the core takes for a
   script and the browser does not, such as one in a comment, only lets a text run that the build itself wrote. One that it misses does not run.
