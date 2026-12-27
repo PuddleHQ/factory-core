@@ -13,6 +13,7 @@ Do the steps in their order. Stop at the first one after which the core boots an
 Run everything from the folder of the instance, the one that has `.local/live`:
 
 ```sh
+grep '^database_url' .local/live/core.toml | grep -cF "\"$(cat .local/live/pg/url)\""
 tools/dev-live.sh cli status | grep '^last event'
 tail -n 20 .local/live/core.log
 ```
@@ -21,41 +22,32 @@ Take the first row that fits:
 
 | what you see | what to do |
 |---|---|
-| The status answers, with a last event that is much lower than before | `database_url` is wrong, and the core runs as an empty or another factory. Go on with step 1 |
+| The `grep` says 0 | `database_url` names another database, and a core that holds that one is healthy. Go on with step 1, and **stop no other core** |
 | The status answers | This page is not for you. The core takes commands: [flow 8 §7](flows/flow-08-recovery.md#7-the-drivers-path-when-something-is-stuck) |
-| `another core holds this database`, also behind `the boot waits for Postgres` | A second core runs, or `database_url` is wrong: [two cores](#two-cores) |
-| `the boot waits for Postgres` | Only Postgres is down. Run `tools/dev-live.sh postgres`. The core goes on by itself. If it does not, `database_url` can be wrong: go on with step 1 |
-| `waits in the migration of the schema` | A dump or another session holds a lock. Wait until it ends |
+| `another core holds this database`, also behind `the boot waits for Postgres` | [Two cores](#two-cores) |
+| `the boot waits for Postgres`, or `the boot begins again` | Only Postgres is down. Run `tools/dev-live.sh postgres`. The core goes on by itself. If it does not, go on with step 1 |
+| `waits in the migration of the schema`, or `the boot folds the log` | A dump holds a lock, or the log is long. Wait |
 | `keep: it ended with ... and stays down` | A crash loop. Go on with step 1 |
 | `core: transport error` from the status, and another last line in the log | Go on with step 1 |
 
 ### Two cores
 
-First ask whether this core waits at its own database:
+The `grep` says 1, so this core waits at its own database. The core that holds it has a wrong URL. Its
+connection names it, also when its folder is gone:
 
 ```sh
-grep '^database_url' .local/live/core.toml | grep -cF "\"$(cat .local/live/pg/url)\""
+port=$(grep -oE ':[0-9]+/' .local/live/pg/url | tr -d :/)
+ss -tnp | grep ":$port " | grep factory-core     # `pid=` is the core that holds this database
+ps -o pgid=,args= -p <pid>                       # the number of its `keep`, and its `core.toml`
+kill -- -<number>                                # with the minus: `keep` and the core
 ```
 
-- **0**: this `core.toml` has the URL of another factory, and the core that holds that database is healthy.
-  **Stop no other core.** Go on with step 1.
-- **1**: another core has the URL of this database. It is the wrong one.
+The core of this folder goes on by itself within half a minute. Correct `database_url` in the other
+`core.toml` before that core starts again. **Tell the user that events of another factory can be in this
+log**: that core booted here.
 
-```sh
-pgrep -af 'factory-core run'
-grep -lF "$(cat .local/live/pg/url)" <the core.toml of each line>
-```
-
-The second command names each `core.toml` that has the URL of this database. Go to the folder of the one that
-is not this one, and run `tools/dev-live.sh stop core` there. Correct its `database_url` before it starts
-again. The core of this folder goes on by itself within half a minute.
-
-- **Both cores have this folder**: the wrong one is the `keep` whose number is not in `.local/live/core.pid`.
-  End it by its number.
-- **Its folder or its `core.pid` is gone**: end it by its number, which is at the start of its line. The line
-  with `dev-live.sh keep` starts the core again, so take that one, with the minus: `kill -- -<number>`.
-  Without such a line it is `kill <number>`.
-- **No line fits**: the core that holds the database is on another machine. Go to
+- **Its `core.toml` is the one of this folder**: two cores ran here, and no URL is wrong.
+- **No line from `ss`**: the core that holds the database is on another machine. Go to
   [step 8](#8-when-nothing-helps).
 - **Do not end the process of Postgres that the log names.** It is only the connection of a core. That core
   starts again and can take the database first, so the right one can be the one that stays out.
@@ -114,6 +106,7 @@ cp -p "$bin/factory-core" "$live/factory-core.$stamp"     # a build overwrites i
 - **The `grep` says 0, or the dump says `relation "events" does not exist`**: `database_url` in `core.toml`
   names another database. The right one is in `$live/pg/url`. Correct it, then make the dump. That can be
   the whole fault. With the wrong one, this page would dump and repair the database of another factory.
+  If the core ran with it, tell the user: its events are in that log.
 - **`parsing ...: line N`**: `core.toml` is broken, and that alone keeps a core down. Repair the line
   first, then make the dump.
 - **Exit 1, and a line that says `dumped`**: there is a dump, and the store has a hole or a changed
@@ -124,7 +117,7 @@ cp -p "$bin/factory-core" "$live/factory-core.$stamp"     # a build overwrites i
 - **`core.log` can hold a secret.** Do not paste it into an issue, a pull request, or a text of step 7.
   The next line puts its end into the log of events, without the lines that can hold a secret. It needs
   `state_dir` in `core.toml`, the path of a folder that exists, above the first `[section]`. Without it,
-  leave this out.
+  leave this out. `<status>` is the number in `keep: it ended with <number>`.
 
   ```sh
   tail -c 60000 "$live/core.log" | "$bin/factory-core" crash-marker --config "$cfg" --exit-status <status>
@@ -334,7 +327,12 @@ tools/dev-live.sh cli surgery open --direct \
   --dump <the path of the dump> \
   --crash-loop <number> --crash-loop <number>
 tools/dev-live.sh cli surgery close <S-n> --outcome resolved
-rm .local/live/repair.sh             # the next repair has its own times
+```
+
+When `close` has answered, the times of this repair can go:
+
+```sh
+rm .local/live/repair.sh
 ```
 
 - **When no answer comes, run the same command again with `--idem-key <the key that it printed>`.** With a new
