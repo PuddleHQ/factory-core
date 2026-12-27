@@ -129,6 +129,11 @@ pub fn backup(path: &Path) -> Result<(String, Backup), ConfigError> {
     Ok((file.database_url, backup))
 }
 
+/// The database URL of the config at `path`, which needs nothing else to be right.
+pub fn database_url(path: &Path) -> Result<String, ConfigError> {
+    Ok(read(path)?.database_url)
+}
+
 /// What `factory-core crash-marker` needs of the config at `path`. It starts no
 /// `gh`: a token of GitHub is known by its form.
 pub(crate) fn for_a_crash(

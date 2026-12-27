@@ -72,6 +72,30 @@ async fn a_projection_behind_the_log_is_not_read() {
     assert_eq!(store.load_state().await.unwrap(), state);
 }
 
+/// F8-J12. Each version has a row of its own, and any version can start next.
+#[tokio::test]
+async fn after_the_stored_states_are_deleted_a_start_folds_the_log() {
+    let db = test_db().await;
+    let (mut store, state, sql, marked) = booted(&db).await;
+    let last = i64::try_from(state.last_seq).unwrap();
+    store_projection(&sql, last, &marked).await;
+    sql.batch_execute("insert into projection values ('state@1', 0, '{}')")
+        .await
+        .unwrap();
+    let log = store.load_events().await.unwrap();
+
+    let (mut deleted, end) = store.forget_projections().await.unwrap();
+
+    deleted.sort();
+    let of_this_version = (format!("state@{STATE_VERSION}"), state.last_seq);
+    let expected = [("state@1".to_owned(), 0), of_this_version];
+    assert_eq!((deleted.as_slice(), end), (&expected[..], state.last_seq));
+    assert_eq!(store.load_state().await.unwrap(), state);
+    assert_eq!(store.load_events().await.unwrap(), log);
+    let again = store.forget_projections().await.unwrap();
+    assert_eq!(again, (vec![], state.last_seq));
+}
+
 #[tokio::test]
 async fn a_schema_that_a_newer_version_made_is_refused_and_not_changed() {
     let db = test_db().await;

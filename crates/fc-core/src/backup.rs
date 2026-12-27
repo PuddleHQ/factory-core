@@ -18,6 +18,7 @@ pub use restore::restore;
 use crate::Error;
 use crate::config::Backup;
 use crate::folder::{Folder, Seen, Unfinished};
+use crate::say;
 use fc_domain::Timestamp;
 use fc_store::{Export, Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -53,11 +54,6 @@ struct Mark {
 struct Old {
     mark: Mark,
     beside: Seen,
-}
-
-#[expect(clippy::print_stdout, reason = "a CLI's output is its stdout")]
-fn say(line: &str) {
-    println!("{line}");
 }
 
 /// Dumps the database at `url`, and then removes the oldest of the dumps that
