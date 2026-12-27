@@ -18,7 +18,6 @@ use fc_proto::hostlink::v1::{
     reject::Reason, runtime_event::Kind,
 };
 use fc_proto::judged;
-use fc_proto::remote::without_logins;
 use nix::fcntl::{FcntlArg, fcntl};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{AccessFlags, Pid, access, getpgid};
@@ -217,15 +216,15 @@ impl Ctx {
         Ok(records)
     }
 
-    /// The directory of every live attempt but `key`. An attempt has its
+    /// The directory of every live attempt but `own`. An attempt has its
     /// directory from its `Assigned` record on, whose path is known before
     /// it is placed. As in `task_records`, no attempt that has sent its
     /// terminal message reads as live.
-    fn used_beside(&self, key: &AttemptKey) -> std::io::Result<Vec<(AttemptKey, PathBuf)>> {
+    pub fn in_use(&self, own: Option<&AttemptKey>) -> std::io::Result<Vec<(AttemptKey, PathBuf)>> {
         let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
         let others = self.ledger.all()?.into_iter();
         Ok(others
-            .filter(|r| r.phase.is_live() && r.key != *key)
+            .filter(|r| r.phase.is_live() && Some(&r.key) != own)
             .map(|r| {
                 let path = git::worktree_path(&self.cfg, &r.task_id, r.key.attempt);
                 (r.key, path)
@@ -283,7 +282,7 @@ pub async fn run(ctx: Arc<Ctx>, assign: Assign, ctl: mpsc::UnboundedReceiver<Con
     let mut rec = AttemptRecord {
         key: key.clone(),
         task_id: wt.task_id.clone(),
-        repo: without_logins(&wt.repo),
+        repo: wt.repo.clone(),
         phase: Phase::Assigned,
     };
     let end = drive(&ctx, &assign, &mut rec, &mut ctl).await;
@@ -363,7 +362,7 @@ async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Co
     }
     let helper = git::helper_command(&ctx.exe, &ctx.cfg.cred_socket(), &key);
     let wt = assign.worktree.clone().unwrap_or_default();
-    let in_use = || ctx.used_beside(&key);
+    let in_use = || ctx.in_use(Some(&key));
     let placed = match git::prepare(&ctx.cfg, &helper, &key, &wt, in_use).await {
         Ok(p) => p,
         Err(e) => return End::Rejected(Reason::WorktreeFailed, format!("{e:#}")),
@@ -374,7 +373,8 @@ async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Co
     {
         // The core learns a path from `Started` only, so nothing else would
         // ever remove this worktree.
-        git::remove(&ctx.cfg, &wt.repo, &placed.worktree, &placed.branch)
+        let (worktree, branch) = (&placed.worktree, &placed.branch);
+        git::remove(&ctx.cfg, &wt.repo, worktree, branch, in_use)
             .await
             .ok();
         return End::Rejected(Reason::WorktreeFailed, format!("{e:#}"));
@@ -547,7 +547,7 @@ async fn attest(
         repo: assign
             .worktree
             .as_ref()
-            .map(|w| without_logins(&w.repo))
+            .map(|w| w.repo.clone())
             .unwrap_or_default(),
         branch: placed.branch.clone(),
         remote_head_sha,

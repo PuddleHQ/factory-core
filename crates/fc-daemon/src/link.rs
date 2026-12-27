@@ -15,7 +15,6 @@ use fc_proto::hostlink::v1::{
     RegisterReply, RegisterRequest, Reject, RunningAttempt, Started, core_msg, daemon_msg::Body,
     disposition::Action, host_link_client::HostLinkClient, reject::Reason,
 };
-use fc_proto::remote::without_logins;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -77,10 +76,10 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     for dir in [&cfg.state_dir, &cfg.work_root, &cfg.mirror_root] {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    std::fs::set_permissions(
-        &cfg.state_dir,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )?;
+    // A mirror has all of a private repo, and a config that git and the runs write to.
+    for dir in [&cfg.state_dir, &cfg.mirror_root] {
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    }
     let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?
         .trim()
         .to_owned();
@@ -468,7 +467,7 @@ impl Daemon {
         let mut rec = AttemptRecord {
             key: key.clone(),
             task_id: wt.task_id,
-            repo: without_logins(&wt.repo),
+            repo: wt.repo,
             phase: Phase::Assigned,
         };
         let mut live = self.ctx.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -739,7 +738,8 @@ async fn try_cleanup(ctx: Arc<Ctx>, task_id: &str, paths: Vec<String>) -> std::i
             let branch = rec
                 .and_then(|r| r.phase.placed())
                 .map_or_else(|| format!("task/{task_id}"), |p| p.branch.clone());
-            match git::remove(&ctx.cfg, &repo, &path, &branch).await {
+            let in_use = || ctx.in_use(None);
+            match git::remove(&ctx.cfg, &repo, &path, &branch, in_use).await {
                 Ok(()) => removed.push(path.display().to_string()),
                 Err(e) => kept.push(keep(&format!("remove failed: {e:#}"))),
             }
@@ -991,6 +991,38 @@ mod tests {
     fn sent(ctx: &Ctx) -> Vec<Body> {
         let sent = ctx.outbox.spool().after(&|_| 0);
         sent.into_iter().filter_map(|m| m.body).collect()
+    }
+
+    /// The attempt was assigned after the cleanup had looked at the runs of its task, and
+    /// has no process yet.
+    #[tokio::test]
+    async fn a_cleanup_keeps_the_worktree_of_an_attempt_that_is_about_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = unlinked(dir.path());
+        recorded(&ctx, "T-2", Phase::Assigned);
+        let worktree = dir.path().join("work/T-2/a1");
+        let init = ["init", "-q", &worktree.to_string_lossy()];
+        git::git(dir.path(), &init).await.unwrap();
+        let me = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let pushed = [&me[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat();
+        git::git(&worktree, &pushed).await.unwrap();
+        let of_origin = ["update-ref", "refs/remotes/origin/main", "HEAD"];
+        git::git(&worktree, &of_origin).await.unwrap();
+        assert_eq!(keep_reason(&worktree).await, None);
+
+        let path = worktree.display().to_string();
+        cleanup(ctx.clone(), "T-1".into(), vec![path.clone()]).await;
+
+        let reason = format!(
+            "remove failed: the worktree {path} is in use: attempt 1 of J-1 still runs there"
+        );
+        let kept = CleanupDone {
+            task_id: "T-1".into(),
+            removed: Vec::new(),
+            kept: vec![KeptPath { path, reason }],
+        };
+        assert_eq!(sent(&ctx), [Body::CleanupDone(kept)]);
+        assert!(worktree.exists());
     }
 
     /// No kill arrives for the attempt. A test of the real daemon would wait

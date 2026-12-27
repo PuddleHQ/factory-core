@@ -1038,6 +1038,9 @@ a cleanup.
   locked, or that has submodules. Then git's record and the branch go, and the files last, for as long as that
   takes. No other git of the mirror waits for them. When the daemon stops meanwhile, the core sends the cleanup
   again, and the next daemon finishes it.
+- **A removal asks the keep rules again** once no other git of the mirror runs. Its wait for one can take long,
+  and `git worktree move` takes a changed file along, where `git worktree remove` refused. It also keeps the
+  worktree of an attempt that still runs: one can have been placed there meanwhile.
 - **A placement that fails after `git worktree add` began** removes the worktree again, half or whole. The
   core learns a path from `Started` only, so no cleanup would come for it.
 - **A clone gets the name of the mirror once it is whole**, so one that was ended leaves none. A mirror
@@ -1047,13 +1050,17 @@ a cleanup.
   missing, it names the command that puts it back.
 - **A placement that waits for the mirror is named in the log** after 10 s. Another git has the mirror, and a
   git that waits for a disk is not ended (flow 8 §3).
-- **No text shows a login.** The user, the password and the query are cut from the URL of a remote before it goes
-  into the log, a path, or a message to the core, which records some of them for good. The core cuts them from
-  the remote that a `Result` or a `Death` names, too, before it looks for the repo in `[remotes]`.
-- **The name of a mirror has no login**, so a mirror gets the new one when only the login in `[remotes]` changes.
-  A mirror from before 2026-12-27 can have a login in its name, as in `https___<user>_<password>_<host>_...`. The
-  daemon does not use it any more and makes a new clone. Remove the old folder in `mirror_root` by hand, with the
-  worktrees that belong to it, once nothing in them is needed.
+- **No URL of a remote has a login** (**judgment**, F5-J161). It goes into the log, into the name of the mirror and
+  to the core, which records it for good. So the core refuses at its start a URL in `[remotes]` that has one, and
+  the daemon one in `repo_url_template`: over HTTP any user, with every scheme a password, and also a query or a
+  fragment. The user name alone in `ssh://git@host/path` and `git@host:path` is no secret. An `@` in the path of
+  an HTTP URL looks like the end of a login, and is written `%40`.
+- **What git needs instead.** Over HTTP it gets the token of the attempt from the daemon's credential helper (§3.9),
+  and the daemon has it ask no other helper. A server that does not take that token needs `ssh` with a key.
+- **A login that git adds itself** is cut from what git says before that goes into the log or to the core. A
+  person's own git config can put one into a URL (`url.<base>.insteadOf`).
+- **Only the user of the daemon can read `mirror_root`** and `state_dir` (mode 0700). A mirror has all of a private
+  repo.
 
 Git also gets no program that asks for a password (`GIT_ASKPASS` is empty), because its
 window would wait for a person.
@@ -3642,6 +3649,9 @@ The next eight are of 2026-12-23, for the `review` job.
   again (§3.4). A core that is only slow ends itself after 2 min
   ([flow 8 §3](flow-08-recovery.md#3-what-fails-and-what-recovers-it)). Rejected: pings with a short limit, because
   each new `Register` costs the host its runs.
+- **F5-J161** (2026-12-27): a login in the URL of a remote is refused at the start (§3.10). Rejected: to cut it
+  wherever the URL shows. Three reviews each found one more such place. Without the login two repos could also
+  have one mirror, and the work of one could be pushed to the other.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

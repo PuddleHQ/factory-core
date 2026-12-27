@@ -340,7 +340,9 @@ Only the event has the result, so a replay never searches again.
 
 - **By value**: the password in `database_url` and in the URLs of `[remotes]`, a user name or a
   setting of 16 characters or more in such a URL, because a token can stand there, the credential
-  of GitHub in a file, and the TLS key. A piece of 8 characters is enough.
+  of GitHub in a file, and the TLS key. A piece of 8 characters is enough. No core starts with a
+  login in a URL of `[remotes]` ([flow 5 §3.10](flow-05-jobs-and-runtimes.md#310-worktrees)), but
+  that refusal can itself be the crash loop, and the journal can have the login from before.
 - **By its hash**: the token of an operator. A person can have made it, for example with
   `openssl rand -hex 20` or `uuidgen`, and then it has the form of a commit or of a UUID. The core
   compares the hash of each word of letters, digits and `-` with those in `operator_tokens`, and

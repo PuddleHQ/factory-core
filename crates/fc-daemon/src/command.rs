@@ -191,6 +191,10 @@ pub(crate) fn say_if_slow(what: String) -> Sender<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nix::sys::ptrace;
+    use nix::sys::wait::{WaitStatus, waitpid};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// What `script` answers when it may stand still for `stall_s`, and how long
     /// that took.
@@ -278,6 +282,42 @@ mod tests {
     fn lives(file: &Path) -> bool {
         let pid = std::fs::read_to_string(file).unwrap();
         group_lives(Path::new("/proc"), pid.trim().parse().unwrap())
+    }
+
+    /// Traces the process `pid`, whose end then waits for the tracer. Gives it free one
+    /// second after its SIGKILL, and sets `free` just before.
+    fn hold_the_end_of(pid: Pid, begun: &Sender<()>, free: &AtomicBool) {
+        ptrace::seize(pid, ptrace::Options::PTRACE_O_TRACEEXIT).unwrap();
+        begun.send(()).unwrap();
+        // It stops at the SIGTERM first, and the SIGKILL takes it out of that.
+        while !matches!(waitpid(pid, None).unwrap(), WaitStatus::PtraceEvent(..)) {}
+        std::thread::sleep(Duration::from_secs(1));
+        free.store(true, Ordering::SeqCst);
+        ptrace::cont(pid, None).unwrap();
+    }
+
+    /// One that is killed can take a while to go, as with much memory.
+    #[tokio::test]
+    async fn a_command_that_is_ended_is_gone_when_the_call_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let script = "sleep 1000 & echo $! > new; mv new pid; wait";
+        let running = Running::start(&mut sh_in(dir.path(), script)).unwrap();
+        is_there(&pid).await;
+        let sleep = std::fs::read_to_string(&pid).unwrap();
+        let sleep = Pid::from_raw(sleep.trim().parse().unwrap());
+        let (begun, has_begun) = channel();
+        let free = Arc::new(AtomicBool::new(false));
+        let tracer = std::thread::spawn({
+            let free = free.clone();
+            move || hold_the_end_of(sleep, &begun, &free)
+        });
+        has_begun.recv().unwrap();
+
+        running.end().await;
+
+        assert!(free.load(Ordering::SeqCst), "it was not gone yet");
+        tracer.join().unwrap();
     }
 
     #[tokio::test]

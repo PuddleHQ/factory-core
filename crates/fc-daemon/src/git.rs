@@ -44,10 +44,8 @@ pub async fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     answer(dir, args, &out)
 }
 
-/// A git command as a person reads it: in the log, and in an error, which can go into
-/// the core's events and stay there.
+/// A git command as a person reads it, in the log and in an error.
 fn shown(dir: &Path, args: &[&str]) -> String {
-    let args: Vec<String> = args.iter().map(|arg| without_logins(arg)).collect();
     format!("git {} in {}", args.join(" "), dir.display())
 }
 
@@ -94,7 +92,8 @@ const COMPLAINT_END: usize = 2048;
 ///
 /// The text goes to the core. `rm` writes a line for each file that it cannot
 /// remove, and a message over gRPC's 4 MiB ends every session that sends it,
-/// so nothing behind it in the spool would arrive.
+/// so nothing behind it in the spool would arrive. The core records it for good, and git
+/// can name a URL that a person's `url.<base>.insteadOf` gave a login.
 fn failure(out: &Output) -> String {
     let text = without_logins(&String::from_utf8_lossy(&out.stderr));
     let text = text.trim();
@@ -245,8 +244,7 @@ fn collided(out: &Output) -> bool {
 
 #[must_use]
 pub fn mirror_path(cfg: &Config, repo: &str) -> PathBuf {
-    // The path stands in errors and in the log. Whoever renews the login keeps the mirror.
-    let slug: String = without_logins(repo)
+    let slug: String = repo
         .trim_end_matches(".git")
         .chars()
         .map(|c| {
@@ -296,7 +294,6 @@ pub async fn prepare(
         clone(cfg, helper, key, &wt.repo, &mirror).await?;
     }
     configure(&mirror).await?;
-    renew_login(&mirror, &cfg.repo_url(&wt.repo)).await?;
     let authed = authed(helper);
     let mut fetch: Vec<&str> = authed.iter().map(String::as_str).collect();
     fetch.extend(["fetch", "--prune", "origin"]);
@@ -340,16 +337,6 @@ pub async fn prepare(
         branch: wt.branch.clone(),
         base_sha: start,
     })
-}
-
-/// Gives the mirror the login of `url`, when only that has changed since its clone.
-async fn renew_login(mirror: &Path, url: &str) -> anyhow::Result<()> {
-    let key = "remote.origin.url";
-    let has = git(mirror, &["config", "--local", "--get", key]).await;
-    if has.is_ok_and(|has| has != url && without_logins(&has) == without_logins(url)) {
-        git_beside_runs(mirror, &["config", key, url]).await?;
-    }
-    Ok(())
 }
 
 /// Makes the worktree `path` on its branch at `start`, with a config of its own.
@@ -1085,12 +1072,24 @@ pub async fn keep_reason(path: &Path) -> Option<String> {
 
 /// Removes a worktree that passed the keep rules, git's record of it, and its local branch
 /// when no other worktree holds it. Finishes a removal that was cut off. A placement that
-/// moves the branch between two worktrees is over first.
-pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyhow::Result<()> {
+/// moves the branch between two worktrees is over first. That can take long, so the keep
+/// rules are asked again after it, and the worktree of an attempt of `in_use` stays: one can
+/// have been placed there meanwhile.
+pub async fn remove(
+    cfg: &Config,
+    repo: &str,
+    path: &Path,
+    branch: &str,
+    in_use: impl Fn() -> std::io::Result<Vec<(AttemptKey, PathBuf)>>,
+) -> anyhow::Result<()> {
     let mirror = mirror_path(cfg, repo);
     let gone = gone_of(path);
     let removing = locked(&WORKTREE_LOCKS, &mirror).await;
     if path.exists() {
+        refuse_in_use(&[&path.to_owned()], &in_use()?)?;
+        if let Some(reason) = keep_reason(path).await {
+            bail!(reason);
+        }
         remove_all(&gone).await?;
         // Git refuses one that somebody locked, or that has submodules.
         let (from, to) = (path.to_string_lossy(), gone.to_string_lossy());

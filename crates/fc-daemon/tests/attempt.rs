@@ -660,7 +660,7 @@ async fn a_repair_takes_the_branch_from_the_owners_ended_worktree_with_its_files
     );
     let files = repair.with_file_name("a1-files");
     assert!(files.join("task.txt").exists());
-    fc_daemon::git::remove(&rig.ctx.cfg, &repo, &repair, "task/A9-1")
+    fc_daemon::git::remove(&rig.ctx.cfg, &repo, &repair, "task/A9-1", || Ok(Vec::new()))
         .await
         .unwrap();
     assert!(!repair.exists() && !files.exists());
@@ -3352,9 +3352,15 @@ async fn the_files_of_an_assignment_stand_beside_its_worktree_until_that_is_remo
         "findings.txt\ntask.txt\nV-3.1\n"
     );
     assert!(files.exists());
-    fc_daemon::git::remove(&rig.ctx.cfg, &repo, &worktree, "task/J-9")
-        .await
-        .unwrap();
+    fc_daemon::git::remove(
+        &rig.ctx.cfg,
+        &repo,
+        &worktree,
+        "task/J-9",
+        || Ok(Vec::new()),
+    )
+    .await
+    .unwrap();
     assert!(!worktree.exists() && !files.exists());
 }
 

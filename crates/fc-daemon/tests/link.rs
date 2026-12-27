@@ -635,6 +635,24 @@ async fn a_socket_path_that_is_taken_is_logged_and_the_link_still_runs() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn no_other_user_can_read_the_state_and_the_mirrors() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let mirrors = host.dir.path().join("mirrors");
+    std::fs::create_dir(&mirrors).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&mirrors, mode).unwrap();
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+
+    for dir in [host.dir.path().join("state"), mirrors] {
+        let mode = std::fs::metadata(&dir).unwrap().permissions();
+        let mode = std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777;
+        assert_eq!(mode, 0o700, "{}", dir.display());
+    }
+}
+
 #[test]
 fn a_state_dir_whose_mode_cannot_be_set_stops_the_daemon() {
     let dir = tempfile::tempdir().unwrap();

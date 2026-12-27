@@ -1092,6 +1092,7 @@ factory-core: `gh auth token` cannot be run: No such file or directory (os error
 factory-core: `gh auth token` cannot be run: no answer in 60 s
 factory-core: `gh auth token` prints nothing. Log in with `gh auth login`, or set token_file in core.toml
 factory-core: github backend http needs a [credentials] section
+factory-core: the remote of `acme/widgets` in [remotes] has a login, a query or a fragment in its URL. A secret can stand there, and the URL goes into logs and events. Leave it out: the credential helper of the daemon gives git the token of the attempt. A server that does not take that token needs ssh with a key
 factory-core: the hash of an operator token of `user` is not sha256:<hex>, as `factory-core token-hash` prints it
 factory-core: the user and the driver have the same operator token, so the core cannot tell them apart. Make a new token for the user, and do not give it to the driver. Put its hash from `factory-core token-hash` in the entry of the user in operator_tokens. The driver keeps the old token
 factory-core: the database URL does not parse (not shown, it can hold the password)

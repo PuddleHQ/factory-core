@@ -55,7 +55,7 @@ struct File {
     operator_tokens: Vec<OperatorToken>,
     #[serde(default)]
     tiers: BTreeMap<Tier, Vec<TierChoice>>,
-    /// Where daemons clone and push a repo, when not GitHub: a path or URL.
+    /// Where daemons clone and push a repo, when not GitHub: a path, or a URL without a login.
     #[serde(default)]
     remotes: BTreeMap<String, String>,
     /// The repository of factory-core, which gets the bug of each surgery.
@@ -149,6 +149,16 @@ fn state_dir(file: &File) -> Result<Option<PathBuf>, ConfigError> {
         )),
         dir => Ok(dir.clone()),
     }
+}
+
+fn remotes(file: BTreeMap<String, String>) -> Result<BTreeMap<RepoName, String>, ConfigError> {
+    let checked = file.into_iter().map(|(repo, remote)| {
+        fc_proto::remote::check(&remote).map_err(|why| {
+            ConfigError::Invalid(format!("the remote of `{repo}` in [remotes] {why}"))
+        })?;
+        Ok((RepoName(repo), remote))
+    });
+    checked.collect()
 }
 
 /// The secrets that the config has, and those in the files that it names. The error
@@ -430,11 +440,7 @@ impl Config {
             github,
             operator_tokens: file.operator_tokens,
             runtime: CoreConfig { tiers },
-            remotes: file
-                .remotes
-                .into_iter()
-                .map(|(repo, remote)| (RepoName(repo), remote))
-                .collect(),
+            remotes: remotes(file.remotes)?,
             factory_repo: file.factory_repo.map(RepoName),
             state_dir,
             secrets,
@@ -624,6 +630,25 @@ mod tests {
         assert!(
             refused.ends_with("state_dir must be an absolute path"),
             "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_remote_with_a_login_is_refused_by_the_name_of_its_repo() {
+        let with = |remote: &str| {
+            let remotes = format!("[remotes]\n\"a/fine\" = \"/srv/a\"\n\"a/b\" = \"{remote}\"\n");
+            try_load(&format!("{BASE}{FAKE}{remotes}"))
+        };
+        let taken = with("ssh://git@git.example/a/b.git").unwrap().remotes;
+        assert_eq!(taken[&"a/b".into()], "ssh://git@git.example/a/b.git");
+        assert_eq!(
+            with("https://bot:x@git.example/a/b.git")
+                .unwrap_err()
+                .to_string(),
+            "the remote of `a/b` in [remotes] has a login, a query or a fragment in its URL. A \
+             secret can stand there, and the URL goes into logs and events. Leave it out: the \
+             credential helper of the daemon gives git the token of the attempt. A server that \
+             does not take that token needs ssh with a key"
         );
     }
 
@@ -821,6 +846,7 @@ mod tests {
             format!("{BASE}factory_repo = \"HUNTER2\"\n{FAKE}"),
             format!("{BASE}factory_repo = \"x/HUNTER2.git\"\n{FAKE}"),
             format!("{BASE}state_dir = \"HUNTER2\"\n{FAKE}"),
+            format!("{BASE}{FAKE}[remotes]\n\"a/b\" = \"https://HUNTER2@h/a.git\"\n"),
             format!("{BASE}HUNTER2 = 1\nHUNTER2 = 2\n{FAKE}"),
             format!("{BASE}[tiers.HUNTER2]\n{FAKE}"),
             format!("{BASE}database_url = \"postgres://u:HUNTER2@h/db\"\n{FAKE}"),

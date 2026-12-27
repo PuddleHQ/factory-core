@@ -3,7 +3,7 @@
 //! [`branch`] is the one rule both ends of the host link hold a branch name to,
 //! [`checkout`] the one rule for the files beside a checkout or a worktree,
 //! [`link`] the one rule for the size of a message, and [`remote`] the one rule for the
-//! text of a URL.
+//! URL of a remote.
 
 pub mod branch;
 pub mod checkout;
