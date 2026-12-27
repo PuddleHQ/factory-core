@@ -49,12 +49,6 @@ fn successor(task: &Task) -> Option<(&TaskId, DepCause)> {
     }
 }
 
-/// The task that a row ended as a duplicate of.
-fn duplicated(row: &Task) -> Option<&TaskId> {
-    let named = successor(row).filter(|(_, cause)| *cause == DepCause::Duplicate);
-    named.map(|(to, _)| to)
-}
-
 /// Whether a PR of a task that ended is open. The core opens no other one for it
 /// (F6-J140), and links one that just opened before it reads any edge.
 fn has_open_pr(state: &State, task: &Task) -> bool {
@@ -132,15 +126,11 @@ impl State {
 
     /// The copy of a row, which another option took along when it replaced one.
     pub(crate) fn copy(&self, row: &Task) -> Option<&Task> {
-        // Every edge asks this, and most tasks can have none.
-        if duplicated(row).is_none() && !self.is_of_a_replaced_ruling(row) {
+        // Every edge asks this, and the search is long. Most tasks can have none.
+        let is_dropped = matches!(row.state, TaskState::Dropped { .. });
+        if !is_dropped && !self.is_of_a_replaced_ruling(row) {
             return None;
         }
-        self.any_copy(row)
-    }
-
-    /// The same for a row that a person dropped too. Its edges stay, and the alert on them.
-    pub(crate) fn any_copy(&self, row: &Task) -> Option<&Task> {
         let mut later = self.tasks.range(row.task_id..).map(|(_, it)| it);
         later.find(|it| it.copy_of == Some(row.task_id))
     }

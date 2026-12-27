@@ -956,7 +956,8 @@ the last row on the way that no old option made. So a row that a person added is
 option, and two rows that ended in the same one have one copy, if the later of them was copied. When the last row was `dropped`,
 somebody gave up what was left to do. What had merged by then, of that row or of one before it, was in the product all the same. So it is
 copied when this undo takes it back, and nothing else of a dropped row is (**judgment**, F2-J187). That is a copy of the row whose work merged,
-or of the last copy of that row when a person dropped that one. A row that the core dropped with `ruling-replaced` is not the last one when it or a row before it has a copy: the work went to that copy. The copy needs the decision, also when its original did not. The copy of a bug is about the same surgeries ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)).
+or of the last copy of that row when a person dropped that one. No copy comes when somebody has the work all the same (**judgment**, F2-J189): another
+row of the same redesign, or a dropped row with a merge of its own that stays. A row that the core dropped with `ruling-replaced` is not the last one when it or a row before it has a copy: the work went to that copy. The copy needs the decision, also when its original did not. The copy of a bug is about the same surgeries ([flow 8 §7.1](flow-08-recovery.md#71-the-surgery-record-mwe)).
 
 A row that a redesign ended left its work to the option of that decision. The rows of the option that applies now have it, so the row
 gets no copy, whichever decision is replaced. One case is different: the row itself is *made*. Its option rows are then old like the row,
@@ -1064,7 +1065,7 @@ A redesign decision that stays open, and whose row is copied, is about the copy 
 
 **The successor** of a row is found in this order (**judgment**, F2-J12):
 
-1. its copy;
+1. its copy, also when a person dropped the row (F2-J189);
 2. the successor of the row that it was split off from, through `follow_ups[]` or
    `finished_by`, as far up as that chain goes. Only a copy of such a row counts;
 3. for each replaced ruling that the row names in `rulings[]` or `ran_with[]`: all rows
@@ -2410,7 +2411,7 @@ Two of 2026-12-27, for the door of the page ([§12](#12-ui-view)). Both are reve
   that has no policy, because the core would then have to judge whether that policy is good enough. What the core takes for a
   script and the browser does not, such as one in a comment, only lets a text run that the build itself wrote. One that it misses does not run.
 
-Two more of 2026-12-26 and 2026-12-27, for the undo of a replaced option (§7.2):
+Three more of 2026-12-26 and 2026-12-27, for the undo of a replaced option (§7.2):
 
 - **F2-J187** (2026-12-26, changes F2-J168, F2-J172, F2-J178 and F4-J107): what became of the work of a row is read from the merges, and not from how the row
   ended (§7.2). A person can drop a row after a pull request of it merged: somebody opened a closed one again and merged it, and the row was to run once more.
@@ -2432,6 +2433,21 @@ Two more of 2026-12-26 and 2026-12-27, for the undo of a replaced option (§7.2)
   to a follow-up. That part had no undo, so the new option started on the old work, and a drop of it told nobody. Rejected: only a follow-up with a need that
   its task lacks, because a run can split its work for another reason, and the new option would then start too early. The cost: one that is about something else
   holds up the tasks of the new option until it ends or a person drops it.
+- **F2-J189** (2026-12-27, narrows F2-J187): the drop of a row by a person ends that row, and not its work. Where the work is after the drop decides on
+  the copy, on the edges and on `duplicates-dropped`. Six cases were wrong:
+
+  - A row was a duplicate of one that a person dropped after its own merge. That merge has the work of both, and the first row was copied all the same.
+  - A row had merged a part before its redesign, and a person dropped one of the rows of the redesign. The whole row was copied beside the others.
+  - A row had merged a part before a question, and a person dropped the row that went on with it. A duplicate of that one got no copy when the undo took the part back.
+  - An edge stayed on a dropped copy, with the alert `dep-dropped`, when a later replacement had copied it again.
+  - An alert told of a lost duplicate a second time when a person dropped a row of the next option. That one never had the work that a person gave up before.
+  - An alert told of a lost duplicate of a dropped copy, although the original of that copy had merged the work. An original that worked for a
+    replaced option does not count here: it merged other work than the copy was to do.
+
+  The merge of a dropped row or of a duplicate counts as all of its work, as for `duplicates-dropped`. What a row merged before a question or a redesign
+  is only a part, because it left the rest to others. When a person dropped each of those, the merged part is copied once the undo takes it back.
+  **What it costs:** a part that merged before a redesign can belong to the row that a person dropped. The undo takes that away and nobody is told.
+  Rejected: to copy the whole row then, because its other rows do most of that work a second time.
 
 ## 14. Open questions
 
