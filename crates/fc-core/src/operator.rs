@@ -705,60 +705,82 @@ impl Operator for OperatorService {
         &self,
         request: Request<pb::DecisionAnswerRequest>,
     ) -> Result<Response<pb::DecisionAnswerReply>, Status> {
-        decisions::answer(self, request).await.map(Response::new)
+        decisions::answer(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn decision_mark_fundamental(
         &self,
         request: Request<pb::DecisionMarkRequest>,
     ) -> Result<Response<pb::DecisionMarkReply>, Status> {
-        decisions::mark(self, request, EventBody::DecisionMarkedFundamental)
-            .await
-            .map(Response::new)
+        decisions::mark(
+            self,
+            self.holder(&request)?,
+            request.into_inner(),
+            EventBody::DecisionMarkedFundamental,
+        )
+        .await
+        .map(Response::new)
     }
 
     async fn decision_mark_irreversible(
         &self,
         request: Request<pb::DecisionMarkRequest>,
     ) -> Result<Response<pb::DecisionMarkReply>, Status> {
-        decisions::mark(self, request, EventBody::DecisionMarkedIrreversible)
-            .await
-            .map(Response::new)
+        decisions::mark(
+            self,
+            self.holder(&request)?,
+            request.into_inner(),
+            EventBody::DecisionMarkedIrreversible,
+        )
+        .await
+        .map(Response::new)
     }
 
     async fn decision_redraft(
         &self,
         request: Request<pb::DecisionRedraftRequest>,
     ) -> Result<Response<pb::DecisionRedraftReply>, Status> {
-        decisions::redraft(self, request).await.map(Response::new)
+        decisions::redraft(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn decision_steer(
         &self,
         request: Request<pb::DecisionSteerRequest>,
     ) -> Result<Response<pb::DecisionSteerReply>, Status> {
-        decisions::steer(self, request).await.map(Response::new)
+        decisions::steer(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn decision_defer(
         &self,
         request: Request<pb::DecisionDeferRequest>,
     ) -> Result<Response<pb::DecisionDeferReply>, Status> {
-        decisions::defer(self, request).await.map(Response::new)
+        decisions::defer(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn decision_withdraw(
         &self,
         request: Request<pb::DecisionWithdrawRequest>,
     ) -> Result<Response<pb::DecisionWithdrawReply>, Status> {
-        decisions::withdraw(self, request).await.map(Response::new)
+        decisions::withdraw(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn judgment_flag(
         &self,
         request: Request<pb::JudgmentFlagRequest>,
     ) -> Result<Response<pb::JudgmentFlagReply>, Status> {
-        decisions::flag(self, request).await.map(Response::new)
+        decisions::flag(self, self.holder(&request)?, request.into_inner())
+            .await
+            .map(Response::new)
     }
 
     async fn status(
@@ -786,21 +808,21 @@ impl Operator for OperatorService {
         &self,
         request: Request<pb::DecisionListRequest>,
     ) -> Result<Response<pb::DecisionPage>, Status> {
-        decisions::list(self, request).map(Response::new)
+        decisions::list(self, self.holder(&request)?, request.get_ref()).map(Response::new)
     }
 
     async fn decision_next(
         &self,
         request: Request<pb::DecisionNextRequest>,
     ) -> Result<Response<pb::DecisionPage>, Status> {
-        decisions::next(self, request).map(Response::new)
+        decisions::next(self, self.holder(&request)?, request.get_ref()).map(Response::new)
     }
 
     async fn decision_show(
         &self,
         request: Request<pb::DecisionShowRequest>,
     ) -> Result<Response<pb::DecisionPage>, Status> {
-        decisions::show(self, &request).map(Response::new)
+        decisions::show(self, self.holder(&request)?, &request.into_inner()).map(Response::new)
     }
 
     async fn surgery_open(

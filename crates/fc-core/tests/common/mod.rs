@@ -11,6 +11,7 @@
 #![allow(dead_code, reason = "each test binary uses part of this shared module")]
 
 pub mod daemon;
+pub mod page;
 pub mod rig;
 
 use fc_domain::{Event, EventBody, RepoName};
