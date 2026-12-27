@@ -180,6 +180,7 @@ pub async fn run(ctx: Arc<Ctx>, pool: String, tmux: Arc<Tmux>) {
     let configured = runtime.and_then(|r| r.bin.as_deref());
     let mut said = String::new();
     let program = loop {
+        let again = ctx.runtimes.time_to_ask(ASK_AGAIN);
         let program = match cfg.command.clone() {
             Some(command) => Ok(command),
             None => resolve_claude(configured, CLAUDE_WITHIN).await,
@@ -193,7 +194,7 @@ pub async fn run(ctx: Arc<Ctx>, pool: String, tmux: Arc<Tmux>) {
                 said = why;
             }
         }
-        ctx.runtimes.time_to_ask(ASK_AGAIN).await;
+        again.await;
     };
     let p = Probe {
         tmux,

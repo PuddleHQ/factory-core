@@ -18,6 +18,7 @@ use fc_proto::hostlink::v1::{
     reject::Reason, runtime_event::Kind,
 };
 use fc_proto::judged;
+use fc_proto::remote::without_logins;
 use nix::fcntl::{FcntlArg, fcntl};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::{AccessFlags, Pid, access, getpgid};
@@ -282,7 +283,7 @@ pub async fn run(ctx: Arc<Ctx>, assign: Assign, ctl: mpsc::UnboundedReceiver<Con
     let mut rec = AttemptRecord {
         key: key.clone(),
         task_id: wt.task_id.clone(),
-        repo: wt.repo.clone(),
+        repo: without_logins(&wt.repo),
         phase: Phase::Assigned,
     };
     let end = drive(&ctx, &assign, &mut rec, &mut ctl).await;
@@ -546,7 +547,7 @@ async fn attest(
         repo: assign
             .worktree
             .as_ref()
-            .map(|w| w.repo.clone())
+            .map(|w| without_logins(&w.repo))
             .unwrap_or_default(),
         branch: placed.branch.clone(),
         remote_head_sha,

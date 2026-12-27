@@ -90,10 +90,14 @@ async fn claude_is_looked_for_again_until_it_is_available_and_then_no_more() {
     assert_eq!(runtimes.infos(), std::slice::from_ref(&found));
     assert_eq!(runtimes.available("claude-cli").unwrap().info(), &found);
 
-    // A new session is a time to ask as well.
-    let wait = runtimes.time_to_ask(Duration::from_secs(1000));
-    let begins = async { runtimes.session_begins() };
-    tokio::join!(biased; wait, begins);
+    // Not all the time, and at a new session also when it begins during a look.
+    let mut wait = std::pin::pin!(runtimes.time_to_ask(Duration::from_secs(1000)));
+    let early = tokio::time::timeout(Duration::from_millis(10), &mut wait).await;
+    assert!(early.is_err());
+    let next = runtimes.time_to_ask(Duration::from_secs(1000));
+    runtimes.session_begins();
+    wait.await;
+    next.await;
 }
 
 #[tokio::test]
@@ -121,6 +125,11 @@ async fn claude_from_2_1_348_on_is_available_and_older_or_unreadable_is_not() {
             format!("{bin} --version answered \"Claude Code\"")
         )
     );
+    // The core gets the reason with each heartbeat.
+    let (long, bin) = detected(&"x".repeat(5000)).await;
+    let first = "x".repeat(200);
+    let why = format!("{bin} --version answered \"{first}\"");
+    assert_eq!(long, info(false, "", why));
     let missing = detect(Path::new("/nonexistent/claude")).await;
     assert_eq!(
         missing.info(),

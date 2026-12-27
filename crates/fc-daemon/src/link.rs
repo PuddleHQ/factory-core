@@ -15,6 +15,7 @@ use fc_proto::hostlink::v1::{
     RegisterReply, RegisterRequest, Reject, RunningAttempt, Started, core_msg, daemon_msg::Body,
     disposition::Action, host_link_client::HostLinkClient, reject::Reason,
 };
+use fc_proto::remote::without_logins;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -467,7 +468,7 @@ impl Daemon {
         let mut rec = AttemptRecord {
             key: key.clone(),
             task_id: wt.task_id,
-            repo: wt.repo,
+            repo: without_logins(&wt.repo),
             phase: Phase::Assigned,
         };
         let mut live = self.ctx.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -721,12 +722,14 @@ async fn try_cleanup(ctx: Arc<Ctx>, task_id: &str, paths: Vec<String>) -> std::i
         if !path.starts_with(&ctx.cfg.work_root) || path.components().any(|c| c.as_os_str() == "..")
         {
             kept.push(keep("outside the work root"));
-        } else if !path.exists() {
+        } else if !path.exists() && !git::is_half_removed(&path) {
             // The files beside it stay when something else removed it, or when
             // the daemon died between the two removals.
             beside::remove(&path);
             removed.push(path.display().to_string());
-        } else if let Some(reason) = keep_reason(&path).await {
+        } else if path.exists()
+            && let Some(reason) = keep_reason(&path).await
+        {
             kept.push(keep(&reason));
         } else {
             let rec = records

@@ -598,8 +598,8 @@ async fn a_clean_tree_git_cannot_remove_is_kept_with_the_reason() {
     // mirror that is not there.
     let mirror = host.dir.path().join("mirrors/.git");
     let reason = format!(
-        "remove failed: git worktree remove {} in {m}: fatal: cannot change to '{m}': No such file or directory",
-        clone.display(),
+        "remove failed: git worktree move {c} {c}.gone in {m}: fatal: cannot change to '{m}': No such file or directory",
+        c = clone.display(),
         m = mirror.display()
     );
     assert_eq!(c.kept, vec![kept(&clone, &reason)]);

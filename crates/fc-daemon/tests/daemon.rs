@@ -30,7 +30,7 @@ async fn a_git_that_takes_long_is_named_in_the_log_and_goes_on() {
     let real = Command::new("sh").args(["-c", "command -v git"]).output();
     let real = String::from_utf8(real.unwrap().stdout).unwrap();
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *' clone '*) sleep 12;; esac\n\
+        "#!/bin/sh\ncase \"$*\" in *' clone '*) sleep 15;; esac\n\
          exec {} -c 'url.{}.insteadOf=https://robot:hunter2@git.example/acme/api.git' \"$@\"\n",
         real.trim(),
         host.remote.display()
@@ -46,19 +46,31 @@ async fn a_git_that_takes_long_is_named_in_the_log_and_goes_on() {
     let mut link = core.reply(register_reply(1)).await;
 
     let steps = json!({"steps": [init("sess-1"), result(&json!({"outcome": "finish"}))]});
-    let mut assign = host.assign("J-1", "T-1", &steps);
-    if let core_msg::Body::Assign(assign) = &mut assign {
-        assign.worktree.as_mut().unwrap().repo = "acme/api".into();
+    for (seq, job, task) in [(1, "J-1", "T-1"), (2, "J-2", "T-2")] {
+        let mut assign = host.assign(job, task, &steps);
+        if let core_msg::Body::Assign(assign) = &mut assign {
+            assign.worktree.as_mut().unwrap().repo = "acme/api".into();
+        }
+        link.send(seq, assign).await;
     }
-    link.send(1, assign).await;
-    let ran = link.until(is_terminal).await;
-    assert_eq!(shapes(&ran).last().unwrap(), "result J-1", "{ran:?}");
+    for _ in 0..2 {
+        let ran = link.until(is_terminal).await;
+        assert!(shapes(&ran).last().unwrap().starts_with("result J-"));
+    }
 
     let log = std::fs::read_to_string(host.dir.path().join("daemon-1.log")).unwrap();
-    let slow: Vec<&str> = log.lines().filter(|l| l.contains("still runs")).collect();
-    let [slow] = &slow[..] else {
+    let slow = log.lines().filter(|l| l.contains("still runs"));
+    let (waits, slow): (Vec<&str>, Vec<&str>) = slow.partition(|l| l.contains("the wait"));
+    let ([waits], [slow]) = (&waits[..], &slow[..]) else {
         panic!("{log}");
     };
+    // The placement of the other run waits for the same mirror.
+    let mirror = host.dir.path().join("mirrors/acme_api.git");
+    let wait = format!(
+        "] still runs after 10s: the wait for {}, which another git has",
+        mirror.display()
+    );
+    assert!(waits.ends_with(&wait), "{waits}");
     assert!(
         slow.contains("] still runs after 10s: git -c credential"),
         "{slow}"
@@ -502,7 +514,8 @@ async fn the_cleanup_of_a_task_waits_for_a_process_that_is_about_to_end() {
 }
 
 /// F5-J122. The daemon can die between the removal of a worktree and that of
-/// the files beside it, and the core asks again.
+/// the files beside it, or while it deletes the worktree under its other name, and the
+/// core asks again.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cleanup_of_a_worktree_that_is_gone_removes_the_files_beside_it() {
     let mut core = Core::start().await;
@@ -534,6 +547,14 @@ async fn the_cleanup_of_a_worktree_that_is_gone_removes_the_files_beside_it() {
 
     assert_eq!(answer, Some(removed("T-88", &worktree)));
     assert_eq!((were_there, files.exists()), (true, false));
+
+    let rest = files.with_file_name("a1.gone");
+    std::fs::create_dir(&rest).unwrap();
+    std::fs::write(rest.join("README"), "the last file").unwrap();
+    link.send(3, cleanup_of("T-88", &worktree)).await;
+    let answer = link.next().await.unwrap().body;
+    assert_eq!(answer, Some(removed("T-88", &worktree)));
+    assert!(!rest.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

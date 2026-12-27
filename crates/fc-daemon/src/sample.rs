@@ -233,3 +233,32 @@ impl Sampler {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command that is ended has its time until its last process is through, and a
+    /// process that nobody has collected yet must not use that time up.
+    #[test]
+    fn a_group_lives_until_each_of_its_processes_has_ended() {
+        let proc_root = tempfile::tempdir().unwrap();
+        let put = |pid: &str, pgrp: i32, state: char| {
+            let dir = proc_root.path().join(pid);
+            std::fs::create_dir_all(&dir).unwrap();
+            let zeros = "0 ".repeat(40);
+            let stat = format!("{pid} (git) {state} 1 {pgrp} {pgrp} {zeros}");
+            std::fs::write(dir.join("stat"), stat).unwrap();
+        };
+        let lives = || group_lives(proc_root.path(), 50);
+
+        assert!(!lives());
+        put("101", 50, 'Z');
+        put("102", 51, 'S');
+        assert!(!lives());
+        put("103", 50, 'S');
+        assert!(lives());
+        put("103", 50, 'Z');
+        assert!(!lives());
+    }
+}

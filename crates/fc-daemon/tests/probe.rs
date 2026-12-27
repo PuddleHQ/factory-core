@@ -503,29 +503,38 @@ async fn a_probe_that_tmux_starts_no_session_for_is_down_at_once_with_the_reason
 async fn a_probe_without_claude_or_its_files_is_down() {
     let mut core = Core::start().await;
     let bin = tempfile::tempdir().unwrap();
-    let claude = bin.path().join("claude");
-    let config = format!(
-        "[runtimes.claude-cli]\nbin = \"{}\"\n[probe]\ninterval_s = 1\n",
-        claude.display()
-    );
-    let host = Host::with_config(&core, &config);
+    let at = |name: &str| bin.path().join(name);
+    // The `claude` on the PATH is a shim, and mise knows of none behind it yet.
+    std::fs::create_dir(at("shims")).unwrap();
+    std::fs::write(at("shims/claude"), "").unwrap();
+    let script = "#!/bin/sh\ncat \"$0.knows\"\necho >> \"$0.calls\"\n";
+    std::fs::rename(fake_claude(bin.path(), script), at("mise")).unwrap();
+    let asked = || std::fs::read(at("mise.calls")).map_or(0, |calls| calls.len());
+    let dirs = [at("shims"), bin.path().to_owned()].into_iter();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(dirs.chain(std::env::split_paths(&path))).unwrap();
+    let host = Host::with_config(&core, "[probe]\ninterval_s = 1\n");
     let _tmux = host.probe_tmux();
-    let (_daemon, mut link) = probing(&mut core, &host).await;
-    assert_eq!(
-        reports(&mut link, 1).await,
-        [(
-            State::Down,
-            "no claude binary for the probe: claude not found".to_owned()
-        )]
-    );
+    let env = [("PATH", std::path::Path::new(&path))];
+    let (_daemon, mut link) = probing_in(&mut core, &host, &env).await;
+    let told = "no claude binary for the probe: claude not found".to_owned();
+    assert_eq!(reports(&mut link, 1).await, [(State::Down, told.clone())]);
 
-    // At the next session it is there.
-    std::fs::rename(fake_claude(bin.path(), SHORT_LIVED), &claude).unwrap();
+    // It is looked for at the next session, and the same reason is told once.
     drop(link);
     core.register().await;
-    let mut link = core.reply(register_reply(2)).await;
+    let link = core.reply(register_reply(2)).await;
+    while asked() < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // At the one after that it is there.
+    let claude = fake_claude(bin.path(), SHORT_LIVED);
+    std::fs::write(at("mise.knows"), claude.display().to_string()).unwrap();
+    drop(link);
+    core.register().await;
+    let mut link = core.reply(register_reply(3)).await;
     let gone = "the tmux session or claude is gone".to_owned();
-    let told = "no claude binary for the probe: claude not found".to_owned();
     assert_eq!(
         reports(&mut link, 2).await,
         // Nobody acked the first one, so it comes again.

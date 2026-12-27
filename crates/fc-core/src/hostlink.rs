@@ -17,6 +17,7 @@ use fc_github::GitHub;
 use fc_proto::hostlink::v1 as pb;
 use fc_proto::hostlink::v1::host_link_server::HostLink;
 use fc_proto::link;
+use fc_proto::remote::without_logins;
 use fc_store::NewEvent;
 use pb::core_msg::Body as Cmd;
 use std::collections::{BTreeMap, HashSet};
@@ -66,7 +67,8 @@ async fn settle_finished(
     Ok(())
 }
 
-/// A daemon attests the remote it was given; events name the repo.
+/// A daemon attests the remote it was given; events name the repo. The login in the URL
+/// can have changed since then, and no event may have it.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "only these two events carry a branch attestation"
@@ -77,10 +79,11 @@ fn repo_names(body: &mut EventBody, remotes: &Remotes) {
         EventBody::DeathReported(d) => d.wip_push.as_mut(),
         _ => None,
     };
-    if let Some(a) = attestation
-        && let Some((repo, _)) = remotes.iter().find(|(_, remote)| **remote == a.repo.0)
-    {
-        a.repo = repo.clone();
+    if let Some(a) = attestation {
+        let url = without_logins(&a.repo.0);
+        let of_url = |(_, remote): &(&RepoName, &String)| without_logins(remote) == url;
+        let known = remotes.iter().find(of_url);
+        a.repo = known.map_or(RepoName(url), |(repo, _)| repo.clone());
     }
 }
 

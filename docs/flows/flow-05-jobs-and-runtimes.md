@@ -1031,17 +1031,29 @@ silent clone would keep the mirror, and with it every later attempt of the repo 
 same goes for a hook or a filter that a run wrote into the config of the mirror, and for the git of
 a cleanup.
 
-- **`git worktree remove` is not ended**, for the reason that flow 8 §3 gives for `rm -rf`. The deletion of
-  files moves no byte and needs next to no CPU. One that is ended half-way can leave a worktree without its
-  `.git`, and no later try can remove that. It also goes on when the daemon stops.
+- **The files of a worktree are deleted under another name**, and not by git. The deletion of files moves no
+  byte and needs next to no CPU, so on a slow disk it looks like a git that stands still. A removal that is cut
+  off can leave a worktree without its `.git`, and nobody can tell that one from a worktree with work in it. So
+  `git worktree move` first gives `a1` the name `a1.gone`. Git refuses that for a worktree that somebody
+  locked, or that has submodules. Then git's record and the branch go, and the files last, for as long as that
+  takes. No other git of the mirror waits for them. When the daemon stops meanwhile, the core sends the cleanup
+  again, and the next daemon finishes it.
 - **A placement that fails after `git worktree add` began** removes the worktree again, half or whole. The
   core learns a path from `Started` only, so no cleanup would come for it.
 - **A clone gets the name of the mirror once it is whole**, so one that was ended leaves none. A mirror
   without `HEAD` or without the refspec of origin is not whole, and the next placement replaces it. It does
   so only when the folder holds nothing but what a clone makes. Else the placement fails and names what is
-  in the way, because `worktrees` or `logs` can belong to work that is nowhere else.
-- **No text shows a login.** The user and the password in the URL of a remote are cut from the command and
-  from what git says, before the text goes to the log or into a `Reject`, which the core records for good.
+  in the way, because `worktrees` or `logs` can belong to work that is nowhere else. When only the refspec is
+  missing, it names the command that puts it back.
+- **A placement that waits for the mirror is named in the log** after 10 s. Another git has the mirror, and a
+  git that waits for a disk is not ended (flow 8 §3).
+- **No text shows a login.** The user, the password and the query are cut from the URL of a remote before it goes
+  into the log, a path, or a message to the core, which records some of them for good. The core cuts them from
+  the remote that a `Result` or a `Death` names, too, before it looks for the repo in `[remotes]`.
+- **The name of a mirror has no login**, so a mirror gets the new one when only the login in `[remotes]` changes.
+  A mirror from before 2026-12-27 can have a login in its name, as in `https___<user>_<password>_<host>_...`. The
+  daemon does not use it any more and makes a new clone. Remove the old folder in `mirror_root` by hand, with the
+  worktrees that belong to it, once nothing in them is needed.
 
 Git also gets no program that asks for a password (`GIT_ASKPASS` is empty), because its
 window would wait for a person.
@@ -3622,8 +3634,9 @@ The next eight are of 2026-12-23, for the `review` job.
   after 137 s, and with 120 s after 178 s. The watch, set to 20 s, let a clone from a server that was busy for
   150 s come to its end.
   The settings also miss a TLS that does not begin, a remote over `ssh` and a hook.
-  Rejected: the limit for `git worktree remove` too. Measured with 5 ms added to each
-  call on a file, in a tree of 20,000: it seemed to stand still for up to 90 s at a time in 272 s. `git status`
+  Rejected: `git worktree remove`, with this limit or without one. Measured with 5 ms added to each
+  call on a file, in a tree of 20,000: it seemed to stand still for up to 90 s at a time in 272 s. Without the
+  limit, a daemon that stops can still cut it off half-way. `git status`
   took 17 s, because it looks at the files in several threads, and a checkout wrote bytes all the time.
 - **F5-J160** (2026-12-26): the daemon ends a session in which the core said nothing for `HOST_LOST`, and connects
   again (§3.4). A core that is only slow ends itself after 2 min

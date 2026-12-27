@@ -14,7 +14,7 @@ use std::time::Duration;
 use common::{LOG_IN, git, web_remote};
 use fc_daemon::attempt::marker;
 use fc_daemon::config::Config;
-use fc_daemon::git::{self, keep_reason, mirror_path, remove, worktree_path};
+use fc_daemon::git::{self, is_half_removed, keep_reason, mirror_path, remove, worktree_path};
 use fc_daemon::ledger::{AttemptKey, Placed};
 use fc_proto::hostlink::v1::{TextFile, Worktree};
 
@@ -306,10 +306,38 @@ async fn a_leftover_worktree_of_the_same_attempt_is_replaced() {
     let rig = Rig::new();
     let first = rig.place("T-1", 1, "").await;
     std::fs::write(first.worktree.join("scratch"), "left over").unwrap();
+    git(&first.worktree, &["worktree", "lock", "."]);
     let again = rig.place("T-1", 1, "").await;
     assert_eq!(again, first);
     assert!(!again.worktree.join("scratch").exists());
     assert_eq!(git(&again.worktree, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn a_leftover_that_cannot_be_removed_is_named_in_the_error() {
+    let rig = Rig::new();
+    let path = worktree_path(&rig.cfg, "T-1", 1);
+    let locked = path.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("file"), "left over").unwrap();
+    let mode = |dir: &Path, mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(dir, mode).unwrap();
+    };
+    mode(&locked, 0o500);
+
+    let error = prepare(&rig.cfg, HELPER, &job_key("T-1"), &rig.wt("T-1", "")).await;
+
+    assert_eq!(
+        format!("{:#}", error.unwrap_err()),
+        format!(
+            "removing {}.gone: Permission denied (os error 13)",
+            path.display()
+        )
+    );
+    mode(&path.with_file_name("a1.gone/locked"), 0o700);
+    let placed = rig.place("T-1", 1, "").await;
+    assert!(!placed.worktree.join("locked").exists());
 }
 
 #[tokio::test]
@@ -476,17 +504,50 @@ async fn removing_a_worktree_drops_its_branch_unless_another_worktree_holds_it()
         &["rev-parse", "--verify", "-q", "refs/heads/task/T-2"]
     ));
 
-    let e = remove(&rig.cfg, &repo, &one.worktree, "task/T-1")
+    // Somebody said that this one stays.
+    let three = rig.place("T-3", 1, "").await.worktree;
+    git(&three, &["worktree", "lock", "."]);
+    let e = remove(&rig.cfg, &repo, &three, "task/T-3")
         .await
         .unwrap_err();
     assert!(
         format!("{e:#}").starts_with(&format!(
-            "git worktree remove {} in {}: fatal: ",
-            one.worktree.display(),
-            rig.mirror().display()
+            "git worktree move {three} {three}.gone in {}: fatal: ",
+            rig.mirror().display(),
+            three = three.display()
         )),
         "{e:#}"
     );
+    assert!(three.join("README").exists());
+}
+
+/// A daemon can stop at any point of a removal, and the core asks the next one again.
+#[tokio::test]
+async fn a_removal_that_was_cut_off_is_finished() {
+    let rig = Rig::new();
+    let mirror = rig.mirror();
+    let repo = rig.remote.display().to_string();
+    let branches = || git(&mirror, &["for-each-ref", "refs/heads/task"]);
+    for has_its_git in [true, false] {
+        let worktree = rig.place("T-1", 1, "").await.worktree;
+        let gone = worktree.with_file_name("a1.gone");
+        assert!(!is_half_removed(&worktree));
+        let [from, to] = [&worktree, &gone].map(|path| path.to_string_lossy());
+        git(&mirror, &["worktree", "move", &from, &to]);
+        if !has_its_git {
+            std::fs::remove_file(gone.join(".git")).unwrap();
+        }
+        assert!(is_half_removed(&worktree) && !branches().is_empty());
+
+        remove(&rig.cfg, &repo, &worktree, "task/T-1")
+            .await
+            .unwrap();
+
+        assert!(!gone.exists());
+        assert_eq!(branches(), "");
+        let listed = git(&mirror, &["worktree", "list", "--porcelain"]);
+        assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
+    }
 }
 
 /// Places `task` on `branch`, while the attempts of `in_use` run.
@@ -2214,32 +2275,6 @@ async fn a_failed_checkout_that_cannot_be_removed_is_replaced_by_the_next_one() 
     );
 }
 
-/// The deletion of many files on a slow disk moves no byte and needs next to no CPU. Here
-/// a filter makes the removal wait.
-#[tokio::test]
-async fn a_removal_that_seems_to_stand_still_is_not_ended() {
-    let rig = Rig::new();
-    let placed = rig.place("T-1", 1, "").await;
-    let begun = rig.dir.path().join("begun");
-    let slow = format!("touch {}; sleep 5; cat", begun.display());
-    let mirror = rig.mirror();
-    std::fs::write(mirror.join("info/attributes"), "* filter=slow\n").unwrap();
-    git(&mirror, &["config", "filter.slow.clean", &slow]);
-    // Git reads a file again whose time has changed.
-    let readme = std::fs::File::options()
-        .append(true)
-        .open(placed.worktree.join("README"))
-        .unwrap();
-    readme.set_modified(std::time::UNIX_EPOCH).unwrap();
-
-    let repo = rig.wt("T-1", "").repo;
-    let removal = remove(&rig.cfg, &repo, &placed.worktree, "task/T-1");
-    let (removed, _) = standing_still(removal, || begun.exists()).await;
-
-    removed.unwrap();
-    assert!(!placed.worktree.exists());
-}
-
 /// What a clone leaves that was killed, by this version and by the one before it, which
 /// cloned into the mirror itself.
 #[tokio::test]
@@ -2282,6 +2317,28 @@ async fn a_broken_mirror_with_more_than_a_clone_in_it_is_left_alone() {
     );
     assert_eq!(error, why);
     assert!(mirror.join("worktrees/a1").exists());
+
+    // Here nothing is broken but one line of its config.
+    let rig = Rig::new();
+    rig.place("T-1", 1, "").await;
+    let mirror = rig.mirror();
+    git(&mirror, &["config", "--unset", "remote.origin.fetch"]);
+
+    let error = refused(&rig, "T-2", &rig.wt("T-2", "")).await;
+
+    let m = mirror.display();
+    let line =
+        format!("git -C {m} config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'");
+    let why = format!(
+        "the mirror {m} is not whole, and no clone makes the \"worktrees\" in it: put its refspec \
+         back with `{line}`"
+    );
+    assert_eq!(error, why);
+    let status = std::process::Command::new("sh")
+        .args(["-c", &line])
+        .status();
+    assert!(status.unwrap().success());
+    rig.place("T-2", 1, "").await;
 }
 
 /// An error goes to the core, which records it for good.
@@ -2299,8 +2356,18 @@ async fn no_error_shows_the_login_in_the_url_of_a_remote() {
         ..judged(&rig, "J-1", &rig.base_sha)
     };
 
+    // The core sends the URL of `[remotes]` as the repo.
+    let with_login = rig.cfg.repo_url_template.clone();
+    let of_remotes = Worktree {
+        repo: with_login.clone(),
+        ..rig.wt("T-2", "")
+    };
+    let mirror = mirror_path(&rig.cfg, &with_login);
+    assert_eq!(mirror, mirror_path(&rig.cfg, &url));
+
     for (job, wt, command) in [
         ("T-1", clone, "clone --bare"),
+        ("T-2", of_remotes, "clone --bare"),
         ("J-1", judged, "--no-auto-maintenance"),
     ] {
         let error = refused(&rig, job, &wt).await;
@@ -2310,6 +2377,42 @@ async fn no_error_shows_the_login_in_the_url_of_a_remote() {
             "{error}"
         );
     }
+}
+
+/// A mirror is named without the login, so a new password meets the mirror of the old one.
+#[tokio::test]
+async fn a_mirror_takes_the_new_login_of_its_remote_and_no_other_change() {
+    let rig = Rig::new();
+    let [old, new] =
+        ["hunter1", "hunter2"].map(|p| format!("https://robot:{p}@git.example/acme/api.git"));
+    let mirror = mirror_path(&rig.cfg, &old);
+    let real = rig.remote.display().to_string();
+    std::fs::create_dir_all(&rig.cfg.mirror_root).unwrap();
+    let to = mirror.to_string_lossy();
+    git(rig.dir.path(), &["clone", "-q", "--bare", &real, &to]);
+    // Only the new login opens the remote.
+    let refspec = "+refs/heads/*:refs/remotes/origin/*";
+    for (key, value) in [
+        ("remote.origin.fetch", refspec),
+        ("remote.origin.url", old.as_str()),
+        (&format!("url.{real}.insteadOf"), new.as_str()),
+    ] {
+        git(&mirror, &["config", key, value]);
+    }
+    let origin = || git(&mirror, &["config", "remote.origin.url"]);
+    let wt = |task: &str| Worktree {
+        repo: new.clone(),
+        ..rig.wt(task, "")
+    };
+
+    let placed = prepare(&rig.cfg, HELPER, &job_key("T-1"), &wt("T-1")).await;
+    assert_eq!(placed.unwrap().base_sha, rig.base_sha);
+    assert_eq!(origin(), new);
+
+    git(&mirror, &["config", "remote.origin.url", &real]);
+    let placed = prepare(&rig.cfg, HELPER, &job_key("T-2"), &wt("T-2")).await;
+    assert_eq!(placed.unwrap().base_sha, rig.base_sha);
+    assert_eq!(origin(), real);
 }
 
 /// Such as the window of a desktop, which waits for a person. A run can also write

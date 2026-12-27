@@ -121,7 +121,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
 
     #[tokio::test(start_paused = true)]
     async fn a_look_that_gets_no_answer_ends_and_counts_as_silence() {
@@ -132,6 +134,43 @@ mod tests {
 
         assert_eq!(why, "Postgres has answered no new connection for 120 s");
         assert_eq!(start.elapsed().as_secs(), 120);
+    }
+
+    /// A Postgres with no place for one more connection still has the session of a long
+    /// restore, which must not end for that.
+    #[tokio::test(start_paused = true)]
+    async fn a_postgres_that_refuses_the_connection_of_a_look_has_answered() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let fields = b"SFATAL\0VFATAL\0C53300\0Msorry, too many clients already\0\0";
+            let length = u32::try_from(fields.len() + 4).unwrap().to_be_bytes();
+            let refusal = [&b"E"[..], &length, fields].concat();
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let length = client.read_u32().await.unwrap() as usize;
+                let mut hello = vec![0; length - 4];
+                client.read_exact(&mut hello).await.unwrap();
+                client.write_all(&refusal).await.unwrap();
+            }
+        });
+        let config: Config = format!("host=127.0.0.1 port={port} user=core")
+            .parse()
+            .unwrap();
+        let refused = Cell::new(0);
+        let look = async || {
+            if refused.get() == 30 {
+                return Ok(false);
+            }
+            refused.set(refused.get() + 1);
+            Store::open(&config).await.map(|_| true)
+        };
+        let start = Instant::now();
+
+        let why = lost(LOOK_WITHIN, look).await;
+
+        assert_eq!(why, "Postgres has ended its session");
+        assert_eq!(start.elapsed().as_secs(), 310);
     }
 
     /// Two faults of 110 s, and then the end of the session.

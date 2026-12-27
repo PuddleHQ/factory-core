@@ -1674,8 +1674,11 @@ fn attested(repo: &str) -> pb::BranchAttestation {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attested_remote_is_recorded_as_the_repo_it_serves() {
-    let remote = "/srv/git/factory-core.git";
-    let (h, token) = enrolled_with(&format!("[remotes]\n\"{REPO}\" = \"{remote}\"\n"), &[]).await;
+    // The login changed after the run had begun.
+    let [remote, now] =
+        ["hunter2", "hunter3"].map(|p| format!("https://bot:{p}@git.example/factory-core.git"));
+    let remote = remote.as_str();
+    let (h, token) = enrolled_with(&format!("[remotes]\n\"{REPO}\" = \"{now}\"\n"), &[]).await;
     let mut client = client(&h).await;
     let (_, mut session) = link(&mut client, &token, register_request()).await;
 
@@ -1689,7 +1692,8 @@ async fn an_attested_remote_is_recorded_as_the_repo_it_serves() {
         }))
     };
     session.send(1, result("J-71", remote)).await;
-    session.send(2, result("J-72", "/srv/git/other.git")).await;
+    let other = "https://bot:hunter2@git.example/other.git";
+    session.send(2, result("J-72", other)).await;
     session
         .send(
             3,
@@ -1722,7 +1726,10 @@ async fn an_attested_remote_is_recorded_as_the_repo_it_serves() {
         repos,
         [
             ("J-71/1".to_owned(), REPO.to_owned()),
-            ("J-72/1".to_owned(), "/srv/git/other.git".to_owned()),
+            (
+                "J-72/1".to_owned(),
+                "https://git.example/other.git".to_owned()
+            ),
             ("J-73/1".to_owned(), REPO.to_owned()),
         ]
     );

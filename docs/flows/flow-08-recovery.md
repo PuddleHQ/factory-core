@@ -215,12 +215,15 @@ answer soon. Work that can rightly take long has a limit on the time in which no
 
 These have none:
 
-- **The removal of a tree in the daemon**: `rm -rf`, its own removal of a directory, and `git worktree
-  remove`. A big checkout takes long, and on a slow disk the deletion looks like standing still. One
-  that does stand still is stuck in the kernel, and no signal ends it there. The daemon's log names a
-  removal and a git that run for longer than 10 s.
+- **The removal of a tree in the daemon**: `rm -rf`, and its own removal of a directory. A big
+  checkout takes long, and on a slow disk the deletion looks like standing still. One that does stand
+  still is stuck in the kernel, and no signal ends it there. The daemon's log names a removal and a git
+  that run for longer than 10 s.
 - **A git that waits for a disk.** It counts as busy (F5-J159), also when the disk never answers. No
-  signal ends that wait either.
+  signal ends that wait either. It holds the mirror, so each later placement of the repo on that host
+  waits as well. The daemon's log names the git, and each wait for the mirror, after 10 s. The core ends
+  each of these attempts 10 min after its `Accept` or dispatch, and raises the alert `start-deadline` on
+  the host ([flow 5 §7.5](flow-05-jobs-and-runtimes.md#75-hung-runs)). A person has to look at the disk.
 - **The statements of a restore that wait at a lock.** Only a person knows whether the session that
   has the lock may go (§9).
 - **`fc-dev replay-check`.** Only its connection has a limit, of 30 s. A person starts it, waits for it

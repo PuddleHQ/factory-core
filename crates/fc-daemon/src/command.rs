@@ -64,13 +64,17 @@ impl Running {
         out.ok()
     }
 
+    /// Returns when the group is gone, or after `KILLED_LIMIT`. Its output ends a moment
+    /// earlier, because a process that dies closes its files first. The daemon goes on
+    /// meanwhile.
     async fn end(mut self) {
         let group = self.group.take();
-        let ending = tokio::task::spawn_blocking(move || group.into_iter().for_each(end_group));
+        let end = |group| {
+            end_group(group);
+            wait_until_gone(group, KILLED_LIMIT);
+        };
+        let ending = tokio::task::spawn_blocking(move || group.into_iter().for_each(end));
         ending.await.ok();
-        tokio::time::timeout(KILLED_LIMIT, &mut self.output)
-            .await
-            .ok();
     }
 }
 
@@ -88,11 +92,18 @@ impl Drop for Running {
 fn end_group(group: Pid) {
     // An error says that the group is gone.
     killpg(group, Signal::SIGTERM).ok();
-    let until = std::time::Instant::now() + ENDS_WITHIN;
-    while group_lives(Path::new("/proc"), group.as_raw()) && std::time::Instant::now() < until {
+    wait_until_gone(group, ENDS_WITHIN);
+    killpg(group, Signal::SIGKILL).ok();
+}
+
+/// Waits for the end of every process of the group, for `limit` at the most.
+fn wait_until_gone(group: Pid, limit: Duration) {
+    let start = std::time::Instant::now();
+    while group_lives(Path::new("/proc"), group.as_raw())
+        && !limit.saturating_sub(start.elapsed()).is_zero()
+    {
         std::thread::sleep(Duration::from_millis(10));
     }
-    killpg(group, Signal::SIGKILL).ok();
 }
 
 /// Runs `command`. At `until` it is ended, and there is no output.
@@ -106,12 +117,6 @@ pub(crate) async fn output_until(
     }
     running.end().await;
     Ok(None)
-}
-
-/// Runs `command` for as long as it takes, for one that must not be left half done.
-/// When the call is dropped, the command goes on.
-pub(crate) async fn output_to_the_end(command: &mut Command) -> std::io::Result<Output> {
-    command.process_group(0).stdin(Stdio::null()).output().await
 }
 
 /// What `command` answers within `limit`.
@@ -235,7 +240,7 @@ mod tests {
     }
 
     /// Says what it gets, and cleans up on SIGTERM.
-    const CLEANS_UP: &str = "touch lock; trap 'rm lock; exit' TERM; echo up; sleep 100 & wait";
+    const CLEANS_UP: &str = "trap 'rm lock; exit' TERM; touch lock; echo up; sleep 100 & wait";
 
     fn sh_in(dir: &Path, script: &str) -> Command {
         let mut sh = Command::new("sh");
@@ -279,43 +284,34 @@ mod tests {
     async fn a_command_that_ignores_the_request_to_end_is_killed() {
         let dir = tempfile::tempdir().unwrap();
         let pid = dir.path().join("pid");
-        let deaf = "trap '' TERM; echo $$ > new; mv new pid; while :; do sleep 1; done";
+        let asked = dir.path().join("asked");
+        let deaf =
+            "trap ': > asked' TERM; echo $$ > new; mv new pid; while :; do sleep 1 & wait; done";
 
+        let running = Running::start(&mut sh_in(dir.path(), deaf)).unwrap();
+        is_there(&pid).await;
         let start = Instant::now();
-        let ended = output_within(&mut sh_in(dir.path(), deaf), Duration::from_secs(2)).await;
-        assert_eq!(ended.unwrap_err().to_string(), "no answer in 2s");
-        assert!(start.elapsed() >= Duration::from_secs(7), "it had its time");
-        assert!(!lives(&pid));
+        {
+            let mut ended = std::pin::pin!(running.end());
+            tokio::select! {
+                biased;
+                () = &mut ended => panic!("the daemon stood still, or the command was not asked"),
+                () = is_there(&asked) => {}
+            }
+            ended.await;
+        }
+        let took = start.elapsed();
+        assert!(took >= ENDS_WITHIN, "it had its time");
+        // A machine can be too busy to let a killed process end.
+        assert!(!lives(&pid) || took >= ENDS_WITHIN + KILLED_LIMIT);
 
         std::fs::remove_file(&pid).unwrap();
-        let mut sh = sh_in(dir.path(), deaf);
-        tokio::select! {
-            out = output_within(&mut sh, Duration::from_secs(100)) => panic!("{out:?}"),
-            () = is_there(&pid) => {}
-        }
+        let running = Running::start(&mut sh_in(dir.path(), deaf)).unwrap();
+        is_there(&pid).await;
+        drop(running);
         // Killed and gone are not the same moment.
         while lives(&pid) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }
-
-    #[tokio::test]
-    async fn a_command_that_must_not_be_left_half_done_goes_on_when_its_call_is_dropped() {
-        let dir = tempfile::tempdir().unwrap();
-        let (begun, done) = (dir.path().join("begun"), dir.path().join("done"));
-        let mut sh = sh_in(dir.path(), "touch begun; sleep 1; touch done");
-
-        tokio::select! {
-            out = output_to_the_end(&mut sh) => panic!("{out:?}"),
-            () = is_there(&begun) => assert!(!done.exists()),
-        }
-
-        is_there(&done).await;
-        let out = output_to_the_end(&mut sh_in(dir.path(), "echo out; echo err >&2")).await;
-        let out = out.unwrap();
-        assert_eq!(
-            (&out.stdout[..], &out.stderr[..]),
-            (&b"out\n"[..], &b"err\n"[..])
-        );
     }
 }

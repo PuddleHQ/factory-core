@@ -89,19 +89,23 @@ impl Runtimes {
         self.session.notify_waiters();
     }
 
-    /// Waits until it is time to look again for what is missing.
-    pub async fn time_to_ask(&self, every: Duration) {
-        tokio::time::timeout(every, self.session.notified())
-            .await
-            .ok();
+    /// Waits until it is time to look again for what is missing. A session that begins
+    /// after this call counts, also before the wait: call it before the look.
+    pub fn time_to_ask(&self, every: Duration) -> impl Future<Output = ()> {
+        let session = self.session.notified();
+        async move {
+            tokio::time::timeout(every, session).await.ok();
+        }
     }
 
     /// Looks for `claude` again until it is available: at each new session, and `every`
     /// so often. It can have been slow once, on a busy host, or come later. The next
     /// heartbeat tells the core.
     pub async fn keep_asking(&self, cfg: &RuntimeConfig, every: Duration) {
+        let mut again = self.time_to_ask(every);
         while self.available(CLAUDE_CLI).is_none() {
-            self.time_to_ask(every).await;
+            again.await;
+            again = self.time_to_ask(every);
             let claude = ClaudeCli::detect(cfg, CLAUDE_WITHIN).await;
             if !self.infos().contains(claude.info()) {
                 crate::log(&format!("runtime {CLAUDE_CLI}: {:?}", claude.info()));
@@ -138,7 +142,11 @@ impl ClaudeCli {
         };
         let asked = output_within(Command::new(&bin).arg("--version"), limit).await;
         let version = match asked {
-            Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+            // Whatever answered here, the core gets its first words with each heartbeat.
+            Ok(out) => {
+                let said = String::from_utf8_lossy(&out.stdout);
+                said.trim().chars().take(200).collect::<String>()
+            }
             Err(why) => {
                 let info = unavailable(format!("{} --version: {why:#}", bin.display()));
                 return Self { bin, info };
