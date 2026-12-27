@@ -52,6 +52,9 @@ service Operator {
   // The reads. They record nothing and carry no key.
   rpc Status(StatusRequest) returns (StatusReply);
   rpc Queue(QueueRequest) returns (QueueReply);
+  // Both tokens. A link to the page that works once, for the person of the token. It is
+  // no event, and it ends the last session of this person at the page.
+  rpc PageLink(PageLinkRequest) returns (PageLinkReply);
   rpc JudgmentShow(JudgmentShowRequest) returns (JudgmentShowReply);
   rpc SurgeryList(SurgeryListRequest) returns (SurgeryListReply);
   // Both tokens. The page is for the person of the token: it names only commands
@@ -367,6 +370,13 @@ message HostStatus { string host_id = 1; string name = 2; string state = 3;
 message PoolStatus { string pool = 1; string state = 2; float five_h_pct = 3;
                      float seven_d_pct = 4; }
 message AlertStatus { string kind = 1; string subject = 2; string detail = 3; }
+
+message PageLinkRequest {}
+message PageLinkReply {
+  string url = 1;                      // it holds a secret: whoever opens it first is the person
+  string person = 2;                   // user or driver
+  string ended_session_of = 3;         // when the session began that this ends; empty without one
+}
 
 message QueueRequest {}
 message QueueReply {

@@ -73,6 +73,10 @@ pub enum Command {
     /// place among the tasks that are ready. `-` marks one that waits for a
     /// time, a task or a decision.
     Queue,
+    /// Print a link to the page, where you read the open questions and answer them. It
+    /// signs you in as the owner of the token. It works once, within 2 minutes, and ends
+    /// your last session there.
+    Page,
 }
 
 #[derive(Debug, Subcommand)]
@@ -383,6 +387,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         cli.command,
         Command::Status
             | Command::Queue
+            | Command::Page
             | Command::Judgment(JudgmentCommand::Show { .. })
             | Command::Surgery(SurgeryCommand::List)
             | Command::Decision(
@@ -461,6 +466,7 @@ async fn call(client: &mut Client, key: String, command: Command) -> Result<Vec<
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
         Command::Queue => queue(&client.queue(pb::QueueRequest {}).await?.into_inner()),
         Command::Judgment(command) => judgment(client, key, command).await?,
+        Command::Page => page(client.page_link(pb::PageLinkRequest {}).await?.into_inner()),
     })
 }
 
@@ -587,6 +593,25 @@ async fn task(
             )]
         }
     })
+}
+
+/// The link has a line of its own, so that a terminal can open it.
+fn page(link: pb::PageLinkReply) -> Vec<String> {
+    let mut lines = vec![
+        link.url,
+        format!(
+            "It signs you in as the {}. It works once, within 2 minutes: do not give it to anybody.",
+            link.person
+        ),
+    ];
+    if !link.ended_session_of.is_empty() {
+        lines.push(format!(
+            "It ended the session that began at {}. If that was not yours, another program used \
+             your last link, and could answer in your name since then.",
+            link.ended_session_of
+        ));
+    }
+    lines
 }
 
 async fn judgment(

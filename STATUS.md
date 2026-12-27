@@ -320,7 +320,7 @@ says "keep", the driver recommends the default. Ask 1 to 7 and 23 first.
 | 21 | Three smaller ones in [flow 11](docs/flows/flow-11-generators-goals.md#open-questions): the time of the quality review, a goal that is built already, and known faults at the end of a milestone | as written there | keep |
 | 22 | Is the release run (unit 15) built directly after goals? Until it exists no milestone can end, so only the first one is ever worked on ([flow 11 §8.1](docs/flows/flow-11-generators-goals.md#81-states)) | yes | **yes** |
 | 23 | May the build of the page use a package with the licence MPL-2.0? `vite` needs `lightningcss`, which has it. It runs at build time, and no line of it reaches the page. `deny.toml` leaves a new licence to the operator | **no. The page itself is not built before the yes**, only the core's side of it | **yes, for that package alone** |
-| 24 | How does the user log in on the page, where no traefik is? | not built. Planned: `core page` prints a link that works once, and the browser never gets the user's token | keep. The other ways are to paste the token into the page, or no login |
+| 24 | How does the user log in on the page, where no traefik is? | `core page` prints a link that works once, and the browser never gets the user's token | keep. The other ways are to paste the token into the page, or no login |
 | 25 | Does the page show the Markdown of a worker as plain text? | not built. Planned: yes. No link can be clicked and no picture is loaded | keep |
 | 26 | Does the build of the page do without ESLint, which brings 104 packages? | not built. Planned: yes, with a strict type check and a small check of our own that refuses `{@html}` | keep |
 | 27 | Does the page show a task with its decisions, but no queue and no status? | not built. Planned: yes. The rest stays in the CLI | keep |
@@ -390,7 +390,7 @@ needs have merged. The units that are done are in the table [above](#done).
 | 14 | `generators` | flow 11 §2 to §4: the planner's survey, the quality review, duplicates; in flow 4 generated rows and security severity in the order, `match-held`, and the generator facts of a shortage | 12, 13 |
 | 15 | `release-run` | flow 11 §8, and the release workflow of factory-core; its release rows in the order of flow 4 and in the test of F4-J22; the second wait of issue 32 | 12 |
 | 16 | `recovery` | flow 8: the crash-loop guard, service units, surgery, backup and restore. The wait for Postgres, the clock gap, `factory-core dump`, the refusal of a newer schema, the lock of one core for one database, `factory-core restore`, the record of a surgery, the commands that need one, and the marker of a crash loop are built. The boot on a restored database is not. The service units need root, and the boot task, `.wslconfig` and the power setting are on the Windows side: the user runs those steps | in work |
-| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12). The door in the core, and the commands and the reads as JSON, are built. After them: the login, and then the page, which waits for question 23 | in work |
+| 17 | `decision-page` | the minimal decision page in SvelteKit (flow 2 §12). The door in the core, the login, and the commands and the reads as JSON are built. After them: the page, which waits for question 23 | in work |
 | 18 | `state-size` | issue 10: the cost of a pass and of a write | 7 |
 | 19 | `direct-merge` | issue 9: a repo without a merge queue. Factory-core has one, so this comes last | 8 |
 

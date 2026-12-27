@@ -4,11 +4,9 @@
 use axum::http::header::{HOST, ORIGIN};
 use axum::http::uri::Authority;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use std::net::SocketAddr;
 
 pub(super) struct Guard {
-    /// The one name of the page. `localhost` is none: the core does not own it, and
-    /// another program can listen on its other address, `[::1]`, with the same port.
+    /// The one name of the page, with its port.
     host: String,
 }
 
@@ -17,10 +15,8 @@ pub(super) fn is_api(path: &str) -> bool {
 }
 
 impl Guard {
-    pub(super) fn new(address: SocketAddr) -> Self {
-        Self {
-            host: address.to_string(),
-        }
+    pub(super) fn new(host: String) -> Self {
+        Self { host }
     }
 
     pub(super) fn check(
@@ -38,7 +34,7 @@ impl Guard {
         if host != Some(&self.host) || named.is_some_and(|named| named != self.host) {
             return Err((
                 StatusCode::MISDIRECTED_REQUEST,
-                "the page has another address",
+                "the page has another address, which `core page` prints",
             ));
         }
         if !is_api(uri.path()) {

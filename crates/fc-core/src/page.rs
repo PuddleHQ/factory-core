@@ -3,7 +3,8 @@
 //! steer the factory, so `guard` keeps every other page of the browser out.
 
 use crate::config::{OperatorActor, Page};
-use crate::operator::OperatorService;
+use crate::hostlink::bearer;
+use crate::operator::{OperatorService, random_hex};
 use axum::Router;
 use axum::extract::{Extension, FromRequestParts, Path, Request, State};
 use axum::http::header::{
@@ -11,7 +12,7 @@ use axum::http::header::{
     REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::request::Parts;
-use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -22,7 +23,9 @@ use guard::Guard;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use sessions::Sessions;
 use socket2::SockRef;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -34,13 +37,19 @@ mod commands;
 mod files;
 mod guard;
 mod reads;
+pub(crate) mod sessions;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PageError {
     #[error(transparent)]
     Files(#[from] FilesError),
-    #[error("its address cannot be used: {0}")]
-    Listen(#[from] std::io::Error),
+    #[error("its address {at} cannot be used: {source}")]
+    Listen {
+        at: SocketAddr,
+        source: std::io::Error,
+    },
+    #[error("it gets no name: {0}")]
+    Name(std::io::Error),
     #[error("its scripts have no policy: {0}")]
     Policy(#[from] InvalidHeaderValue),
 }
@@ -59,6 +68,9 @@ const HEADERS: [(HeaderName, &str); 4] = [
     ),
 ];
 
+/// The one address under `/api` that answers without a session, because it gives one.
+const SIGN_IN: &str = "/api/session";
+
 /// The most connections at once. The others wait, so that the page never takes the open
 /// files that the rest of the core needs.
 const CONNECTIONS: usize = 64;
@@ -75,7 +87,6 @@ struct Door {
     guard: Arc<Guard>,
     policy: HeaderValue,
     files: Arc<Files>,
-    streams: reads::Streams,
     operator: Arc<OperatorService>,
 }
 
@@ -85,11 +96,28 @@ impl Door {
         let (uri, headers) = (request.uri(), request.headers());
         let checked = self.guard.check(request.method(), uri, headers);
         checked.map_err(|(status, why)| Refused(status, why.to_owned()))?;
-        if !guard::is_api(uri.path()) {
+        if !guard::is_api(uri.path()) || uri.path() == SIGN_IN {
             return Ok(None);
         }
-        let holder = MetadataMap::from_headers(headers.clone());
-        Ok(Some(self.operator.holder_of(&holder)?))
+        self.person(headers).map(Some)
+    }
+
+    /// Whose session a request with these headers has.
+    fn person(&self, headers: &HeaderMap) -> Result<OperatorActor, Refused> {
+        self.session(headers, Sessions::person)
+    }
+
+    /// Something of the session that a request with these headers has. No token of an
+    /// operator works here, because it can do more than the page.
+    fn session<T>(
+        &self,
+        headers: &HeaderMap,
+        what: fn(&Sessions, &str) -> Option<T>,
+    ) -> Result<T, Refused> {
+        let headers = MetadataMap::from_headers(headers.clone());
+        let found = what(&self.operator.sessions, bearer(&headers)?);
+        let why = "you are not signed in any more. `core page` prints a link that signs you in";
+        found.ok_or_else(|| Refused(StatusCode::UNAUTHORIZED, why.to_owned()))
     }
 }
 
@@ -142,18 +170,24 @@ fn policy(files: &Files) -> Result<HeaderValue, InvalidHeaderValue> {
     ))
 }
 
-/// Reads the files of the page, listens, and says where.
+/// Reads the files of the page, gives it a name and listens.
+///
+/// A browser keeps the service worker of an address for good, so another program that had
+/// the address while the core was down could answer for the page. Nobody has had a name
+/// that is new at each start. Browsers take every name under `localhost` for this
+/// machine, `[::1]` before `127.0.0.1`, so the core has to hold both.
 pub(crate) async fn open(page: &Page, operator: Arc<OperatorService>) -> Result<(), PageError> {
     let files = Files::read(&page.dir)?;
-    let listener = TcpListener::bind(page.listen).await?;
-    // Each connection inherits it.
-    SockRef::from(&listener).set_tcp_user_timeout(Some(UNREAD_LASTS))?;
-    let address = listener.local_addr()?;
+    let policy = policy(&files)?;
+    let (v4, port) = listen((Ipv4Addr::LOCALHOST, page.port).into()).await?;
+    let (v6, _) = listen((Ipv6Addr::LOCALHOST, port).into()).await?;
+    let name = random_hex::<16>().map_err(PageError::Name)?;
+    let host = format!("p{name}.localhost:{port}");
+    operator.page.get_or_init(|| host.clone());
     let door = Door {
-        guard: Arc::new(Guard::new(address)),
-        policy: policy(&files)?,
+        guard: Arc::new(Guard::new(host)),
+        policy,
         files: Arc::new(files),
-        streams: reads::Streams::default(),
         operator,
     };
     // The check stands around the finished routes, so none can be outside it.
@@ -164,15 +198,34 @@ pub(crate) async fn open(page: &Page, operator: Arc<OperatorService>) -> Result<
         reason = "stdout says where the page is, as it says where the core listens"
     )]
     {
-        println!("factory-core page at http://{address}");
+        println!("factory-core page on port {port}: `core page` prints its address");
     }
-    crate::supervise("the page", tokio::spawn(serve(listener, router)));
+    let slots = Arc::new(Semaphore::new(CONNECTIONS));
+    for listener in [v4, v6] {
+        let served = serve(listener, router.clone(), slots.clone());
+        crate::supervise("the page", tokio::spawn(served));
+    }
     Ok(())
+}
+
+/// Listens there, and says on which port.
+async fn listen(at: SocketAddr) -> Result<(TcpListener, u16), PageError> {
+    let bound = async {
+        let listener = TcpListener::bind(at).await?;
+        // Each connection inherits it.
+        SockRef::from(&listener).set_tcp_user_timeout(Some(UNREAD_LASTS))?;
+        let port = listener.local_addr()?.port();
+        Ok((listener, port))
+    };
+    bound
+        .await
+        .map_err(|source| PageError::Listen { at, source })
 }
 
 /// Every route. A handler under `/api` finds the person as an `Extension`.
 fn routes() -> Router<Door> {
     Router::new()
+        .route(SIGN_IN, post(commands::sign_in))
         .route("/api/me", get(me))
         .route("/api/changes", get(reads::changes))
         .route("/api/decisions", get(reads::list))
@@ -195,14 +248,14 @@ fn routes() -> Router<Door> {
         .method_not_allowed_fallback(wrong_method)
 }
 
-async fn serve(mut listener: TcpListener, router: Router) {
-    let slots = Arc::new(Semaphore::new(CONNECTIONS));
+async fn serve(mut listener: TcpListener, router: Router, slots: Arc<Semaphore>) {
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
         .header_read_timeout(HEAD_LASTS);
     loop {
-        let slot = slots.clone().acquire_owned().await;
         let (socket, _) = Listener::accept(&mut listener).await;
+        // Not before, or each listener would keep a place that nobody uses.
+        let slot = slots.clone().acquire_owned().await;
         let service = TowerToHyperService::new(router.clone());
         let connection = http.serve_connection(TokioIo::new(socket), service);
         tokio::spawn(async move {
@@ -214,15 +267,7 @@ async fn serve(mut listener: TcpListener, router: Router) {
 }
 
 async fn guarded(State(door): State<Door>, mut request: Request, next: Next) -> Response {
-    let is_worker = request.headers().contains_key("service-worker");
-    let admitted = if is_worker {
-        // The page has none, so another program planted this one while the core did not
-        // listen here. The browser drops it with the header below.
-        let why = "the page has no service worker";
-        Err(Refused(StatusCode::FORBIDDEN, why.to_owned()))
-    } else {
-        door.admit(&request)
-    };
+    let admitted = door.admit(&request);
     let mut response = match admitted {
         Ok(person) => {
             if let Some(person) = person {
@@ -235,10 +280,6 @@ async fn guarded(State(door): State<Door>, mut request: Request, next: Next) -> 
         Err(refused) => ([(CONNECTION, "close")], refused).into_response(),
     };
     let headers = response.headers_mut();
-    if is_worker {
-        let storage = HeaderValue::from_static("\"storage\"");
-        headers.insert("clear-site-data", storage);
-    }
     headers.insert(CONTENT_SECURITY_POLICY, door.policy);
     for (name, value) in HEADERS {
         headers.insert(name, HeaderValue::from_static(value));
@@ -246,7 +287,7 @@ async fn guarded(State(door): State<Door>, mut request: Request, next: Next) -> 
     response
 }
 
-/// Whose token the request has.
+/// Whose session the request has.
 async fn me(Extension(by): Extension<OperatorActor>) -> Response {
     json(
         StatusCode::OK,

@@ -6,6 +6,8 @@
 use super::{Door, Id, Refused};
 use crate::config::OperatorActor;
 use crate::decisions;
+use crate::operator::new_secret;
+use crate::writer::now;
 use axum::extract::{Extension, FromRequest, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
@@ -88,10 +90,27 @@ pub(super) struct Redraft {
     key: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SignIn {
+    code: String,
+}
+
 type Outcome = Result<Response, Refused>;
 
 fn done(reply: &Value) -> Response {
     super::json(StatusCode::OK, reply)
+}
+
+/// Gives a session for the code of a link, once.
+pub(super) async fn sign_in(
+    State(door): State<Door>,
+    Given(SignIn { code }): Given<SignIn>,
+) -> Outcome {
+    let session = new_secret()?;
+    let by = door.operator.sessions.open(&code, &session, now());
+    let by = by.map_err(|why| Refused(StatusCode::UNAUTHORIZED, why.to_string()))?;
+    Ok(done(&json!({ "session": session, "person": by.person() })))
 }
 
 pub(super) async fn answer(

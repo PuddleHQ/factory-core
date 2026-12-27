@@ -397,6 +397,19 @@ impl Operator for Scripted {
         Ok(Response::new(self.queue.clone()))
     }
 
+    async fn page_link(
+        &self,
+        request: Request<pb::PageLinkRequest>,
+    ) -> Result<Response<pb::PageLinkReply>, Status> {
+        self.take(request)?;
+        let began = "2026-12-24T09:00:00Z".to_owned();
+        Ok(Response::new(pb::PageLinkReply {
+            url: "http://p0.localhost:7444/login#code=c0de".into(),
+            person: "user".into(),
+            ended_session_of: if self.duplicate { began } else { String::new() },
+        }))
+    }
+
     async fn decision_list(
         &self,
         request: Request<pb::DecisionListRequest>,
@@ -1670,6 +1683,18 @@ fn queue_reply(end: &str) -> pb::QueueReply {
         queue: vec![line(Some(1), "T-3", "P0"), line(None, "T-4", "small work")],
         left_out: 3,
     }
+}
+
+#[tokio::test]
+async fn page_prints_the_link_alone_on_its_line_and_the_session_that_it_ends() {
+    let link = "http://p0.localhost:7444/login#code=c0de\n\
+                It signs you in as the user. It works once, within 2 minutes: do not give it to anybody.\n";
+    assert_eq!(serve().await.cli(&["page"]).await.unwrap(), link);
+
+    let core = serve_with(true, false, pb::StatusReply::default(), "localhost").await;
+    let ended = "It ended the session that began at 2026-12-24T09:00:00Z. If that was not yours, \
+                 another program used your last link, and could answer in your name since then.\n";
+    assert_eq!(core.cli(&["page"]).await.unwrap(), format!("{link}{ended}"));
 }
 
 #[tokio::test]

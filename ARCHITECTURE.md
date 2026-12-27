@@ -44,7 +44,7 @@ the first difference and exits 0.
 | `fc-github` | lib | `GitHub` trait (find/create/close PR, read a task's branch, observe repo, arm, disarm, merge, read and post the `review` status, settings, tokens); `Credentials` (`dev` = the user's gh token, `app` = GitHub App); `HttpGitHub` (REST + GraphQL) and `FileFake` (a JSON-file GitHub for tests, survives kill -9) | reqwest |
 | `fc-core` | bin `factory-core` | the single-writer loop, the gRPC servers (HostLink, Operator), TLS, the door of the page (`page.rs`), the effect runner, the periodic tick, boot reconciliation (J88) | all of the above |
 | `fc-daemon` | bin `factory-daemon` | register/link, the spool, `(job, attempt)` dedupe, worktrees, runtime adapters (`claude-cli`, `fake`), the credential helper, the MCP server `brief_update` (J112), resource samples (J108), the usage probe | fc-proto |
-| `fc-cli` | bin `core` | operator commands (`repo add`, `host add`, `host revoke`, `attempt kill`, `task add`, `task unstick`, `task drop`, `task remove-dep`, `task set-priority`, `effect retry`, `decision answer` and the other commands on a decision) and six reads (`status`, `queue`, `judgment show`, `decision list`, `decision next`, `decision show`). A line that a run or a person wrote on the page of a decision has a mark in front. What a person would not see in a line of output is escaped, except in the usage errors of clap | fc-proto |
+| `fc-cli` | bin `core` | operator commands (`repo add`, `host add`, `host revoke`, `attempt kill`, `task add`, `task unstick`, `task drop`, `task remove-dep`, `task set-priority`, `effect retry`, `decision answer` and the other commands on a decision) and six reads (`status`, `queue`, `judgment show`, `decision list`, `decision next`, `decision show`), and `page`, which prints a link that signs a person in at the page. A line that a run or a person wrote on the page of a decision has a mark in front. What a person would not see in a line of output is escaped, except in the usage errors of clap | fc-proto |
 | `fc-testkit` | lib (dev) | embedded Postgres (`postgresql_embedded`, bundled), process spawning, kill -9 helpers, the replay checker | all |
 
 ## Domain shape (`fc-domain`)
@@ -91,9 +91,9 @@ the first difference and exits 0.
   connection does
   ([flow 8 §3](docs/flows/flow-08-recovery.md#3-what-fails-and-what-recovers-it), F8-J19).
 - The page of a person ([flow 2 §12](docs/flows/flow-02-decisions.md#12-ui-view)) has a
-  listener of its own, plain HTTP on a loopback address. It is off until `core.toml` has `[page]`.
+  door of its own, plain HTTP on both loopback addresses, with another name at each start. It is off until `core.toml` has `[page]`.
   `page/guard.rs` is the one answer to whether a request comes from the page itself, and stands in
-  front of every route. Its routes find the person with `OperatorService::holder_of`, as gRPC does.
+  front of every route. `page/sessions.rs` is the one answer to who the person is.
 - Intents with no read-back yet form the **outbox** (in `State`). The effect
   runner executes them idempotently (read first, then write; flow 6 §2 step 5)
   and submits the read-back as an input. After a restart the outbox is
