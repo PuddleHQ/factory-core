@@ -375,10 +375,10 @@ async fn the_page_of_one_decision_is_written_for_the_token_that_reads_it() {
     let core = core_on(&three_questions()).await;
     let answers = "    core decision answer D-1 --draft 1 --option A\n    core decision answer D-1 \
                    --draft 1 --option B\n";
-    let own = format!("\nTo answer, run one of these. An answer is final:\n{answers}");
+    let own = format!("\nAn answer is final.\nTo answer, run one of these:\n{answers}");
     let of_the_user = format!(
-        "\nOnly the user can choose these. With the user's own token, run one of these. An\nanswer \
-         is final:\n{answers}"
+        "\nAn answer is final.\nOnly the user can choose options A, B.\nWith the user's own token, run \
+         one of these:\n{answers}"
     );
     for line in [
         &["decision", "show", "D-1"][..],
@@ -778,6 +778,22 @@ async fn the_page_hears_of_each_change() {
     assert_eq!(status, 200, "{recorded}");
     let seq = recorded["event_seq"].as_u64().unwrap();
     while next_change(&mut stream).await < seq {}
+}
+
+/// The page reads again when the stream is ahead of what it shows, so a read that says more
+/// than it has would hide a change.
+#[tokio::test]
+async fn a_read_says_which_event_is_the_last_one_in_it() {
+    let page = Page::on(&three_questions()).await;
+    for path in ["decisions", "decisions/D-1"] {
+        let (_, mut stream) = follow(&page, USER_TOKEN).await;
+        let before = next_change(&mut stream).await;
+        let (_, read) = page.get(path, USER_TOKEN).await;
+        let (_, mut stream) = follow(&page, USER_TOKEN).await;
+        let after = next_change(&mut stream).await;
+        let at = read["at"].as_u64().unwrap();
+        assert!((before..=after).contains(&at), "{before} {at} {after}");
+    }
 }
 
 #[tokio::test]

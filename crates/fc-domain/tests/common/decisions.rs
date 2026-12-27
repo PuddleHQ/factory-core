@@ -1,7 +1,9 @@
 //! Decisions and their events (flow 2).
 
 use fc_domain::decision::*;
+use fc_domain::decision_view::{Line, Reader};
 use fc_domain::payload::*;
+use fc_domain::state::State;
 use fc_domain::*;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -270,4 +272,59 @@ pub fn left_open(n: u64, id: &str) -> [EventBody; 2] {
         drafted(id, 1, &options),
         judged(n, id, 1, Agreement::Disagree, rated),
     ]
+}
+
+/// What `core decision show` prints. The page in the browser has to get each of its lines
+/// but the commands, so every test that reads this text checks that too. Then a new sentence
+/// cannot be missing there without a word (F2-J183).
+#[track_caller]
+pub fn decision_shown(state: &State, id: &str, reader: Reader) -> Vec<Line> {
+    let printed = state.decision_page(&id.into(), reader).expect("a decision");
+    let card = state.decision_card(&id.into(), reader).expect("a decision");
+    let options = card.options.iter().map(|option| &option.about);
+    let given = [&card.question, &card.about]
+        .into_iter()
+        .chain(options)
+        .chain([&card.recommendation, &card.undo, &card.detail])
+        .chain([&card.unanswered, &card.answering, &card.history]);
+    // The page has the newest draft alone.
+    let is_older = |line: &&Line| matches!(line, Line::Core(text) if text.starts_with("Draft ") && text.ends_with(" replaced it."));
+    let newest = printed.iter().take_while(|line| !is_older(line));
+    assert_reach_the_page(newest, given.flatten());
+
+    let why = ["nly the user can ", "Only option ", " is closed: "];
+    let says_why =
+        |line: &Line| matches!(line, Line::Core(text) if why.iter().any(|why| text.contains(why)));
+    let can_choose = card.options.iter().all(|option| option.can_choose);
+    let is_said = card.about.iter().chain(&card.answering).any(says_why);
+    assert!(
+        can_choose || is_said,
+        "no word on what cannot be chosen: {card:#?}"
+    );
+    printed
+}
+
+/// Each line that is printed is also given, in the same order. A text that is cut in the
+/// terminal is whole in the page.
+#[track_caller]
+pub fn assert_reach_the_page<'a>(
+    printed: impl Iterator<Item = &'a Line>,
+    mut given: impl Iterator<Item = &'a Line>,
+) {
+    for line in printed {
+        let is_given = match line {
+            Line::Command(_) | Line::Terminal(_) => true,
+            Line::Core(text) if text.is_empty() => true,
+            Line::Core(text) if text.contains(" left out.") => true,
+            Line::Core(text) if text.starts_with("  and ") && text.ends_with(" more.") => true,
+            Line::Core(_) => given.any(|it| it == line),
+            Line::Quote(text) => {
+                given.any(|it| matches!(it, Line::Quote(whole) if whole.starts_with(text)))
+            }
+        };
+        assert!(
+            is_given,
+            "the page does not get, or not in this place: {line:?}"
+        );
+    }
 }

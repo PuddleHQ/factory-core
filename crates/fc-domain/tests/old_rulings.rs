@@ -1171,8 +1171,7 @@ fn page(sim: &Sim) -> String {
         defaults_apply: false,
         time: |at| at.0.to_string(),
     };
-    let page = sim.state.decision_page(&"D-2".into(), reader);
-    format!("{:?}", page.unwrap())
+    format!("{:?}", decision_shown(&sim.state, "D-2", reader))
 }
 
 /// D-2 is open, with a draft that no judge has seen, and a person put it off until T-`n`.

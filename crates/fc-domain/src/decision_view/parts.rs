@@ -1,6 +1,5 @@
 //! The parts of the page of one decision, and the words for people in them.
 
-use super::TASKS_NAMED;
 use super::held::{drafts_after_holds, holds_in_words};
 use super::page::{IN_STATUS, Page, TEXT_MAX, TITLE_MAX};
 use crate::decision::{
@@ -148,10 +147,10 @@ impl Page<'_> {
             1 => self.say(format!("1 task waits for the answer{behind}:")),
             n => self.say(format!("{n} tasks wait for the answer{behind}:")),
         }
-        for task in held_up.waiting.iter().take(TASKS_NAMED) {
+        for task in held_up.waiting.iter().take(self.named_at_most()) {
             self.task(task.task_id);
         }
-        self.and_more(held_up.waiting.len(), TASKS_NAMED);
+        self.and_more(held_up.waiting.len());
         if !held_up.running.is_empty() {
             let running = listed(held_up.running.iter());
             self.say(format!("Running already, and not stopped: {running}."));
@@ -188,6 +187,10 @@ impl Page<'_> {
         if let Some(plan) = &entry.undo_plan {
             self.undo_plan(&entry.recommended, plan);
         }
+        self.detail(entry);
+    }
+
+    pub(super) fn detail(&mut self, entry: &Entry) {
         if !entry.detail_md.trim().is_empty() {
             self.blank();
             self.say("Details for a programmer:");
@@ -219,7 +222,7 @@ impl Page<'_> {
         // Each later draft repeats the title, the summary and the rows of this option
         // (F2-J88), so they are the ones that were applied.
         let ruling = decision.ruling.as_ref();
-        let ruling = ruling.filter(|ruling| ruling.option_id == option.id && !self.whole);
+        let ruling = ruling.filter(|ruling| ruling.option_id == option.id && !self.as_posted);
         let applied = match ruling {
             Some(_) if decision.is_closed() => Some("is the answer"),
             Some(ruling) if ruling.suspended => Some("was applied before"),
@@ -240,10 +243,10 @@ impl Page<'_> {
         match ruling.and_then(|ruling| ruling.carried_by.as_ref()) {
             Some(CarriedBy::Tasks { tasks }) => {
                 self.say("  Tasks that it started already:");
-                for task_id in tasks.iter().take(TASKS_NAMED) {
+                for task_id in tasks.iter().take(self.named_at_most()) {
                     self.task(*task_id);
                 }
-                self.and_more(tasks.len(), TASKS_NAMED);
+                self.and_more(tasks.len());
             }
             Some(CarriedBy::WorkOnly) => self.say("  It started no new task."),
             None => self.new_tasks(&option.rows),
@@ -343,15 +346,15 @@ impl Page<'_> {
             return;
         }
         self.say("  New tasks that it starts:");
-        if self.whole {
+        if self.as_posted {
             self.rows_in_full(rows);
             return;
         }
         let rest = self.rest.clone();
-        for row in rows.iter().take(TASKS_NAMED) {
+        for row in rows.iter().take(self.named_at_most()) {
             self.quote_up_to(TITLE_MAX, &row.name, &rest);
         }
-        self.and_more(rows.len(), TASKS_NAMED);
+        self.and_more(rows.len());
     }
 
     fn rows_in_full(&mut self, rows: &[OptionRow]) {
@@ -447,7 +450,7 @@ impl Page<'_> {
         ] {
             self.quoted_list(&format!("  {what}"), list);
         }
-        if self.whole && !plan.rows.is_empty() {
+        if self.as_posted && !plan.rows.is_empty() {
             self.say("  tasks that do it:");
             self.rows_in_full(&plan.rows);
         } else {
@@ -536,8 +539,9 @@ impl Page<'_> {
         }
     }
 
-    /// The command for each option, on a line of its own to copy.
-    fn how_to_answer(&mut self, decision: &Decision) {
+    /// What a person has to know before they answer, and the command for each option on a
+    /// line of its own to copy.
+    pub(super) fn how_to_answer(&mut self, decision: &Decision) {
         let by = self.reader.person;
         let id = &decision.asked.decision_id;
         self.blank();
@@ -576,21 +580,19 @@ impl Page<'_> {
         let (of_the_user, unrated): (Vec<&OptionId>, Vec<&OptionId>) = others
             .into_iter()
             .partition(|id| !is_unrated || decision.is_fundamental(id));
-        self.commands(decision, &own, |which| {
-            format!("To answer, run {which}. An answer is final:")
-        });
-        let wait = self.until_it_is_rated(decision);
-        self.commands(decision, &unrated, |_| {
-            format!("{wait}, only the user can answer, with the user's own token:")
-        });
-        self.commands(decision, &of_the_user, |which| {
-            format!(
-                "Only the user can choose {}. With the user's own token, run {which}. An answer is \
-                 final:",
-                if which == "this" { "this one" } else { "these" }
-            )
-        });
-        self.say("  Add `--note <text>` to tell something to the tasks that carry it out.");
+        self.say("An answer is final.");
+        self.commands(decision, &own, "To answer, run");
+        if !unrated.is_empty() {
+            let wait = self.until_it_is_rated(decision);
+            self.say(format!("{wait}, only the user can answer."));
+            self.commands(decision, &unrated, "With the user's own token, run");
+        }
+        if !of_the_user.is_empty() {
+            let them = options_in_words(&of_the_user);
+            self.say(format!("Only the user can choose {them}."));
+            self.commands(decision, &of_the_user, "With the user's own token, run");
+        }
+        self.at_terminal("  Add `--note <text>` to tell something to the tasks that carry it out.");
         self.or_a_new_draft(decision, !unrated.is_empty());
         if decision.state == DecisionState::Defaulted {
             self.say(format!(
@@ -615,24 +617,16 @@ impl Page<'_> {
         }
     }
 
-    fn commands(
-        &mut self,
-        decision: &Decision,
-        options: &[&OptionId],
-        lead: impl FnOnce(&str) -> String,
-    ) {
-        if options.is_empty() {
-            return;
+    fn commands(&mut self, decision: &Decision, options: &[&OptionId], lead: &str) {
+        match options.len() {
+            0 => return,
+            1 => self.at_terminal(format!("{lead} this:")),
+            _ => self.at_terminal(format!("{lead} one of these:")),
         }
-        self.say(lead(if options.len() == 1 {
-            "this"
-        } else {
-            "one of these"
-        }));
         for id in options {
             self.command(&decision.answer_command(Some(id)));
             if word(id).is_none() {
-                self.say(format!(
+                self.at_terminal(format!(
                     "  <option> is {} here: quote it as your shell needs.",
                     quoted(id)
                 ));
@@ -653,9 +647,17 @@ impl Page<'_> {
             Awaited::NewDraft { failed } => format!("Draft {failed} failed. "),
             Awaited::Verdict(_) | Awaited::Answer => String::new(),
         };
+        if is_said && !failed.is_empty() {
+            return;
+        }
         // Every draft has to offer the option of a ruling, and no other can be
         // chosen yet.
-        if decision.ruling.is_some() || (is_said && !failed.is_empty()) {
+        if decision.ruling.is_some() {
+            if !failed.is_empty() {
+                self.say(format!(
+                    "{failed}`core decision redraft {id}` orders a new one."
+                ));
+            }
             return;
         }
         let keeps = if self.reader.person == Person::Driver && decision.whose() == Whose::User {
@@ -791,6 +793,13 @@ pub(super) fn to_print_whole(decision: &Decision, draft_no: u32) -> String {
 /// a run.
 fn named(id: &OptionId) -> String {
     word(id).map_or_else(|| quoted(id), str::to_owned)
+}
+
+/// "option A", or "options A, B".
+fn options_in_words(ids: &[&OptionId]) -> String {
+    let several = if ids.len() == 1 { "" } else { "s" };
+    let ids: Vec<String> = ids.iter().map(|id| named(id)).collect();
+    format!("option{several} {}", listed(ids.iter()))
 }
 
 pub(super) fn state_in_words(state: &State, task: &Task) -> String {

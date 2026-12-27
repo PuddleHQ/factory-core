@@ -64,7 +64,8 @@ The task that it waits for:
   To go on without it, run `core task drop T-8 --reason <why>`. D-2 is then
   open again, with no new draft.
 
-To answer, run one of these. An answer is final:
+An answer is final.
+To answer, run one of these:
     core decision answer D-2 --draft 1 --option 30-days
     core decision answer D-2 --draft 1 --option never
   Add `--note <text>` to tell something to the tasks that carry it out.

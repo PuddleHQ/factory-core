@@ -289,7 +289,7 @@ pub(crate) fn view(whose: &str, sort: &str) -> Result<View, Status> {
 fn page(lines: Vec<Line>) -> pb::DecisionPage {
     let line = |line| {
         let (text, quoted, command) = match line {
-            Line::Core(text) => (text, false, false),
+            Line::Core(text) | Line::Terminal(text) => (text, false, false),
             Line::Command(text) => (text, false, true),
             Line::Quote(text) => (text, true, false),
         };

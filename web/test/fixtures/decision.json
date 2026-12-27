@@ -191,6 +191,10 @@
   ],
   "detail": [
     {
+      "text": "Details for a programmer:",
+      "quoted": false
+    },
+    {
       "text": "## Where",
       "quoted": true
     },
@@ -202,6 +206,20 @@
   "unanswered": [
     {
       "text": "If nobody answers: nothing is chosen, and D-1 stays open for as long as it takes. Only the tasks that wait for it stand still.",
+      "quoted": false
+    }
+  ],
+  "answering": [
+    {
+      "text": "An answer is final.",
+      "quoted": false
+    },
+    {
+      "text": "If no option fits, `core decision redraft D-1` orders a new draft.",
+      "quoted": false
+    },
+    {
+      "text": "To have another idea looked into first, run `core decision steer D-1 \"<proposal>\"`. To let a task end first, run `core decision defer D-1 --until <task>`. A new draft is then made from what that task left.",
       "quoted": false
     }
   ],

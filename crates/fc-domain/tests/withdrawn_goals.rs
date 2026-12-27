@@ -826,9 +826,9 @@ fn page(sim: &Sim) -> String {
         time: |at| at.0.to_string(),
         defaults_apply: false,
     };
-    let lines = sim.state.decision_page(&"D-1".into(), reader).unwrap();
+    let lines = decision_shown(&sim.state, "D-1", reader);
     let lines = lines.into_iter().map(|line| match line {
-        Line::Core(text) | Line::Command(text) => format!("{text}\n"),
+        Line::Core(text) | Line::Command(text) | Line::Terminal(text) => format!("{text}\n"),
         Line::Quote(text) => format!("| {text}\n"),
     });
     lines.collect()

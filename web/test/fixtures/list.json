@@ -1,5 +1,11 @@
 {
   "at": 120,
+  "head": [
+    {
+      "text": "2 questions wait for the user. The one that holds up the most work is first.",
+      "quoted": false
+    }
+  ],
   "decisions": [
     {
       "id": "D-1",
@@ -34,6 +40,12 @@
           "quoted": false
         }
       ]
+    }
+  ],
+  "left_out": [
+    {
+      "text": "Not in this list: decision D-2 (the driver's).",
+      "quoted": false
     }
   ]
 }

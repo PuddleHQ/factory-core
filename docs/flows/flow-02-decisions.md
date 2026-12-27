@@ -1588,19 +1588,23 @@ The reads (`page/reads.rs`):
 
 | address | what it gets |
 |---|---|
-| `/api/decisions` | the questions of a view, in its order. `for` and `sort` are the flags of `core decision list` |
+| `/api/decisions` | the questions of a view, in its order, how many there are, and which decisions the view leaves out. `for` and `sort` are the flags of `core decision list` |
 | `/api/decisions/D-<n>` | one decision, in the parts of a screen |
 | `/api/changes` | a stream of server-sent events: the number of the last event of the log, now and after each change, at most one a second. A person can have 4 open, and one more gets 429 |
 
 - **The parts of a decision** (`decision_view/card.rs`, **judgment**, F2-J183) are the question, what it is about, each option, the
-  recommendation with the verdict of the judge, the undo plan, the detail, what happens if nobody answers, and the
-  history. Each part is a list of lines, and they are the lines that `core decision show` prints. `quoted` marks a line that a
-  run or a person wrote.
+  recommendation with the verdict of the judge, the undo plan, the detail, what happens if nobody answers, what a person
+  has to know before they answer, and the history. Each part is a list of lines, and they are the lines that `core decision show`
+  prints. `quoted` marks a line that a run or a person wrote.
+- **Three things differ from the terminal.** The page does not get the commands that answer, nor the words that lead to them, because it has a button for
+  each. No text and no list of tasks is cut, because a screen can fold it. The older drafts are missing: the history names them, and `core decision show` prints them.
+- A list has the lines of `core decision list`, and cuts a long question as that does. So a view with no question says that nobody has to answer one, and which
+  decisions it leaves out (F2-J110).
 - `can` names the commands that the core would take from this person now, and `can_choose` says it of an answer with this
   option. So the page has no rule of its own. It is a view: the core checks the command again.
 - The core escapes what a person would not see, as the CLI does. A line can name a command of the CLI.
 - Each stream keeps one of the 64 connections, and one of the 6 that a browser opens to one address. So a fifth page of a person works, and shows what
-  is new when the person loads it again.
+  is new when the person loads it again. A page that was closed can keep its place for a moment, so one that gets 429 tries again.
 - The files in `web/test/fixtures/` are what the core answers in one of its tests. The tests of the page will read the same files.
 
 The commands of §8 (`page/commands.rs`). Each one is a `POST` with a JSON object:
@@ -2255,6 +2259,9 @@ Two of 2026-12-27, for the door of the page ([§12](#12-ui-view)). Both are reve
 - **F2-J183**: the page gets the sentences of the terminal in parts, and beside them only what it needs to act: ids, the number of the
   draft, and what this person can do. Rejected: the facts one by one, because the page would then need its own sentences for
   whose a decision is, what a hold waits for and how hard an option is to undo. The two texts would drift apart.
+  A line that helps only at a terminal has a kind of its own (`Line::Terminal`), and the page gets every other one. The tests that read the text of a decision or a
+  list all check that. Rejected: to choose for each part what the page gets, because a sentence that nobody chose is then missing without a word: that a drafter
+  failed, for example.
 - **F2-J185**: the core gives the policy of the page itself, with the hashes of the scripts in `index.html`. Rejected: to refuse an `index.html`
   that has no policy, because the core would then have to judge whether that policy is good enough. What the core takes for a
   script and the browser does not, such as one in a comment, only lets a text run that the build itself wrote. One that it misses does not run.

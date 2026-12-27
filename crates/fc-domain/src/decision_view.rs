@@ -5,7 +5,7 @@
 use crate::decision::{Decision, DecisionState, Entry, Person, Whose, listed};
 use crate::ids::{DecisionId, TaskId, Timestamp};
 use crate::state::{Refused, State, Task};
-pub use card::{Action, Card, Choice, Listed};
+pub use card::{Action, Card, Choice, List, Listed};
 use page::Page;
 use parts::asker;
 use std::cmp::Reverse;
@@ -24,6 +24,9 @@ pub enum Line {
     Core(String),
     /// A command of the core to copy, which nobody may break.
     Command(String),
+    /// The core's words that help only at a terminal, such as the lead of a command. The
+    /// page in the browser has a button or a field in their place, and gets every other line.
+    Terminal(String),
     /// A line of a text that a run or a person wrote.
     Quote(String),
 }
@@ -31,7 +34,9 @@ pub enum Line {
 impl Line {
     fn text(&self) -> &str {
         match self {
-            Self::Core(text) | Self::Command(text) | Self::Quote(text) => text,
+            Self::Core(text) | Self::Command(text) | Self::Terminal(text) | Self::Quote(text) => {
+                text
+            }
         }
     }
 }
@@ -155,7 +160,7 @@ impl State {
         let mut page = Page::new(self, reader);
         page.list_head(view, questions.len());
         if skip > 0 && !questions.is_empty() {
-            page.say(format!(
+            page.at_terminal(format!(
                 "The first {skip} are left out. Each answer moves the others up, so a question can \
                  be missing here. To see every one, start again without `--skip`."
             ));
@@ -170,13 +175,13 @@ impl State {
         let flags = view.flags();
         let last = skip.saturating_add(LIST_MAX);
         if questions.len() > last {
-            page.say(format!(
+            page.at_terminal(format!(
                 "{} more come after these: `core decision list{flags} --skip {last}`.",
                 questions.len() - last
             ));
         }
         if !questions.is_empty() && view.which != Which::All {
-            page.say(format!(
+            page.at_terminal(format!(
                 "`core decision next{flags}` prints the first one in full, with the command that \
                  answers it. `core decision show <id>` prints any other."
             ));
@@ -215,7 +220,7 @@ impl State {
     pub fn decision_page(&self, id: &DecisionId, reader: Reader) -> Result<Vec<Line>, Refused> {
         let decision = self.known(id)?;
         let mut page = Page::new(self, reader);
-        page.say(format!("Decision {id} asks:"));
+        page.at_terminal(format!("Decision {id} asks:"));
         page.body(decision, true);
         page.looked_into(decision);
         page.history(decision);
@@ -248,6 +253,7 @@ impl State {
         };
         let mut page = Page::new(self, reader);
         page.whole = true;
+        page.as_posted = true;
         let mut newer = decision.drafts.keys().filter(|no| **no > draft_no);
         if let Some(newer) = newer.next() {
             page.say(format!(

@@ -1,7 +1,6 @@
 //! What a page says of the tasks that a decision waited for (flow 2 §2): the one that it
 //! waits for now, what came of each, and what a person can read of it.
 
-use super::TASKS_NAMED;
 use super::page::{Page, TEXT_MAX};
 use crate::decision::{Decision, DecisionState, HeldFor, Hold, ReleaseOutcome, listed};
 use crate::edges::EdgeState;
@@ -147,7 +146,7 @@ impl Page<'_> {
                     || self.state.edge_state(*task_id, Until::Done) == EdgeState::Met
             });
         let count = ended.clone().count();
-        for (hold, task_id) in ended.take(TASKS_NAMED) {
+        for (hold, task_id) in ended.take(self.named_at_most()) {
             self.blank();
             self.why_held(hold);
             let brief = self.state.tasks.get(&task_id).map(|task| &task.brief);
@@ -170,7 +169,7 @@ impl Page<'_> {
                 self.say(format!("{task_id} left nothing for {id}."));
             }
         }
-        self.and_more(count, TASKS_NAMED);
+        self.and_more(count);
     }
 }
 

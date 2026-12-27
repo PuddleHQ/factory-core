@@ -52,7 +52,8 @@ user's answer. Tasks that have not started stand still, and running ones go on.
 
 Only option A can be chosen now. It was applied before, and no other option can
 replace it yet. To choose another one later, do not answer now.
-To answer, run this. An answer is final:
+An answer is final.
+To answer, run this:
     core decision answer D-3 --draft 1 --option A
   Add `--note <text>` to tell something to the tasks that carry it out.
 

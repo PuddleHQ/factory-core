@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt as _};
 
@@ -45,12 +45,16 @@ pub(super) async fn list(
     };
     let view = decisions::view(asked("for"), asked("sort"))?;
     let state = door.operator.state();
-    let listed = state.decisions_listed(view, decisions::reader(by));
-    let decisions: Vec<Value> = listed
+    let list = state.decisions_listed(view, decisions::reader(by));
+    let decisions: Vec<Value> = list
+        .decisions
         .iter()
         .map(|Listed { id, about }| json!({ "id": id, "about": lines(about) }))
         .collect();
-    let body = json!({ "at": state.last_seq, "decisions": decisions });
+    let body = json!({
+        "at": state.last_seq, "head": lines(&list.head), "decisions": decisions,
+        "left_out": lines(&list.left_out),
+    });
     Ok(super::json(StatusCode::OK, &body))
 }
 
@@ -81,13 +85,18 @@ pub(super) async fn changes(
         let why = format!("{STREAMS} pages follow the changes already, so close one of them");
         Refused(StatusCode::TOO_MANY_REQUESTS, why)
     })?;
-    let states = WatchStream::new(door.operator.watch()).throttle(Duration::from_secs(1));
-    let numbers = states.map(move |state| {
+    let events = numbers(door.operator.watch()).map(move |number| {
         // It is free again when the browser closes the stream.
         let _kept = &place;
-        Ok(Event::default().data(state.last_seq.to_string()))
+        Ok(Event::default().data(number.to_string()))
     });
-    Ok(Sse::new(numbers).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
+/// The number of now comes at once, so a change between a read and this is not lost.
+fn numbers(states: watch::Receiver<Arc<fc_domain::state::State>>) -> impl Stream<Item = u64> {
+    let states = WatchStream::new(states).throttle(Duration::from_secs(1));
+    states.map(|state| state.last_seq)
 }
 
 fn shown(at: u64, card: &Card) -> Value {
@@ -107,6 +116,7 @@ fn shown(at: u64, card: &Card) -> Value {
         "undo": lines(&card.undo),
         "detail": lines(&card.detail),
         "unanswered": lines(&card.unanswered),
+        "answering": lines(&card.answering),
         "history": lines(&card.history),
         "can": card.can,
     })
@@ -118,10 +128,38 @@ fn shown(at: u64, card: &Card) -> Value {
 fn lines(lines: &[Line]) -> Vec<Value> {
     let line = |line: &Line| match line {
         // The terminal sets some of these in, and the page has a place for each part.
-        Line::Core(text) | Line::Command(text) => {
+        Line::Core(text) | Line::Command(text) | Line::Terminal(text) => {
             json!({ "text": escaped(text.trim_start()), "quoted": false })
         }
         Line::Quote(text) => json!({ "text": escaped(text), "quoted": true }),
     };
     lines.iter().map(line).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fc_domain::state::State;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_number_of_now_comes_at_once_and_a_later_one_at_most_once_a_second() {
+        let at = |last_seq| {
+            Arc::new(State {
+                last_seq,
+                ..State::default()
+            })
+        };
+        let (changed, states) = watch::channel(at(7));
+        let start = tokio::time::Instant::now();
+        let mut numbers = std::pin::pin!(numbers(states));
+        assert_eq!(numbers.next().await, Some(7));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+
+        for seq in 8..=10 {
+            changed.send(at(seq)).unwrap();
+        }
+        assert_eq!(numbers.next().await, Some(10));
+        // The timer counts in milliseconds.
+        assert!(start.elapsed().as_millis().abs_diff(1_000) <= 1);
+    }
 }

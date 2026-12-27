@@ -1,9 +1,10 @@
-//! A decision for the page in the browser (flow 2 §12): the lines of `core decision
-//! show`, in the parts of a screen, and what the reader can do now. The commands that
-//! answer are left out, because the page has a button for each option.
+//! A decision and a list for the page in the browser (flow 2 §12): the lines of `core
+//! decision show` and `list`, in the parts of a screen, and what the reader can do now.
+//! Each part comes from the function that writes it for the terminal, so a new sentence
+//! reaches the page too, unless it is a [`Line::Terminal`]. No text is cut, because a screen
+//! can fold it.
 
 use super::page::Page;
-use super::parts::to_print_whole;
 use super::{Line, Reader, View};
 use crate::decision::{DecisionOption, Draft, Entry, Person, Words};
 use crate::ids::{DecisionId, OptionId};
@@ -27,6 +28,9 @@ pub struct Card {
     pub detail: Vec<Line>,
     /// What happens if nobody answers. Empty once it is closed.
     pub unanswered: Vec<Line>,
+    /// What the reader has to know before they answer: which options they cannot choose
+    /// and why, and what became of a newer draft. Empty once it is closed.
+    pub answering: Vec<Line>,
     pub history: Vec<Line>,
     /// What the reader can do besides an answer.
     pub can: Vec<Action>,
@@ -53,6 +57,16 @@ pub enum Action {
     Redraft,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+    /// How many questions there are, and whom they wait for.
+    pub head: Vec<Line>,
+    /// In the order of the view.
+    pub decisions: Vec<Listed>,
+    /// The decisions that are not closed and not in the view.
+    pub left_out: Vec<Line>,
+}
+
 /// A decision in a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -61,15 +75,19 @@ pub struct Listed {
 }
 
 impl State {
-    /// Every question of the view, in its order.
+    /// Every question of the view.
     #[must_use]
-    pub fn decisions_listed(&self, view: View, reader: Reader) -> Vec<Listed> {
+    pub fn decisions_listed(&self, view: View, reader: Reader) -> List {
         let questions = self.questions(view);
-        let questions = questions.iter().map(|question| Listed {
+        let decisions = questions.iter().map(|question| Listed {
             id: question.decision.asked.decision_id.clone(),
             about: self.part(reader, |page| page.summary(question)),
         });
-        questions.collect()
+        List {
+            head: self.part(reader, |page| page.list_head(view, questions.len())),
+            decisions: decisions.collect(),
+            left_out: self.part(reader, |page| page.left_out_of(view)),
+        }
     }
 
     /// The decision in the parts of a screen.
@@ -78,20 +96,14 @@ impl State {
         let newest = decision.drafts.last_key_value();
         let part = |write: &dyn Fn(&mut Page<'_>)| {
             self.part(reader, |page| {
-                if let Some((draft_no, _)) = newest {
-                    page.rest = to_print_whole(decision, *draft_no);
-                }
+                page.whole = true;
                 write(page);
             })
         };
         // Nothing before the first draft.
         let of_draft = |write: &dyn Fn(&mut Page<'_>, u32, &Draft)| {
             newest.map_or_else(Vec::new, |(draft_no, draft)| {
-                part(&|page| {
-                    // A screen folds a long text, so nothing of these is left out.
-                    page.whole = true;
-                    write(page, *draft_no, draft);
-                })
+                part(&|page| write(page, *draft_no, draft))
             })
         };
         let choice = |draft_no: u32, entry: &Entry, option: &DecisionOption| {
@@ -125,14 +137,20 @@ impl State {
                 page.recommendation(draft_no, draft, true);
             }),
             undo: of_draft(&|page, _, draft| {
+                page.as_posted = true;
                 if let Some(plan) = &draft.entry.undo_plan {
                     page.undo_plan(&draft.entry.recommended, plan);
                 }
             }),
-            detail: of_draft(&|page, _, draft| page.quote(&draft.entry.detail_md)),
+            detail: of_draft(&|page, _, draft| page.detail(&draft.entry)),
             unanswered: part(&|page| {
                 if !decision.is_closed() {
                     page.without_an_answer(decision);
+                }
+            }),
+            answering: part(&|page| {
+                if !decision.is_closed() {
+                    page.how_to_answer(decision);
                 }
             }),
             history: part(&|page| {
@@ -184,11 +202,13 @@ impl State {
         can.map(|(action, _)| action).collect()
     }
 
-    /// What `write` puts on a page of its own, without the empty lines around it.
+    /// What `write` puts on a page of its own, without what only a terminal needs and
+    /// without the empty lines around it.
     fn part(&self, reader: Reader, write: impl Fn(&mut Page<'_>)) -> Vec<Line> {
         let mut page = Page::new(self, reader);
         write(&mut page);
         let mut lines = page.done();
+        lines.retain(|line| !matches!(line, Line::Command(_) | Line::Terminal(_)));
         let is_blank = |line: &Line| matches!(line, Line::Core(text) if text.is_empty());
         let end = lines.iter().rposition(|line| !is_blank(line));
         lines.truncate(end.map_or(0, |end| end + 1));
