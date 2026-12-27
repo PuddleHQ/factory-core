@@ -1445,8 +1445,7 @@ fn the_wait_goes_on_with_a_task_that_took_the_undo_over() {
         defaults_apply: false,
         time: |at| at.0.to_string(),
     };
-    let page = sim.state.decision_page(&asked.as_str().into(), reader);
-    let page = format!("{:?}", page.unwrap());
+    let page = format!("{:?}", decision_shown(&sim.state, &asked, reader));
     let held_up = "1 task waits for the answer, and 1 more waits for it:";
     assert!(page.contains(held_up), "{page}");
 

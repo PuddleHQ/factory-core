@@ -304,16 +304,58 @@ pub fn decision_shown(state: &State, id: &str, reader: Reader) -> Vec<Line> {
     let newest = printed.iter().take_while(|line| !is_older(line));
     assert_reach_the_page(newest, given.flatten());
 
-    let why = ["nly the user can ", "Only option ", " is closed: "];
-    let says_why =
-        |line: &Line| matches!(line, Line::Core(text) if why.iter().any(|why| text.contains(why)));
-    let can_choose = card.options.iter().all(|option| option.can_choose);
-    let is_said = card.about.iter().chain(&card.answering).any(says_why);
+    let before = || card.about.iter().chain(&card.answering);
+    for option in card.options.iter().filter(|option| !option.can_choose) {
+        assert!(
+            before().any(|line| says_why_not(line, &option.id)),
+            "no word on why {:?} cannot be chosen: {card:#?}",
+            option.id
+        );
+    }
+    let awaited = state.decisions[&id.into()].awaited_draft();
+    let is_said = |no: u32| {
+        let draft = format!("raft {no} ");
+        let ends = ["failed", "written", "has not finished"];
+        let says = |text: &str| text.contains(&draft) && ends.iter().any(|end| text.contains(end));
+        before()
+            .chain(&card.unanswered)
+            .any(|line| matches!(line, Line::Core(text) if says(text)))
+    };
     assert!(
-        can_choose || is_said,
-        "no word on what cannot be chosen: {card:#?}"
+        awaited.is_none_or(is_said),
+        "no word on draft {awaited:?}: {card:#?}"
     );
     printed
+}
+
+/// Whether the line says why the reader cannot choose this option.
+fn says_why_not(line: &Line, id: &OptionId) -> bool {
+    let Line::Core(text) = line else { return false };
+    let is_it = |named: &str| named == id.0 || named == format!("{:?}", id.0);
+    let of_the_user = text.strip_prefix("Only the user can choose option");
+    let of_the_user = of_the_user.map(|ids| ids.trim_start_matches('s').trim_end_matches('.'));
+    let applied = text.strip_prefix("Only option ");
+    let applied = applied.and_then(|rest| rest.split_once(" can be chosen now."));
+    text.contains(" is closed: ")
+        || text.ends_with(", only the user can answer.")
+        || of_the_user.is_some_and(|ids| ids.split(", ").any(|it| is_it(it.trim())))
+        || applied.is_some_and(|(it, _)| !is_it(it))
+}
+
+/// Every text that the page in the browser does not get, because it has a button or a
+/// field in its place. A new one is added here on purpose.
+fn is_for_a_terminal(text: &str) -> bool {
+    let starts = [
+        "Decision ",
+        "To answer, run ",
+        "With the user's own token, run ",
+        "  Add `--note ",
+        "  <option> is ",
+        "The first ",
+        "`core decision next",
+    ];
+    let has = [". Decision D-", " more come after these: "];
+    starts.iter().any(|start| text.starts_with(start)) || has.iter().any(|it| text.contains(it))
 }
 
 /// Each line that is printed is also given, in the same order. A text that is cut in the
@@ -325,7 +367,8 @@ pub fn assert_reach_the_page<'a>(
 ) {
     for line in printed {
         let is_given = match line {
-            Line::Command(_) | Line::Terminal(_) => true,
+            Line::Command(_) => true,
+            Line::Terminal(text) => is_for_a_terminal(text),
             Line::Core(text) if text.is_empty() => true,
             Line::Core(text) if text.contains(" left out.") => true,
             Line::Core(text) if text.starts_with("  and ") && text.ends_with(" more.") => true,
