@@ -163,6 +163,11 @@ pub const INFRA_REQUEUE_ALERT: u32 = 5;
 /// The handover of a job that raises an alert (F5-J105).
 pub const HANDOVER_ALERT: usize = 5;
 
+/// `core status` lists the boots of this time (flow 8 §13). The state keeps at most
+/// `BOOTS_KEPT` of them, because a crash loop makes hundreds.
+pub const BOOTS_SHOWN: Span = Span::hours(24);
+pub const BOOTS_KEPT: usize = 50;
+
 /// A class is sized by the `CLASS_SIZE_PCT` percentile of its last
 /// `CLASS_PEAKS_KEPT` measured peaks once it has `CLASS_PEAKS_MIN` of them, and
 /// by its kind's default before that (§1.3, J56).

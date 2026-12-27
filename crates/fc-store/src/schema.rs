@@ -2,7 +2,7 @@
 
 use crate::StoreError;
 use std::collections::BTreeSet;
-use tokio_postgres::{Client, Transaction};
+use tokio_postgres::{Client, GenericClient, Transaction};
 
 /// Applied in order, each in its own transaction. Append only: a released
 /// migration is never edited.
@@ -113,7 +113,7 @@ pub(crate) async fn migrate(client: &mut Client) -> Result<(), StoreError> {
 }
 
 /// The version of the schema that the database has.
-async fn applied(client: &Client) -> Result<usize, StoreError> {
+pub(crate) async fn applied(client: &impl GenericClient) -> Result<usize, StoreError> {
     let sql = "select coalesce(max(version), 0) from schema_migrations";
     let found: i32 = client.query_one(sql, &[]).await?.get(0);
     let known = i32::try_from(MIGRATIONS.len())?;

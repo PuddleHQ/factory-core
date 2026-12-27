@@ -171,10 +171,8 @@ async fn the_core_of_any_database_of_the_server_is_seen() {
     let (of, told) = one.unwrap();
     assert_eq!((of, no_other), (db.name.clone(), None));
     let another = Store::connect_as_core(&db.url).await.err().unwrap();
-    assert_eq!(
-        another.to_string(),
-        format!("another core holds this database, {told}")
-    );
+    let start = format!("another core holds this database, {told}. ");
+    assert!(another.to_string().starts_with(&start), "{another}");
 }
 
 #[tokio::test]

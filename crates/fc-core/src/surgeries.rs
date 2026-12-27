@@ -2,11 +2,13 @@
 //! (flow 8 §7.1, §7.2): what comes in, and what a person reads back.
 //! `fc_domain::surgery` holds the refusals that need only the state.
 
+mod direct;
+
 use crate::config::OperatorActor;
 use crate::operator::{self, MAX_SHOWN_REASON, OperatorService, check_shown_reason, invalid};
 use crate::stops::utc;
-use crate::writer::Build;
-use fc_domain::model::SurgeryOutcome;
+use crate::writer::{self, Build};
+use fc_domain::model::{SurgeryMode, SurgeryOutcome};
 use fc_domain::payload::{AttemptKillRequested, HostRevoked, SurgeryClosed, SurgeryOpened};
 use fc_domain::state::{Host, Refused};
 use fc_domain::surgery::{Surgery, kill_command, revoke_command};
@@ -16,6 +18,7 @@ use fc_domain::{
 use fc_proto::link;
 use fc_proto::operator::v1 as pb;
 use fc_store::Appended;
+use std::collections::BTreeSet;
 use tonic::{Request, Status};
 
 /// The most bytes of what was tried. The state keeps it for ever.
@@ -61,25 +64,55 @@ pub(crate) async fn open(
 ) -> Result<pb::SurgeryOpenReply, Status> {
     let holder = service.holder(&request)?;
     let r = request.into_inner();
+    let key = r.idempotency_key;
     check_shown_reason("a surgery", &r.reason)?;
-    if r.tried.trim().is_empty() {
+    let direct = r.direct.as_ref();
+    let direct = direct.map(|it| direct::read(it, writer::now()));
+    let repair = direct.transpose().map_err(invalid)?;
+    if r.tried.trim().is_empty() && repair.is_none() {
         return Err(invalid(
             "a surgery needs --tried: the ordinary actions that did not help. Without one, try \
              those first",
         ));
     }
-    if r.tried.len() > TRIED_MAX {
+    let (what, by_hand) = match &repair {
+        None => ("--tried has", 0),
+        Some(repair) => (
+            "--tried, the steps and the versions have",
+            repair.told().len(),
+        ),
+    };
+    let length = r.tried.len() + by_hand;
+    if length > TRIED_MAX {
         return Err(invalid(format!(
-            "--tried has {} bytes, at most {TRIED_MAX}",
-            r.tried.len()
+            "{what} {length} bytes, at most {TRIED_MAX}"
         )));
     }
     let same_as: Option<TaskId> = match r.same_as.as_str() {
         "" => None,
         task => Some(operator::id(task)?),
     };
-    let crash_loop = r.crash_loop.map(Timestamp);
-    let (reason, tried) = (r.reason.clone(), r.tried.clone());
+    let loops: BTreeSet<Timestamp> = r.crash_loops.into_iter().map(Timestamp).collect();
+    let mut loops = loops.into_iter();
+    let (crash_loop, other_crash_loops) = (loops.next(), loops.collect::<Vec<_>>());
+    let mode = match repair {
+        Some(_) => SurgeryMode::Direct,
+        None => SurgeryMode::Commands,
+    };
+    // The core gives the rest.
+    let told = move |surgery_id, bug_task, repo| SurgeryOpened {
+        surgery_id,
+        reason: r.reason.clone(),
+        tried: r.tried.clone(),
+        same_as,
+        bug_task,
+        repo,
+        crash_loop,
+        other_crash_loops: other_crash_loops.clone(),
+        mode,
+        repair: repair.clone(),
+    };
+    let opened = told.clone();
     let factory_repo = service.factory_repo.clone();
     let build: Build = Box::new(move |state: &State| {
         let named = same_as.and_then(|bug| state.tasks.get(&bug));
@@ -87,31 +120,40 @@ pub(crate) async fn open(
             Some(bug) => bug.repo.clone(),
             None => bug_repo(state, factory_repo.as_ref())?,
         };
-        Ok(EventBody::SurgeryOpened(SurgeryOpened {
-            surgery_id: state.next_surgery_id(),
-            reason,
-            tried,
-            same_as,
-            bug_task: same_as.unwrap_or_else(|| state.next_task_id()),
-            repo,
-            crash_loop,
-        }))
+        let bug_task = same_as.unwrap_or_else(|| state.next_task_id());
+        let opened = opened(state.next_surgery_id(), bug_task, repo);
+        Ok(EventBody::SurgeryOpened(opened))
     });
-    let (input, appended) = service
-        .append(&r.idempotency_key, holder.actor(), build)
-        .await?;
+    let (input, appended) = service.append(&key, holder.actor(), build).await?;
     if let EventBody::SurgeryOpened(e) = &input.body
-        && (&e.reason, &e.tried, e.same_as, e.crash_loop)
-            == (&r.reason, &r.tried, same_as, crash_loop)
+        && *e == told(e.surgery_id, e.bug_task, e.repo.clone())
     {
         return Ok(pb::SurgeryOpenReply {
             event_seq: input.seq,
             duplicate: matches!(appended, Appended::Duplicate(_)),
             surgery_id: e.surgery_id.to_string(),
             bug_task: e.bug_task.to_string(),
+            repaired_before: repaired_before(&service.state(), e),
         });
     }
     Err(operator::key_is_taken(&input))
+}
+
+/// The crash loops of `opened` that belong to an earlier surgery: the state keeps the
+/// first one of each. Whether its bug has ended is as of now, also for a retry.
+fn repaired_before(state: &State, opened: &SurgeryOpened) -> Vec<pb::RepairedBefore> {
+    let before = opened.crash_loops().filter_map(|at| {
+        let first = state.crash_loops.get(&at)?.surgery?;
+        let first = state.surgeries.get(&first)?;
+        let bug = state.tasks.get(&first.bug_task);
+        (first.surgery_id != opened.surgery_id).then(|| pb::RepairedBefore {
+            crash_loop: at.0,
+            surgery_id: first.surgery_id.to_string(),
+            bug_task: first.bug_task.to_string(),
+            bug_ended: bug.is_none_or(|bug| bug.state.is_terminal()),
+        })
+    });
+    before.collect()
 }
 
 pub(crate) async fn close(
@@ -316,6 +358,7 @@ pub(crate) fn open_ones(state: &State) -> Vec<pb::SurgeryStatus> {
     let short = |surgery| {
         let mut shown = shown(surgery);
         link::cut(&mut shown.tried, TRIED_SHOWN);
+        link::cut(&mut shown.repaired, TRIED_SHOWN);
         shown
     };
     opened(state).map(short).collect()
@@ -333,6 +376,10 @@ fn shown(surgery: &Surgery) -> pb::SurgeryStatus {
         opened_at: utc(surgery.opened_at),
         reason: surgery.reason.clone(),
         tried: surgery.tried.clone(),
+        repaired: surgery
+            .repair
+            .as_ref()
+            .map_or_else(String::new, direct::shown),
         ..pb::SurgeryStatus::default()
     };
     match &surgery.closed {

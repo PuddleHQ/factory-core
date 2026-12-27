@@ -342,6 +342,22 @@ fn forget_projection(folder: &Path) -> (bool, String) {
     (out.status.success(), String::from_utf8(said).unwrap())
 }
 
+/// On the paused clock, which goes on when nothing else can.
+#[tokio::test(start_paused = true)]
+async fn forget_projection_waits_ten_seconds_for_a_server_that_says_nothing() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("postgresql://u@{}/db", listener.local_addr().unwrap());
+    let began = tokio::time::Instant::now();
+
+    let silent = fc_core::boot::forget_projection(&url).await.unwrap_err();
+
+    assert_eq!(
+        silent.to_string(),
+        "nothing is deleted: Postgres gives no answer in 10 s"
+    );
+    assert_eq!(began.elapsed().as_secs(), 10);
+}
+
 #[test]
 fn forget_projection_names_the_config_that_it_cannot_read() {
     let folder = tempfile::tempdir().unwrap();
@@ -403,16 +419,29 @@ async fn a_boot_after_forget_projection_has_the_state_of_the_log() {
     let deleted = format!(
         "deleted state@1, the state at event 1\ndeleted state@{version}, the state at event {at}\n"
     );
+    let folds = format!(
+        "factory-core: first it folds the log of {at} events, as the next boot will. A long log \
+         takes minutes\n"
+    );
     let mut lines: Vec<&str> = forgotten.1.split_inclusive('\n').collect();
     lines.sort_unstable();
     assert_eq!(
         (forgotten.0, lines.concat()),
-        (true, [deleted, ends.clone()].concat())
+        (true, [&deleted, &folds, &ends].map(String::as_str).concat())
     );
-    assert_eq!(again, (true, format!("no state was stored\n{ends}")));
+    assert_eq!(again, (true, format!("no state was stored\n{ends}{folds}")));
     assert_eq!(h.events().await, log);
     h.start(None).await;
+    let boot = format!("the boot folds the log of {at} events. A long log takes minutes\n");
+    assert_eq!(h.log().matches(&boot).count(), 1, "{}", h.log());
     h.cli(&add).await.unwrap();
+    let status = h.cli(&["status"]).await.unwrap();
+    let boots: Vec<&str> = status.lines().filter(|l| l.starts_with("boot ")).collect();
+    let is_first: Vec<bool> = boots
+        .iter()
+        .map(|l| l.ends_with(", the first one"))
+        .collect();
+    assert_eq!(is_first, [false, false, true], "{status}");
     h.stop().await;
     fc_testkit::assert_replays(&mut h.db.store().await).await;
 }

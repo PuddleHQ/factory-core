@@ -92,7 +92,7 @@ fn span(text: &str) -> Option<Span> {
 /// A time with its offset, and with or without seconds. The parser takes a time
 /// with no offset as UTC, which is not what a person means by it. It also takes
 /// a year of any length, which would overflow a `Timestamp`.
-fn time(text: &str) -> Option<Timestamp> {
+pub(crate) fn time(text: &str) -> Option<Timestamp> {
     let (date, time_of_day) = text.split_once('T')?;
     let (clock, offset) = time_of_day.split_at(time_of_day.find(['Z', '+', '-'])?);
     if date.len() != 10 {

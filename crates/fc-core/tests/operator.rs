@@ -18,20 +18,20 @@ use fc_domain::binding::Waiter;
 use fc_domain::decision::{Bounded, DecisionSource};
 use fc_domain::model::{
     AttemptReason, AttestedBy, BlockedReason, BranchAttestation, Cause, Check, CloseReason,
-    Conclusion, CoreConfig, DepCause, Edge, Effect, Exit, Footprint, HostLoad, HostProperties,
-    JobKind, JobOutcome, JobState, LastRemoval, MergeState, Mergeable, PrState, Priority, Protocol,
-    RejectReason, Resources, ReviewSubject, RuntimeChoice, RuntimeInfo, SampleSource, StopScope,
-    TaskClass, TaskKind, TaskSource, TaskState, Taskless, TasklessWork, Tier, Totals,
-    TransitionCause, UsageWindow, Work,
+    Conclusion, CoreConfig, DepCause, DirectRepair, Edge, Effect, Exit, Footprint, HostLoad,
+    HostProperties, JobKind, JobOutcome, JobState, LastRemoval, MergeState, Mergeable, PrState,
+    Priority, Protocol, RejectReason, Resources, ReviewSubject, RuntimeChoice, RuntimeInfo,
+    SampleSource, StopScope, StoreChange, SurgeryMode, TaskClass, TaskKind, TaskSource, TaskState,
+    Taskless, TasklessWork, Tier, Totals, TransitionCause, UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttemptAccepted, AttemptCreated, AttemptKillRequested, AttemptRejected, AttemptStarted,
-    CoreBooted, DeathClassified, DeathReported, DecisionRaised, EffectFailed, EffectRetried,
-    HostEnrolled, HostHeartbeat, HostRegistered, HostRevoked, JobCreated, JobFinished, PrClose,
-    PrClosed, PrObserved, PrReadBack, RepoEnrolled, RepoSettingsApplied, ResultReceived,
-    StopCleared, StopSet, SurgeryOpened, TaskCreated, TaskDepChanged, TaskDropRequested,
-    TaskPriorityChanged, TaskStateChanged, TaskUnstuck, TickClock, TickTrigger, TokenMinted,
-    UsageSampled,
+    CoreBooted, CoreCrashLooped, DeathClassified, DeathReported, DecisionRaised, EffectFailed,
+    EffectRetried, HostEnrolled, HostHeartbeat, HostRegistered, HostRevoked, JobCreated,
+    JobFinished, PrClose, PrClosed, PrObserved, PrReadBack, RepoEnrolled, RepoSettingsApplied,
+    ResultReceived, StopCleared, StopSet, SurgeryOpened, TaskCreated, TaskDepChanged,
+    TaskDropRequested, TaskPriorityChanged, TaskStateChanged, TaskUnstuck, TickClock, TickTrigger,
+    TokenMinted, UsageSampled,
 };
 use fc_domain::state::Owner;
 use fc_domain::{
@@ -582,6 +582,9 @@ impl Core {
             bug_task: bug.task_id,
             repo: bug.repo.clone(),
             crash_loop: None,
+            other_crash_loops: vec![],
+            mode: SurgeryMode::Commands,
+            repair: None,
         };
         self.submit(EventBody::SurgeryOpened(opened)).await;
         surgery_id.to_string()
@@ -2457,6 +2460,8 @@ async fn the_status_shows_tasks_hosts_pools_and_alerts() {
             questions: 0,
             surgeries: vec![],
             no_surgery: NO_FACTORY_REPO.into(),
+            boots: vec![first_boot(&core)],
+            more_boots: false,
         }
     );
 }
@@ -4254,7 +4259,8 @@ fn surgery(key: &str) -> pb::SurgeryOpenRequest {
         reason: "nothing is launched".into(),
         tried: "core effect retry".into(),
         same_as: String::new(),
-        crash_loop: None,
+        crash_loops: vec![],
+        direct: None,
     }
 }
 
@@ -4323,6 +4329,44 @@ impl Core {
         let asked = request(DRIVER, pb::SurgeryListRequest {});
         let reply = self.service.surgery_list(asked).await.unwrap();
         reply.into_inner().surgeries
+    }
+}
+
+fn first_boot(core: &Core) -> pb::BootStatus {
+    pb::BootStatus {
+        at: whole_second(core.writer.state().boot.as_ref().unwrap().at),
+        core_version: "0.1.0".into(),
+        rules_version: fc_domain::RULES_VERSION,
+        down_for: String::new(),
+    }
+}
+
+/// The state keeps the last 50, so at 50 there can have been more.
+#[tokio::test]
+async fn the_status_says_when_its_list_of_boots_is_full() {
+    let core = core_that_files_on(None).await;
+    let boot = core.writer.state().boot.clone().unwrap();
+    let booted = |n: usize| {
+        EventBody::CoreBooted(CoreBooted {
+            core_version: boot.core_version.clone(),
+            boot_id: format!("boot-{n}"),
+            at: boot.at,
+            config: CoreConfig::default(),
+            rules_version: boot.rules_version,
+        })
+    };
+    let listed = async || {
+        let status = core.status().await;
+        (status.boots.len(), status.more_boots)
+    };
+
+    for n in 2..50 {
+        core.submit(booted(n)).await;
+    }
+    assert_eq!(listed().await, (49, false));
+    for n in 50..52 {
+        core.submit(booted(n)).await;
+        assert_eq!(listed().await, (50, true));
     }
 }
 
@@ -4419,6 +4463,7 @@ async fn a_surgery_is_opened_once_per_key_and_added_to_the_bug_that_it_names() {
         duplicate,
         surgery_id: id.into(),
         bug_task: "T-2".into(),
+        repaired_before: vec![],
     };
     let [s1, s2] = [core.recorded("s1").await, core.recorded("s2").await];
     assert_eq!(
@@ -4436,12 +4481,13 @@ async fn a_surgery_is_opened_once_per_key_and_added_to_the_bug_that_it_names() {
     assert_eq!(status.tasks[1].title, title);
 
     // The same key for anything else is refused.
-    let mut others = [(); 4].map(|()| surgery("s1")).to_vec();
+    let mut others = [(); 5].map(|()| surgery("s1")).to_vec();
     others.push(surgery("t1"));
     others[0].reason = "another".into();
     others[1].tried = "another".into();
     others[2].same_as = "T-2".into();
-    others[3].crash_loop = Some(5);
+    others[3].crash_loops = vec![5];
+    others[4].direct = Some(by_hand());
     for other in others {
         let refused = refusal(core.open(other).await);
         assert_eq!(refused.0, Code::FailedPrecondition);
@@ -4488,7 +4534,7 @@ async fn a_surgery_without_a_usable_text_is_refused_and_records_nothing() {
     let unknown = refusal(core.open(of(|m| m.same_as = "T-9".into())).await);
     let why = "T-9 is not a task. Leave out --same-as, and the surgery gets a bug of its own";
     assert_eq!(unknown, (Code::FailedPrecondition, why.into()));
-    let unknown = refusal(core.open(of(|m| m.crash_loop = Some(5))).await);
+    let unknown = refusal(core.open(of(|m| m.crash_loops = vec![5])).await);
     let why = "no crash loop of the core is recorded for 5. The alert `repair-unrecorded` in \
                `core status` has the number to give";
     assert_eq!(unknown, (Code::FailedPrecondition, why.into()));
@@ -4501,6 +4547,283 @@ async fn a_surgery_without_a_usable_text_is_refused_and_records_nothing() {
     assert!(shown.starts_with("xxx") && shown.ends_with(" of 20000 bytes cut]"));
     assert!((250..=300).contains(&shown.len()), "{}", shown.len());
     assert_eq!(core.surgeries().await[0].tried.len(), 20_000);
+}
+
+fn by_hand() -> pb::DirectRepair {
+    pb::DirectRepair {
+        started_at: "2026-12-24T03:10+01:00".into(),
+        ended_at: "2026-12-24T02:40:30Z".into(),
+        steps: vec!["stopped the core".into(), " a new disk\n".into()],
+        from_version: "aec7608".into(),
+        to_version: "7567e34 ".into(),
+        store_change: "projection-rebuilt".into(),
+        dump_ref: "/srv/dumps/a.dump".into(),
+    }
+}
+
+fn crash_loop(failed_at: i64) -> EventBody {
+    EventBody::CoreCrashLooped(CoreCrashLooped {
+        failed_at: Timestamp(failed_at),
+        core_version: "0.1.0".into(),
+        exit_status: "70".into(),
+        journal_tail: String::new(),
+    })
+}
+
+/// Flow 8 §8. It is recorded afterwards, so there can be nothing that was tried before.
+#[tokio::test]
+async fn a_repair_by_hand_is_recorded_with_what_was_done() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    for failed_at in [7, 5, 6] {
+        core.submit(crash_loop(failed_at)).await;
+    }
+    let direct = pb::SurgeryOpenRequest {
+        tried: String::new(),
+        crash_loops: vec![7, 5, 7, 6],
+        direct: Some(by_hand()),
+        ..surgery("s1")
+    };
+
+    let first = core.open(direct.clone()).await.unwrap();
+    // The order and a number that is there twice say nothing else.
+    let retried = pb::SurgeryOpenRequest {
+        crash_loops: vec![5, 6, 7],
+        ..direct
+    };
+    let again = core.open(retried).await.unwrap();
+
+    assert_eq!((first.duplicate, again.duplicate), (false, true));
+    let recorded = core.recorded("s1").await;
+    let EventBody::SurgeryOpened(opened) = recorded.body else {
+        panic!("{recorded:?}");
+    };
+    let repair = DirectRepair {
+        started_at: Timestamp(1_798_078_200_000),
+        ended_at: Timestamp(1_798_080_030_000),
+        steps: vec!["stopped the core".into(), "a new disk".into()],
+        from_version: "aec7608".into(),
+        to_version: "7567e34".into(),
+        store_change: StoreChange::ProjectionRebuilt,
+        dump_ref: "/srv/dumps/a.dump".into(),
+    };
+    assert_eq!(
+        (opened.mode, opened.repair),
+        (SurgeryMode::Direct, Some(repair))
+    );
+    assert_eq!(opened.crash_loop, Some(Timestamp(5)));
+    assert_eq!(opened.other_crash_loops, [Timestamp(6), Timestamp(7)]);
+    let shown = "from 2026-12-24T02:10:00Z to 2026-12-24T02:40:30Z, with the dump \
+                 /srv/dumps/a.dump\n1. stopped the core\n2. a new disk\nversion before: \
+                 aec7608\nversion after: 7567e34\nthe stored state was deleted, and the core made \
+                 it again from the log";
+    assert_eq!(core.surgeries().await[0].repaired, shown);
+    let status = core.status().await;
+    assert!(status.alerts.iter().all(|a| a.kind != "repair-unrecorded"));
+    assert_eq!(status.surgeries[0].repaired, shown);
+}
+
+/// A second surgery on a crash loop files a second bug, and the answer says so. The first
+/// one keeps the crash loop.
+#[tokio::test]
+async fn a_crash_loop_that_has_a_surgery_already_is_told() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    for failed_at in [5, 6] {
+        core.submit(crash_loop(failed_at)).await;
+    }
+    let of = |key, crash_loops| pb::SurgeryOpenRequest {
+        crash_loops,
+        ..surgery(key)
+    };
+
+    let first = core.open(of("s1", vec![5])).await.unwrap();
+    let second = core.open(of("s2", vec![6, 5])).await.unwrap();
+    let [first_again, second_again] = [
+        core.open(of("s1", vec![5])).await.unwrap(),
+        core.open(of("s2", vec![6, 5])).await.unwrap(),
+    ];
+
+    let before = pb::RepairedBefore {
+        crash_loop: 5,
+        surgery_id: "S-1".into(),
+        bug_task: first.bug_task.clone(),
+        bug_ended: false,
+    };
+    assert_ne!(first.bug_task, second.bug_task);
+    assert_eq!(
+        (first.repaired_before, first_again.repaired_before),
+        (vec![], vec![])
+    );
+    assert_eq!(second.repaired_before, [before]);
+    assert_eq!(second_again.repaired_before, second.repaired_before);
+}
+
+/// The bug of the first surgery of the log is done, and that of the second is dropped
+/// between the command and its retry.
+#[tokio::test]
+async fn the_bug_of_an_earlier_surgery_is_told_as_ended_when_it_is_done_or_dropped() {
+    let repo = RepoName("acme/widgets".into());
+    let filed = |n: u64| {
+        let opened = SurgeryOpened {
+            surgery_id: fc_domain::SurgeryId(n),
+            reason: "it ends".into(),
+            tried: "a new start".into(),
+            same_as: None,
+            bug_task: TaskId(n),
+            repo: repo.clone(),
+            crash_loop: Some(Timestamp(4 + i64::try_from(n).unwrap())),
+            other_crash_loops: vec![],
+            mode: SurgeryMode::Commands,
+            repair: None,
+        };
+        let bug = TaskCreated {
+            task_id: TaskId(n),
+            repo: repo.clone(),
+            title: "it ends".into(),
+            text: String::new(),
+            kind: TaskKind::Worker,
+            goal: None,
+            priority: Priority::P2,
+            footprint: Footprint::default(),
+            required_tags: BTreeSet::new(),
+            deps: Vec::new(),
+            needs: Vec::new(),
+            source: TaskSource::Surgery {
+                surgery_id: fc_domain::SurgeryId(n),
+            },
+            fix_of: None,
+            rulings: Vec::new(),
+        };
+        [
+            EventBody::SurgeryOpened(opened),
+            EventBody::TaskCreated(bug),
+        ]
+    };
+    let mut log = vec![
+        EventBody::RepoEnrolled(RepoEnrolled {
+            repo: repo.clone(),
+            integration_branch: "master".into(),
+            installation_id: None,
+            spec_paths: Vec::new(),
+            own: true,
+        }),
+        crash_loop(5),
+        crash_loop(6),
+    ];
+    log.extend([1, 2].into_iter().flat_map(filed));
+    log.push(EventBody::TaskStateChanged(TaskStateChanged {
+        task_id: TaskId(1),
+        from: TaskState::QUEUED,
+        to: TaskState::Done { finished_by: None },
+        cause: TransitionCause::PrsMerged,
+    }));
+    let files_on = Some("acme/widgets");
+    let core = core_for(true, &[], &log, None, fc_domain::step, files_on).await;
+    let third = pb::SurgeryOpenRequest {
+        crash_loops: vec![5, 6],
+        ..surgery("s3")
+    };
+    let ended = |reply: pb::SurgeryOpenReply| {
+        let before = reply.repaired_before.into_iter();
+        let before = before.map(|it| (it.surgery_id, it.bug_task, it.bug_ended));
+        before.collect::<Vec<_>>()
+    };
+    let told = |n: u64, bug_ended| (format!("S-{n}"), format!("T-{n}"), bug_ended);
+
+    let opened = core.open(third.clone()).await.unwrap();
+    core.drop_as(DRIVER, "d", "T-2", "not needed")
+        .await
+        .unwrap();
+    let again = core.open(third).await.unwrap();
+
+    assert_eq!(ended(opened), [told(1, true), told(2, false)]);
+    assert_eq!(ended(again), [told(1, true), told(2, true)]);
+}
+
+type Change = fn(&mut pb::DirectRepair);
+
+#[tokio::test]
+async fn a_repair_by_hand_that_is_not_told_whole_is_refused() {
+    let core = core_that_files_on(Some("acme/widgets")).await;
+    core.ready().await;
+    let before = core.status().await.last_event_seq;
+    let open = async |direct: pb::DirectRepair| {
+        let message = pb::SurgeryOpenRequest {
+            direct: Some(direct),
+            ..surgery("s")
+        };
+        core.open(message).await
+    };
+
+    let steps = "a direct repair needs --step once for each thing that was done";
+    let no_time = "is no time with its offset from UTC: write it as 2026-12-24T18:00+01:00, or as \
+                   2026-12-24T17:00Z";
+    let no_start = format!("--started \"2026-12-24T03:10\" {no_time}");
+    let no_end = format!("--ended \"\" {no_time}");
+    let cases: [(Change, &str); 10] = [
+        (|m| m.started_at = "2026-12-24T03:10".into(), &no_start),
+        (|m| m.ended_at = String::new(), &no_end),
+        (
+            |m| m.ended_at = "2026-12-24T03:09:59+01:00".into(),
+            "--ended is before --started",
+        ),
+        (|m| m.steps = vec![], steps),
+        (|m| m.steps.push(" \n".into()), steps),
+        (
+            |m| m.store_change = "events".into(),
+            "--store-change \"events\" is not none, projection-rebuilt or restored",
+        ),
+        (
+            |m| m.from_version = " ".into(),
+            "a direct repair needs --from-version",
+        ),
+        (
+            |m| m.to_version = String::new(),
+            "a direct repair needs --to-version",
+        ),
+        (
+            |m| m.dump_ref = String::new(),
+            "a direct repair needs --dump",
+        ),
+        (
+            |m| m.dump_ref = "é".repeat(1_001),
+            "--dump has 1001 characters, at most 1000",
+        ),
+    ];
+    for (change, why) in cases {
+        let mut direct = by_hand();
+        change(&mut direct);
+        let refused = refusal(open(direct).await);
+        assert_eq!(refused, (Code::InvalidArgument, why.into()));
+    }
+    let of_tomorrow = pb::DirectRepair {
+        ended_at: "2199-12-24T03:10Z".into(),
+        ..by_hand()
+    };
+    let refused = refusal(open(of_tomorrow).await).1;
+    let start = "--ended is after now, which is 20";
+    assert!(refused.starts_with(start), "{refused}");
+    assert!(refused.ends_with("Z. Look at the offset from UTC"));
+
+    // What the run on the bug reads of it, without the step.
+    let words = "1. \nversion before: aec7608\nversion after: 7567e34\nthe stored state was \
+                 deleted, and the core made it again from the log";
+    let most = 20_000 - "core effect retry".len() - words.len();
+    let with_a_step_of = |length| pb::DirectRepair {
+        steps: vec!["x".repeat(length)],
+        ended_at: by_hand().started_at,
+        dump_ref: "é".repeat(1_000),
+        ..by_hand()
+    };
+    let too_long = refusal(open(with_a_step_of(most + 1)).await).1;
+    let why = "--tried, the steps and the versions have 20001 bytes, at most 20000";
+    assert_eq!(too_long, why);
+    assert_eq!(core.status().await.last_event_seq, before);
+    open(with_a_step_of(most)).await.unwrap();
+    // The status has the start of it, as of what was tried.
+    let shown = core.status().await.surgeries[0].repaired.len();
+    assert!((250..=300).contains(&shown), "{shown}");
 }
 
 #[tokio::test]
@@ -4559,6 +4882,7 @@ async fn a_surgery_is_closed_once_with_its_outcome() {
             outcome: "resolved".into(),
             closed_at: whole_second(closed_at),
             detail: String::new(),
+            repaired: String::new(),
         }
     );
 

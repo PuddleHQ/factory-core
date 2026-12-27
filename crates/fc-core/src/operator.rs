@@ -1407,6 +1407,8 @@ fn status(state: &State) -> pb::StatusReply {
         pools,
         alerts,
         stops: stops::on(state),
+        boots: crate::boot::recent(state),
+        more_boots: state.boots.len() == knobs::BOOTS_KEPT,
         questions: u32::try_from(state.questions_to_answer()).unwrap_or(u32::MAX),
         surgeries: surgeries::open_ones(state),
         no_surgery: String::new(),

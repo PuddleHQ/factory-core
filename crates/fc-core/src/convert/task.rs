@@ -9,7 +9,7 @@ use super::prompt::{QUOTE, options, quote};
 use fc_domain::State;
 use fc_domain::decision::Decision;
 use fc_domain::ids::DecisionId;
-use fc_domain::model::TaskSource;
+use fc_domain::model::{DirectRepair, TaskSource};
 use fc_domain::state::Task;
 use fc_domain::surgery::Surgery;
 use fc_proto::link;
@@ -117,7 +117,8 @@ pub(super) fn surgeries_for_a_worker(state: &State, task: &Task) -> Option<Strin
     })
 }
 
-/// What was tried comes last, because it can be the longest and loses its end first.
+/// What was tried and done comes last, because it can be the longest and loses its end
+/// first.
 fn surgery(surgery: &Surgery) -> String {
     let id = surgery.surgery_id;
     let stands = match &surgery.closed {
@@ -133,11 +134,16 @@ fn surgery(surgery: &Surgery) -> String {
     if !surgery.is_same_fault {
         return format!("- {id} {stands}. The task above has its reason.\n{detail}");
     }
+    let part = |heading: &str, text: &str| match text {
+        "" => String::new(),
+        text => format!("  {heading}:\n{}", quote(text)),
+    };
+    let by_hand = surgery.repair.as_ref().map(DirectRepair::told);
     format!(
-        "- {id} was opened later for the same fault, and {stands}. Its reason:\n{}{detail}  What was \
-         tried before it:\n{}",
+        "- {id} was opened later for the same fault, and {stands}. Its reason:\n{}{detail}{}{}",
         quote(&surgery.reason),
-        quote(&surgery.tried)
+        part("What was tried before it", &surgery.tried),
+        part("What was done by hand", &by_hand.unwrap_or_default())
     )
 }
 
