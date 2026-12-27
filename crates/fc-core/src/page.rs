@@ -33,6 +33,7 @@ use tonic::metadata::MetadataMap;
 mod commands;
 mod files;
 mod guard;
+mod reads;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PageError {
@@ -74,6 +75,7 @@ struct Door {
     guard: Arc<Guard>,
     policy: HeaderValue,
     files: Arc<Files>,
+    streams: reads::Streams,
     operator: Arc<OperatorService>,
 }
 
@@ -151,6 +153,7 @@ pub(crate) async fn open(page: &Page, operator: Arc<OperatorService>) -> Result<
         guard: Arc::new(Guard::new(address)),
         policy: policy(&files)?,
         files: Arc::new(files),
+        streams: reads::Streams::default(),
         operator,
     };
     // The check stands around the finished routes, so none can be outside it.
@@ -171,6 +174,9 @@ pub(crate) async fn open(page: &Page, operator: Arc<OperatorService>) -> Result<
 fn routes() -> Router<Door> {
     Router::new()
         .route("/api/me", get(me))
+        .route("/api/changes", get(reads::changes))
+        .route("/api/decisions", get(reads::list))
+        .route("/api/decisions/{id}", get(reads::show))
         .route("/api/decisions/{id}/answer", post(commands::answer))
         .route("/api/decisions/{id}/withdraw", post(commands::withdraw))
         .route("/api/decisions/{id}/steer", post(commands::steer))

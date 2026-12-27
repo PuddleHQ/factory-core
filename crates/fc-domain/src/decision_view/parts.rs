@@ -20,11 +20,27 @@ use std::collections::BTreeSet;
 impl Page<'_> {
     /// The question and all that a person needs to answer it, the command last.
     pub(super) fn body(&mut self, decision: &Decision, in_full: bool) {
+        self.question(decision);
+        self.about(decision, in_full);
+        if let Some((&draft_no, draft)) = decision.drafts.last_key_value() {
+            self.draft(decision, draft_no, draft, in_full);
+        }
+        if !decision.is_closed() {
+            self.without_an_answer(decision);
+            self.how_to_answer(decision);
+        }
+    }
+
+    pub(super) fn question(&mut self, decision: &Decision) {
         let newest = decision.newest_draft();
         if let Some((draft_no, _)) = newest {
             self.rest = to_print_whole(decision, draft_no);
         }
         self.quote(newest.map_or(&decision.asked.question, |(_, entry)| &entry.question));
+    }
+
+    /// Whose it is, what it is about, and what waits for it.
+    pub(super) fn about(&mut self, decision: &Decision, in_full: bool) {
         self.whose(decision);
         self.blank();
         if decision.is_closed() {
@@ -34,7 +50,8 @@ impl Page<'_> {
         if !decision.is_closed() {
             self.holds_up(decision);
         }
-        let is_reworded = newest
+        let is_reworded = decision
+            .newest_draft()
             .is_some_and(|(_, entry)| entry.question.trim() != decision.asked.question.trim());
         if in_full && is_reworded {
             self.blank();
@@ -43,13 +60,6 @@ impl Page<'_> {
         }
         self.context(decision);
         self.last_hold(decision, in_full);
-        if let Some((&draft_no, draft)) = decision.drafts.last_key_value() {
-            self.draft(decision, draft_no, draft, in_full);
-        }
-        if !decision.is_closed() {
-            self.without_an_answer(decision);
-            self.how_to_answer(decision);
-        }
     }
 
     fn subject(&mut self, decision: &Decision) {
@@ -171,20 +181,12 @@ impl Page<'_> {
         for option in &entry.options {
             self.option(decision, draft_no, option, option.id == entry.recommended);
         }
-        let recommended = named(&entry.recommended);
-        self.blank();
-        self.say(format!(
-            "Why draft {draft_no} recommends option {recommended}:"
-        ));
-        self.quote(&entry.recommendation_why);
-        if let Some(judgment_id) = draft.verdict {
-            self.verdict(judgment_id, in_full);
-        }
+        self.recommendation(draft_no, draft, in_full);
         if !in_full {
             return;
         }
         if let Some(plan) = &entry.undo_plan {
-            self.undo_plan(&recommended, plan);
+            self.undo_plan(&entry.recommended, plan);
         }
         if !entry.detail_md.trim().is_empty() {
             self.blank();
@@ -193,7 +195,20 @@ impl Page<'_> {
         }
     }
 
-    fn option(
+    /// Why the draft recommends its option, and what the judge says of that.
+    pub(super) fn recommendation(&mut self, draft_no: u32, draft: &Draft, in_full: bool) {
+        self.blank();
+        self.say(format!(
+            "Why draft {draft_no} recommends option {}:",
+            named(&draft.entry.recommended)
+        ));
+        self.quote(&draft.entry.recommendation_why);
+        if let Some(judgment_id) = draft.verdict {
+            self.verdict(judgment_id, in_full);
+        }
+    }
+
+    pub(super) fn option(
         &mut self,
         decision: &Decision,
         draft_no: u32,
@@ -418,9 +433,12 @@ impl Page<'_> {
         }
     }
 
-    fn undo_plan(&mut self, recommended: &str, plan: &UndoPlan) {
+    pub(super) fn undo_plan(&mut self, recommended: &OptionId, plan: &UndoPlan) {
         self.blank();
-        self.say(format!("How option {recommended} would be undone:"));
+        self.say(format!(
+            "How option {} would be undone:",
+            named(recommended)
+        ));
         for (what, list) in [
             ("files to change back", &plan.files),
             ("configuration to change back", &plan.config),
@@ -464,7 +482,7 @@ impl Page<'_> {
         }
     }
 
-    fn without_an_answer(&mut self, decision: &Decision) {
+    pub(super) fn without_an_answer(&mut self, decision: &Decision) {
         let nothing = self.if_nobody_answers(decision);
         self.blank();
         self.say(format!("If nobody answers: {nothing}."));
@@ -764,7 +782,7 @@ fn raised(state: &State, decision: &Decision) -> String {
     format!("a run{of} asked the question (job {})", raised_by.job_id)
 }
 
-fn to_print_whole(decision: &Decision, draft_no: u32) -> String {
+pub(super) fn to_print_whole(decision: &Decision, draft_no: u32) -> String {
     let id = &decision.asked.decision_id;
     format!("`core decision show {id} --draft {draft_no}` prints the whole text")
 }

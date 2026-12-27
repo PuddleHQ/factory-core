@@ -2091,3 +2091,135 @@ fn the_page_of_an_answered_decision_names_the_task_that_still_looks_into_it() {
          run `core task drop T-2 --reason <why>`.\n",
     );
 }
+
+fn card(sim: &Sim, id: &str, person: Person) -> Card {
+    let card = sim.state.decision_card(&id.into(), reader(person));
+    card.expect("a decision")
+}
+
+/// The options that the person can answer with.
+fn choices(card: &Card) -> Vec<&str> {
+    let options = card.options.iter().filter(|option| option.can_choose);
+    options.map(|option| option.id.0.as_str()).collect()
+}
+
+#[test]
+fn a_card_offers_each_person_what_the_core_takes_from_them_now() {
+    use Action::{Defer, MarkFundamental, MarkIrreversible, Redraft, Steer, Withdraw};
+    let open = [raised("D-1"), drafted("D-1", 1, &moderate())];
+    let first_judge = judged(1, "D-1", 1, Agreement::Agree, Some(Rating::Moderate));
+    let with = |more: Vec<EventBody>| sim(open.iter().cloned().chain(more));
+    let both = [Person::User, Person::Driver];
+
+    let every = vec![
+        Steer,
+        Defer,
+        MarkFundamental,
+        MarkIrreversible,
+        Withdraw,
+        Redraft,
+    ];
+    let but = |left_out: &[Action]| {
+        let mut rest = every.clone();
+        rest.retain(|action| !left_out.contains(action));
+        rest
+    };
+
+    // The judge can still find that it is the user's.
+    let unrated = with(vec![]);
+    let user = card(&unrated, "D-1", Person::User);
+    assert_eq!((choices(&user), &user.can), (vec!["A", "B"], &every));
+    let driver = card(&unrated, "D-1", Person::Driver);
+    assert_eq!(
+        (choices(&driver), driver.can.clone()),
+        (vec![], but(&[Withdraw]))
+    );
+
+    let rated = with(vec![first_judge.clone()]);
+    for person in both {
+        let card = card(&rated, "D-1", person);
+        assert_eq!((choices(&card), &card.can), (vec!["A", "B"], &every));
+    }
+
+    let marked = with(vec![first_judge.clone(), fundamental("D-1")]);
+    let user = card(&marked, "D-1", Person::User);
+    assert_eq!(
+        (choices(&user), user.can.clone()),
+        (vec!["A", "B"], but(&[MarkFundamental]))
+    );
+    let driver = card(&marked, "D-1", Person::Driver);
+    assert_eq!(
+        (choices(&driver), driver.can.clone()),
+        (vec![], but(&[MarkFundamental, Withdraw]))
+    );
+
+    let held = [
+        row(1, &[], &[]),
+        first_judge.clone(),
+        deferred(1),
+        held(1, HoldCause::Deferred),
+    ];
+    let user = card(&with(held.to_vec()), "D-1", Person::User);
+    assert_eq!(
+        (choices(&user), user.can.clone()),
+        (vec!["A", "B"], but(&[Steer, Defer, Redraft]))
+    );
+
+    let closed = with(vec![first_judge, answered("D-1", 1, "B", Person::User)]);
+    for person in both {
+        let card = card(&closed, "D-1", person);
+        assert_eq!((choices(&card), &card.can), (vec![], &vec![]));
+        assert_eq!(card.unanswered, []);
+    }
+}
+
+#[test]
+fn a_card_before_the_first_draft_has_the_question_and_no_option() {
+    let card = card(&sim([raised("D-1")]), "D-1", Person::User);
+    assert_eq!((card.draft_no, card.options), (None, vec![]));
+    assert!(matches!(&card.question[..], [Line::Quote(_)]));
+    let of_a_draft = [card.recommendation, card.undo, card.detail];
+    assert_eq!(of_a_draft, [vec![], vec![], vec![]]);
+    let unknown = sim([]).state.decision_card(&"D-7".into(), USER());
+    let why = "unknown decision D-7: the core has no decision with this id";
+    assert_eq!(unknown, Err(Refused(why.to_owned())));
+}
+
+/// Its parts are those of the page in the terminal, and only the commands are missing.
+#[test]
+fn a_card_has_the_newest_draft_and_leaves_nothing_of_it_out() {
+    let long = "x".repeat(9_000);
+    let fields = json!({ "detail_md": long, "recommendation_why": long });
+    let sim = sim([
+        raised("D-1"),
+        drafted("D-1", 1, &moderate()),
+        redraft("D-1"),
+        drafted_with("D-1", 2, &moderate(), &fields),
+    ]);
+    let card = card(&sim, "D-1", Person::User);
+    assert_eq!(card.draft_no, Some(2));
+    assert_eq!(card.detail, [Line::Quote(long.clone())]);
+    assert!(card.recommendation.contains(&Line::Quote(long)));
+    let recommended = card.options.iter().filter(|option| option.is_recommended);
+    let recommended: Vec<_> = recommended.map(|option| option.id.0.as_str()).collect();
+    assert_eq!(recommended, ["A"]);
+    let page = page(&sim, "D-1", Person::User);
+    for part in [&card.question, &card.about, &card.unanswered, &card.history] {
+        assert_has(&page, &text(part));
+    }
+    for option in &card.options {
+        assert_has(&page, &text(&option.about));
+    }
+}
+
+#[test]
+fn the_questions_of_a_list_stand_apart_in_the_order_of_the_view() {
+    let sim = one_of_each();
+    let listed = sim.state.decisions_listed(ALL, USER());
+    let ids: Vec<String> = listed.iter().map(|one| one.id.to_string()).collect();
+    assert_eq!(ids, order(&sim, ALL));
+    let list = list(&sim, ALL);
+    for one in &listed {
+        assert_has(&list, &format!("Decision {}\n{}", one.id, text(&one.about)));
+    }
+}

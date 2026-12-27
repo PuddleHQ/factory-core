@@ -146,10 +146,18 @@ impl<'a> Page<'a> {
     }
 
     pub(super) fn listed_question(&mut self, number: usize, question: &Question<'_>) {
+        self.blank();
+        self.say(format!(
+            "{number}. Decision {}",
+            question.decision.asked.decision_id
+        ));
+        self.summary(question);
+    }
+
+    /// What a list says of a question under its number.
+    pub(super) fn summary(&mut self, question: &Question<'_>) {
         let decision = question.decision;
         let id = &decision.asked.decision_id;
-        self.blank();
-        self.say(format!("{number}. Decision {id}"));
         let rest = format!("`core decision show {id}` prints the whole text");
         let asked = question.entry.map(|entry| &entry.question);
         self.quote_up_to(TITLE_MAX, asked.unwrap_or(&decision.asked.question), &rest);

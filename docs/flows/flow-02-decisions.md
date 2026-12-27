@@ -1542,7 +1542,7 @@ user can open the same page to answer the decisions that wait for them.
 | Judgments | newest first, with filters on kind, verdict and flagged. `core judgment show V-<n>` prints one, with its findings | flag |
 | Task row | each decision it needs, and that decision's state | open the decision |
 
-**Built: the door of the page and its commands, and no page yet.** With `[page]` in `core.toml` the core listens on a second address
+**Built: the door of the page, its reads and its commands, and no page yet.** With `[page]` in `core.toml` the core listens on a second address
 (`crates/fc-core/src/page.rs`):
 
 ```toml
@@ -1583,6 +1583,25 @@ dir = "web/build"
   request by the table above or for its token. An answer that goes on, but has nothing to send for a while, may stay open.
 - There is no cookie. A browser sends the cookies of `127.0.0.1` to every port of it, so another program that serves a
   page on this machine would get them.
+
+The reads (`page/reads.rs`):
+
+| address | what it gets |
+|---|---|
+| `/api/decisions` | the questions of a view, in its order. `for` and `sort` are the flags of `core decision list` |
+| `/api/decisions/D-<n>` | one decision, in the parts of a screen |
+| `/api/changes` | a stream of server-sent events: the number of the last event of the log, now and after each change, at most one a second. A person can have 4 open, and one more gets 429 |
+
+- **The parts of a decision** (`decision_view/card.rs`, **judgment**, F2-J183) are the question, what it is about, each option, the
+  recommendation with the verdict of the judge, the undo plan, the detail, what happens if nobody answers, and the
+  history. Each part is a list of lines, and they are the lines that `core decision show` prints. `quoted` marks a line that a
+  run or a person wrote.
+- `can` names the commands that the core would take from this person now, and `can_choose` says it of an answer with this
+  option. So the page has no rule of its own. It is a view: the core checks the command again.
+- The core escapes what a person would not see, as the CLI does. A line can name a command of the CLI.
+- Each stream keeps one of the 64 connections, and one of the 6 that a browser opens to one address. So a fifth page of a person works, and shows what
+  is new when the person loads it again.
+- The files in `web/test/fixtures/` are what the core answers in one of its tests. The tests of the page will read the same files.
 
 The commands of §8 (`page/commands.rs`). Each one is a `POST` with a JSON object:
 
@@ -2233,6 +2252,9 @@ Two of 2026-12-27, for the door of the page ([§12](#12-ui-view)). Both are reve
 - **F2-J182**: a command of the page is a JSON object of its own, with only the fields that a person fills in, and it is
   `application/json`, which no form of another page can send. An unknown field refuses it, because a misspelt `note` would
   otherwise be lost without a word. Rejected: gRPC-web, which needs a generated client and one more layer in the browser.
+- **F2-J183**: the page gets the sentences of the terminal in parts, and beside them only what it needs to act: ids, the number of the
+  draft, and what this person can do. Rejected: the facts one by one, because the page would then need its own sentences for
+  whose a decision is, what a hold waits for and how hard an option is to undo. The two texts would drift apart.
 - **F2-J185**: the core gives the policy of the page itself, with the hashes of the scripts in `index.html`. Rejected: to refuse an `index.html`
   that has no policy, because the core would then have to judge whether that policy is good enough. What the core takes for a
   script and the browser does not, such as one in a comment, only lets a text run that the build itself wrote. One that it misses does not run.

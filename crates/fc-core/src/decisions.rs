@@ -255,7 +255,7 @@ pub(crate) fn show(
         .map_err(|refused| Status::not_found(refused.0))
 }
 
-fn reader(by: OperatorActor) -> Reader {
+pub(crate) fn reader(by: OperatorActor) -> Reader {
     Reader {
         person: by.person(),
         time: utc,
@@ -263,7 +263,7 @@ fn reader(by: OperatorActor) -> Reader {
     }
 }
 
-fn view(whose: &str, sort: &str) -> Result<View, Status> {
+pub(crate) fn view(whose: &str, sort: &str) -> Result<View, Status> {
     let which = match whose {
         "" => Which::Open,
         "user" => Which::For(Person::User),
@@ -313,7 +313,7 @@ fn title(state: &State, decision_id: &DecisionId) -> Option<String> {
 }
 
 /// An id as the core writes it.
-fn id(text: &str) -> Result<DecisionId, Status> {
+pub(crate) fn id(text: &str) -> Result<DecisionId, Status> {
     let number = text
         .strip_prefix("D-")
         .and_then(|n| n.parse::<u64>().ok())

@@ -131,6 +131,14 @@ impl Page {
         self.send(request, &[&[host.as_str()], more].concat()).await
     }
 
+    /// What the page reads with `token`: the status and the JSON.
+    pub async fn get(&self, path: &str, token: &str) -> (u16, Value) {
+        let answer = self
+            .own(&format!("GET /api/{path}"), &[&bearer(token)])
+            .await;
+        (answer.status, serde_json::from_str(&answer.body).unwrap())
+    }
+
     /// As the page sends a command, with the header `kind` for the type of its body.
     pub async fn command(&self, path: &str, token: &str, kind: &str, body: &str) -> Answer {
         let headers = [

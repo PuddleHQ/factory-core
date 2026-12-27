@@ -34,6 +34,7 @@ use fc_store::Appended;
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::sync::Arc;
+use tokio::sync::watch;
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status};
 
@@ -82,6 +83,11 @@ impl OperatorService {
 
     pub(crate) fn state(&self) -> Arc<State> {
         self.writer.state()
+    }
+
+    /// The state after each change of it.
+    pub(crate) fn watch(&self) -> watch::Receiver<Arc<State>> {
+        self.writer.watch()
     }
 
     /// The actor of a command about a STOP, which the driver may not give
