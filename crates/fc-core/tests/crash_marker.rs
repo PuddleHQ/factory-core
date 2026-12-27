@@ -416,15 +416,15 @@ fn a_long_journal_keeps_its_last_lines_and_no_secret() {
     assert!(tail.ends_with("\nline 3999"));
 }
 
-/// A core that finds the markers of `state`.
+/// A core that finds the markers of `state`, and that has the credential of the `Place`.
 async fn core_with(state: &Path) -> Harness {
     let h = Harness::new().await;
     let config = h.dir.path().join("core.toml");
     let text = std::fs::read_to_string(&config).unwrap();
     let text = format!(
-        "state_dir = \"{}\"\n{text}\n[remotes]\n\
-         \"acme/other\" = \"https://bot:{AT_THE_REMOTE}@example.com/a.git\"\n",
-        state.display()
+        "state_dir = \"{}\"\n{text}\n[credentials]\nmode = \"dev\"\ntoken_file = \"{}\"\n",
+        state.display(),
+        state.with_file_name("gh.token").display()
     );
     std::fs::write(config, text).unwrap();
     h
@@ -529,7 +529,7 @@ async fn a_boot_goes_on_with_a_marker_that_it_cannot_record() {
     write("crash-loop-1.json", "{\"failed_at\": \"HUNTER2\"");
     write(
         "crash-loop-20.json",
-        &marker(20, &format!("later\0\ntoken: x y\nas {AT_THE_REMOTE}")),
+        &marker(20, "later\0\ntoken: x y\nas `of two lines`"),
     );
     // The clock went back before the second.
     write("crash-loop-3.json", &marker(3, "earlier"));

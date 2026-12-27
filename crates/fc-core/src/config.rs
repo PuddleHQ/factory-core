@@ -9,19 +9,18 @@ use fc_domain::{Actor, PoolId, RepoName, RuntimeName};
 use fc_github::{Credentials, Secret};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// No error shows a value of the file: a secret can stand in it, also in the
 /// wrong place.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("reading {path}: {source}")]
-    Read {
-        path: PathBuf,
-        source: std::io::Error,
-    },
+    Read { path: PathBuf, source: io::Error },
     #[error("parsing {path}: line {line}: {message}")]
     Parse {
         path: PathBuf,
@@ -56,7 +55,7 @@ struct File {
     operator_tokens: Vec<OperatorToken>,
     #[serde(default)]
     tiers: BTreeMap<Tier, Vec<TierChoice>>,
-    /// Where daemons clone and push a repo, when not GitHub: a path or URL.
+    /// Where daemons clone and push a repo, when not GitHub: a path, or a URL without a login.
     #[serde(default)]
     remotes: BTreeMap<String, String>,
     /// The repository of factory-core, which gets the bug of each surgery.
@@ -152,6 +151,16 @@ fn state_dir(file: &File) -> Result<Option<PathBuf>, ConfigError> {
     }
 }
 
+fn remotes(file: BTreeMap<String, String>) -> Result<BTreeMap<RepoName, String>, ConfigError> {
+    let checked = file.into_iter().map(|(repo, remote)| {
+        fc_proto::remote::check(&remote).map_err(|why| {
+            ConfigError::Invalid(format!("the remote of `{repo}` in [remotes] {why}"))
+        })?;
+        Ok((RepoName(repo), remote))
+    });
+    checked.collect()
+}
+
 /// The secrets that the config has, and those in the files that it names. The error
 /// says which one cannot be known.
 fn secrets(file: &File) -> Result<Secrets, String> {
@@ -181,7 +190,7 @@ fn secrets(file: &File) -> Result<Secrets, String> {
         Err(_) if !file.tls_dir.is_absolute() => {
             return Err("`tls_dir` is not an absolute path, and there is no private key".into());
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return Err("the private key in `tls_dir` cannot be read".into()),
     }
     let mut secrets = Secrets::new(&known);
@@ -431,11 +440,7 @@ impl Config {
             github,
             operator_tokens: file.operator_tokens,
             runtime: CoreConfig { tiers },
-            remotes: file
-                .remotes
-                .into_iter()
-                .map(|(repo, remote)| (RepoName(repo), remote))
-                .collect(),
+            remotes: remotes(file.remotes)?,
             factory_repo: file.factory_repo.map(RepoName),
             state_dir,
             secrets,
@@ -450,6 +455,30 @@ impl Config {
             GitHubBackend::Http(Credentials::App { .. }) => false,
         }
     }
+}
+
+/// How long `gh auth token` may take. It can ask the keyring of the desktop, and a
+/// locked one waits for a person whom a service does not have.
+const GH_WITHIN: Duration = Duration::from_secs(60);
+
+/// What a short command prints. At `limit` it is killed.
+fn output_within(command: &mut std::process::Command, limit: Duration) -> io::Result<Output> {
+    let piped = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = piped.spawn()?;
+    let until = Instant::now() + limit;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= until {
+            child.kill()?;
+            child.wait()?;
+            let why = format!("no answer in {} s", limit.as_secs());
+            return Err(io::Error::new(io::ErrorKind::TimedOut, why));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output()
 }
 
 /// J105: the dev token is read once at startup, from a file or from `gh`.
@@ -469,9 +498,8 @@ fn credentials(file: Option<CredentialsFile>) -> Result<Credentials, ConfigError
             token: Secret::new(read("token_file", &path)?.trim()),
         }),
         Some(CredentialsFile::Dev { token_file: None }) => {
-            let out = std::process::Command::new("gh")
-                .args(["auth", "token"])
-                .output()
+            let mut gh = std::process::Command::new("gh");
+            let out = output_within(gh.args(["auth", "token"]), GH_WITHIN)
                 .map_err(|e| ConfigError::Invalid(format!("`gh auth token` cannot be run: {e}")))?;
             let token = String::from_utf8_lossy(&out.stdout).trim().to_owned();
             if !out.status.success() || token.is_empty() {
@@ -522,6 +550,27 @@ mod tests {
 
     fn http(credentials: &str) -> String {
         format!("{BASE}[github]\nbackend = \"http\"\n{credentials}")
+    }
+
+    #[test]
+    fn a_command_gives_what_it_prints_and_is_killed_at_the_limit() {
+        let sh = |script, limit| {
+            let mut sh = std::process::Command::new("sh");
+            output_within(sh.args(["-c", script]), limit)
+        };
+        let out = sh(
+            "cat; echo token; echo why >&2; exit 3",
+            Duration::from_mins(1),
+        )
+        .unwrap();
+        assert_eq!(
+            (out.status.code(), &out.stdout[..], &out.stderr[..]),
+            (Some(3), &b"token\n"[..], &b"why\n"[..])
+        );
+        let start = Instant::now();
+        let hung = sh("exec sleep 60", Duration::from_secs(1)).unwrap_err();
+        assert_eq!(hung.to_string(), "no answer in 1 s");
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
@@ -581,6 +630,25 @@ mod tests {
         assert!(
             refused.ends_with("state_dir must be an absolute path"),
             "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_remote_with_a_login_is_refused_by_the_name_of_its_repo() {
+        let with = |remote: &str| {
+            let remotes = format!("[remotes]\n\"a/fine\" = \"/srv/a\"\n\"a/b\" = \"{remote}\"\n");
+            try_load(&format!("{BASE}{FAKE}{remotes}"))
+        };
+        let taken = with("ssh://git@git.example/a/b.git").unwrap().remotes;
+        assert_eq!(taken[&"a/b".into()], "ssh://git@git.example/a/b.git");
+        assert_eq!(
+            with("https://bot:x@git.example/a/b.git")
+                .unwrap_err()
+                .to_string(),
+            "the remote of `a/b` in [remotes] has a login, a query or a fragment in its URL. A \
+             secret can stand there, and the URL goes into logs and events. Leave it out: the \
+             credential helper of the daemon gives git the token of the attempt. A server that \
+             does not take that token needs ssh with a key"
         );
     }
 
@@ -778,6 +846,7 @@ mod tests {
             format!("{BASE}factory_repo = \"HUNTER2\"\n{FAKE}"),
             format!("{BASE}factory_repo = \"x/HUNTER2.git\"\n{FAKE}"),
             format!("{BASE}state_dir = \"HUNTER2\"\n{FAKE}"),
+            format!("{BASE}{FAKE}[remotes]\n\"a/b\" = \"https://HUNTER2@h/a.git\"\n"),
             format!("{BASE}HUNTER2 = 1\nHUNTER2 = 2\n{FAKE}"),
             format!("{BASE}[tiers.HUNTER2]\n{FAKE}"),
             format!("{BASE}database_url = \"postgres://u:HUNTER2@h/db\"\n{FAKE}"),

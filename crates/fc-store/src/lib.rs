@@ -13,7 +13,7 @@ mod restore;
 mod schema;
 
 pub use export::{Export, client_env, database_of};
-pub use limit::ANSWER_WITHIN;
+pub use limit::{ANSWER_WITHIN, Watch};
 pub use restore::{DatabaseName, Failed, Made, Server, drop_statement};
 
 use deep::Deep;
@@ -26,7 +26,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_postgres::config::Host;
-use tokio_postgres::error::SqlState;
+use tokio_postgres::error::{DbError, Severity, SqlState};
 use tokio_postgres::{Client, GenericClient, IsolationLevel, NoTls, Row, Transaction};
 
 /// `error` with its causes. Alone it is `db error`, whatever Postgres said.
@@ -68,6 +68,10 @@ pub enum StoreError {
     /// it: the store is of no use after this (F8-J21).
     #[error("no answer from Postgres to {call} in {secs} s")]
     NoAnswer { call: String, secs: u64 },
+    /// Only from [`Watch::over`]. As after [`Self::NoAnswer`], what became of the
+    /// call is not known.
+    #[error("no answer from Postgres to {call} can come any more: {why}")]
+    Lost { call: String, why: String },
     /// Only from [`Store::check_schema`] and [`Store::finish_restore`].
     #[error("of the schema that every core makes, this is missing or changed: {}", .0.join("; "))]
     Incomplete(Vec<String>),
@@ -111,6 +115,18 @@ impl StoreError {
             code.starts_with("28") || code.starts_with("3D") || code == "42501"
         } else {
             matches!(self, Self::Url | Self::NoHost)
+        }
+    }
+
+    /// Whether the connection ended, or its answers do. Nothing is wrong with what
+    /// was asked, so it can be asked again on a new connection.
+    #[must_use]
+    pub fn lost_the_connection(&self) -> bool {
+        if let Self::Postgres(error) = self {
+            let severity = error.as_db_error().and_then(DbError::parsed_severity);
+            error.is_closed() || matches!(severity, Some(Severity::Fatal | Severity::Panic))
+        } else {
+            matches!(self, Self::NoAnswer { .. } | Self::Lost { .. })
         }
     }
 }
@@ -395,6 +411,9 @@ async fn cores(client: &Client) -> Result<Vec<(String, String)>, StoreError> {
 
 pub struct Store {
     client: Client,
+    config: tokio_postgres::Config,
+    /// The process of Postgres that serves this connection.
+    pid: i32,
     /// The error that ended the connection.
     ended: mpsc::Receiver<tokio_postgres::Error>,
     before_commit: Option<BeforeCommit>,
@@ -470,7 +489,7 @@ impl Store {
     /// Connects without TLS, for a local or embedded server. A core connects
     /// with [`Store::connect_as_core`].
     pub async fn connect(url: &str) -> Result<Self, StoreError> {
-        Self::open(&Self::config(url)?).await
+        limit::connected(Self::open(&Self::config(url)?)).await
     }
 
     fn config(url: &str) -> Result<tokio_postgres::Config, StoreError> {
@@ -491,8 +510,11 @@ impl Store {
                 ending.send(error).await.ok();
             }
         });
+        let pid = client.query_one("select pg_backend_pid()", &[]).await?;
         Ok(Self {
             client,
+            config: config.clone(),
+            pid: pid.get(0),
             ended,
             before_commit: None,
             on_wait: None,
@@ -513,7 +535,10 @@ impl Store {
     /// other, or 10 s after a pass that began meanwhile: within 25 s, as a pass
     /// comes every 15 s.
     pub async fn connect_as_core(url: &str) -> Result<Self, StoreError> {
-        let mut config = Self::config(url)?;
+        limit::connected(Self::take_as_core(Self::config(url)?)).await
+    }
+
+    async fn take_as_core(mut config: tokio_postgres::Config) -> Result<Self, StoreError> {
         config
             .keepalives(true)
             .keepalives_idle(Duration::from_secs(5))
@@ -539,6 +564,15 @@ impl Store {
         let holder = holder.into_iter().find(|(database, _)| *database == here);
         let holder = holder.map_or_else(|| "which has just ended".into(), |(_, core)| core);
         Err(StoreError::AnotherCore { holder })
+    }
+
+    /// Watches over a call that has no limit, on this connection.
+    #[must_use]
+    pub fn watch(&self) -> Watch {
+        Watch {
+            config: self.config.clone(),
+            pid: self.pid,
+        }
     }
 
     /// Waits for the end of the connection, and with it of the lock. `None` when

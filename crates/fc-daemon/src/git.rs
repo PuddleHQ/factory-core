@@ -9,19 +9,19 @@ use std::process::{Output, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use fc_proto::hostlink::v1::Worktree;
 use fc_proto::judged;
+use fc_proto::remote::without_logins;
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, open};
-use nix::sys::signal::{Signal, killpg};
 use nix::sys::stat::Mode;
-use nix::unistd::Pid;
 use tokio::process::Command;
 use tokio::time::Instant;
 
 use crate::attempt::{MARKER_VAR, marker};
 use crate::beside;
+use crate::command::{output_until, output_while_it_moves, output_within, say_if_slow};
 use crate::config::Config;
 use crate::kill;
 use crate::ledger::{AttemptKey, Placed};
@@ -40,9 +40,27 @@ pub fn helper_command(exe: &Path, socket: &Path, key: &AttemptKey) -> String {
 }
 
 pub async fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = command(dir, args).output().await.context("running git")?;
+    let out = output(dir, args, &mut command(dir, args)).await?;
     answer(dir, args, &out)
 }
+
+/// A git command as a person reads it, in the log and in an error.
+fn shown(dir: &Path, args: &[&str]) -> String {
+    format!("git {} in {}", args.join(" "), dir.display())
+}
+
+/// The output of a git without a limit on its time: a big repository keeps any of
+/// them busy for long.
+async fn output(dir: &Path, args: &[&str], git: &mut Command) -> anyhow::Result<Output> {
+    let what = shown(dir, args);
+    let _over = say_if_slow(what.clone());
+    let out = output_while_it_moves(git, STANDS_STILL).await;
+    out.map_err(|e| anyhow!("{what}: {e:#}"))
+}
+
+/// A git that does nothing for this long is ended. Less than the core's 10 min for
+/// the start of an attempt, so that the daemon can say why it did not start.
+const STANDS_STILL: Duration = Duration::from_mins(4);
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
@@ -50,7 +68,9 @@ fn command(dir: &Path, args: &[&str]) -> Command {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Else git starts the one of the desktop, and its window waits for ever.
+        .env("GIT_ASKPASS", "");
     command
 }
 
@@ -58,12 +78,7 @@ fn command(dir: &Path, args: &[&str]) -> Command {
 /// said about it.
 fn answer(dir: &Path, args: &[&str], out: &Output) -> anyhow::Result<String> {
     if !out.status.success() {
-        bail!(
-            "git {} in {}: {}",
-            args.join(" "),
-            dir.display(),
-            failure(out)
-        );
+        bail!("{}: {}", shown(dir, args), failure(out));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
@@ -77,9 +92,10 @@ const COMPLAINT_END: usize = 2048;
 ///
 /// The text goes to the core. `rm` writes a line for each file that it cannot
 /// remove, and a message over gRPC's 4 MiB ends every session that sends it,
-/// so nothing behind it in the spool would arrive.
+/// so nothing behind it in the spool would arrive. The core records it for good, and git
+/// can name a URL that a person's `url.<base>.insteadOf` gave a login.
 fn failure(out: &Output) -> String {
-    let text = String::from_utf8_lossy(&out.stderr);
+    let text = without_logins(&String::from_utf8_lossy(&out.stderr));
     let text = text.trim();
     if text.is_empty() {
         return out.status.to_string();
@@ -121,23 +137,6 @@ struct Placement {
     marker: String,
 }
 
-/// Kills the process group when dropped, so no git process outlives the call
-/// that started it: not at the limit, and not when the placement is dropped
-/// half-way. A fetch has children (the transport, the credential helper,
-/// `index-pack`), so a kill of git alone would leave them.
-struct KillGroup(Pid);
-
-impl Drop for KillGroup {
-    fn drop(&mut self) {
-        // The group is gone already when git ended by itself.
-        killpg(self.0, Signal::SIGKILL).ok();
-    }
-}
-
-/// How long the daemon waits for git processes it has killed. Longer than
-/// that takes only one that is stuck in the kernel.
-const KILLED_LIMIT: Duration = Duration::from_secs(10);
-
 /// Git in the repository of a run that only reads (`place_read_only`), on a commit
 /// somebody else wrote. The only config it reads is that repository's own,
 /// which names no remote, filter, driver, hook or monitor: not the user's
@@ -170,42 +169,16 @@ async fn git_judged_to(
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("HOME", "/dev/null")
         .stdout(stdout);
-    let Some(out) = output_until(git, &placement.marker, placement.until).await? else {
+    git.env(MARKER_VAR, &placement.marker);
+    let out = output_until(&mut git, placement.until).await;
+    let Some(out) = out.context("running git")? else {
         bail!(
-            "git {} in {}: stopped, the placement has a limit of {} s",
-            all.join(" "),
-            repo.display(),
+            "{}: stopped, the placement has a limit of {} s",
+            shown(repo, &all),
             placement.length.as_secs()
         );
     };
     answer(repo, &all, &out)
-}
-
-/// Runs `git` in a process group of its own that carries `marker`. At `until`
-/// the group is killed, and there is no output.
-async fn output_until(
-    mut git: Command,
-    marker: &str,
-    until: Instant,
-) -> anyhow::Result<Option<Output>> {
-    let git = git
-        .env(MARKER_VAR, marker)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("running git")?;
-    let pid = git.id().context("git has a pid")?;
-    let group = KillGroup(Pid::from_raw(pid.try_into()?));
-    let mut output = std::pin::pin!(git.wait_with_output());
-    let Ok(out) = tokio::time::timeout_at(until, &mut output).await else {
-        drop(group);
-        // The output ends when the last process of the group has closed it,
-        // and from then on none of them writes to the repository.
-        tokio::time::timeout(KILLED_LIMIT, output).await.ok();
-        return Ok(None);
-    };
-    Ok(Some(out.context("running git")?))
 }
 
 /// One lock for each mirror.
@@ -215,7 +188,7 @@ type Locks = LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>;
 static MIRROR_LOCKS: Locks = LazyLock::new(Default::default);
 /// Held while the worktrees of the mirror, their branches and its config
 /// change. A removal takes this one only, so it never waits for a fetch, which
-/// has no limit.
+/// can take long.
 static WORKTREE_LOCKS: Locks = LazyLock::new(Default::default);
 
 async fn locked(locks: &Locks, mirror: &Path) -> tokio::sync::OwnedMutexGuard<()> {
@@ -225,6 +198,8 @@ async fn locked(locks: &Locks, mirror: &Path) -> tokio::sync::OwnedMutexGuard<()
         .entry(mirror.to_owned())
         .or_default()
         .clone();
+    let mirror = mirror.display();
+    let _over = say_if_slow(format!("the wait for {mirror}, which another git has"));
     lock.lock_owned().await
 }
 
@@ -241,8 +216,7 @@ async fn git_beside_runs(mirror: &Path, args: &[&str]) -> anyhow::Result<String>
     loop {
         // `collided` reads what git says, and git translates that.
         let mut git = command(mirror, args);
-        let out = git.env("LC_ALL", "C").output().await;
-        let out = out.context("running git")?;
+        let out = output(mirror, args, git.env("LC_ALL", "C")).await?;
         tries_left -= 1;
         if out.status.success() || tries_left == 0 || !collided(&out) {
             return answer(mirror, args, &out);
@@ -316,33 +290,8 @@ pub async fn prepare(
     let mirror = mirror_path(cfg, &wt.repo);
     let _placing = locked(&MIRROR_LOCKS, &mirror).await;
 
-    if !mirror.join("HEAD").exists() {
-        std::fs::create_dir_all(&cfg.mirror_root)?;
-        // A half-made mirror from a failed clone, if any; clone reports any real problem.
-        std::fs::remove_dir_all(&mirror).ok();
-        let url = cfg.repo_url(&wt.repo);
-        let authed = authed(helper);
-        let mut clone: Vec<&str> = authed.iter().map(String::as_str).collect();
-        let to = mirror.to_string_lossy();
-        clone.extend(["clone", "--bare", &url, &to]);
-        // `Linked` reads and writes the files of this format. A git that
-        // knows no other passes over the variable, and would refuse the
-        // option `--ref-format`.
-        let out = command(&cfg.mirror_root, &clone)
-            .env("GIT_DEFAULT_REF_FORMAT", "files")
-            .output()
-            .await
-            .context("running git")?;
-        answer(&cfg.mirror_root, &clone, &out)?;
-        git(
-            &mirror,
-            &[
-                "config",
-                "remote.origin.fetch",
-                "+refs/heads/*:refs/remotes/origin/*",
-            ],
-        )
-        .await?;
+    if !is_whole(&mirror).await? {
+        clone(cfg, helper, key, &wt.repo, &mirror).await?;
     }
     configure(&mirror).await?;
     let authed = authed(helper);
@@ -368,38 +317,56 @@ pub async fn prepare(
     if let Err(e) = drop_old_commits(&mirror).await {
         crate::log(&format!("old commits stay in {LEFT}: {e:#}"));
     }
-    // Best effort: whatever is left, prune and `worktree add -B` settle it.
-    // The second `--force` is for a worktree that somebody locked.
-    let own = path.to_string_lossy();
-    let remove = ["worktree", "remove", "--force", "--force", &own];
-    git(&mirror, &remove).await.ok();
-    std::fs::remove_dir_all(&path).ok();
-    git(&mirror, &["worktree", "prune"]).await?;
+    clear(&mirror, &path).await?;
     // Without its branch, a worktree has no commit of its own to stay at.
     let tip = commit_of(&mirror, &branch).await;
     let tip = tip.as_ref().unwrap_or(&start);
     for worktree in self::linked(&mirror)? {
         worktree.let_go(&wt.branch, tip).await?;
     }
+    if let Err(e) = check_out(&mirror, helper, wt, &path, &start).await {
+        // The core learns a path from `Started` only, so nothing else would ever remove
+        // a half checkout, or a whole one whose hook was ended.
+        if let Err(e) = clear(&mirror, &path).await {
+            crate::log(&format!("{} stays: {e:#}", path.display()));
+        }
+        return Err(e);
+    }
+    Ok(Placed {
+        worktree: path,
+        branch: wt.branch.clone(),
+        base_sha: start,
+    })
+}
+
+/// Makes the worktree `path` on its branch at `start`, with a config of its own.
+async fn check_out(
+    mirror: &Path,
+    helper: &str,
+    wt: &Worktree,
+    path: &Path,
+    start: &str,
+) -> anyhow::Result<()> {
     let task_dir = path.parent().context("worktree path has a parent")?;
     std::fs::create_dir_all(task_dir)?;
     git(
-        &mirror,
+        mirror,
         &[
             "worktree",
             "add",
             "-B",
             &wt.branch,
             &path.to_string_lossy(),
-            &start,
+            start,
         ],
     )
     .await?;
+    let branch = format!("refs/heads/{}", wt.branch);
     let of_branch = |key: &str| format!("branch.{}.{key}", wt.branch);
-    git_beside_runs(&mirror, &["config", &of_branch("remote"), "origin"]).await?;
-    git_beside_runs(&mirror, &["config", &of_branch("merge"), &branch]).await?;
+    git_beside_runs(mirror, &["config", &of_branch("remote"), "origin"]).await?;
+    git_beside_runs(mirror, &["config", &of_branch("merge"), &branch]).await?;
     git(
-        &path,
+        path,
         &[
             "config",
             "--worktree",
@@ -410,25 +377,150 @@ pub async fn prepare(
     )
     .await?;
     git(
-        &path,
+        path,
         &["config", "--worktree", "--add", "credential.helper", helper],
     )
     .await?;
-    git(&path, &["config", "--worktree", "push.default", "current"]).await?;
+    git(path, &["config", "--worktree", "push.default", "current"]).await?;
     // A commit starts `git maintenance run --auto` detached, with its cwd in
     // the worktree, and cleanup keeps a worktree that has a live process
     // (flow 6 §8). The mirror's own config leaves it on: the fetch of every
     // `prepare` maintains the object store the worktrees share.
-    git(
-        &path,
-        &["config", "--worktree", "maintenance.auto", "false"],
-    )
-    .await?;
-    Ok(Placed {
-        worktree: path,
-        branch: wt.branch.clone(),
-        base_sha: start,
-    })
+    git(path, &["config", "--worktree", "maintenance.auto", "false"]).await?;
+    Ok(())
+}
+
+/// Whether the mirror has all of its repository. The daemon writes the refspec after the
+/// clone, so a mirror without one is of a clone that was cut off.
+async fn is_whole(mirror: &Path) -> anyhow::Result<bool> {
+    if !mirror.join("HEAD").exists() {
+        return Ok(false);
+    }
+    // By its file: git does not take every half repository for one.
+    let read = ["config", "--file", "config", "--get", REFSPEC_KEY];
+    let out = output(mirror, &read, &mut command(mirror, &read)).await?;
+    if out.status.code() == Some(1) {
+        return Ok(false);
+    }
+    answer(mirror, &read, &out)?;
+    Ok(true)
+}
+
+const REFSPEC_KEY: &str = "remote.origin.fetch";
+const REFSPEC: &str = "+refs/heads/*:refs/remotes/origin/*";
+
+/// Makes the mirror, in the place of what a clone that was cut off left there.
+async fn clone(
+    cfg: &Config,
+    helper: &str,
+    key: &AttemptKey,
+    repo: &str,
+    mirror: &Path,
+) -> anyhow::Result<()> {
+    std::fs::create_dir_all(&cfg.mirror_root)?;
+    refuse_what_no_clone_makes(mirror)?;
+    remove_all(mirror).await?;
+    // In a folder of its own until it is whole. A clone that is killed leaves a
+    // repository that has a `HEAD` and lacks the rest.
+    let half = mirror.with_extension("half");
+    remove_all(&half).await?;
+    let url = cfg.repo_url(repo);
+    let authed = authed(helper);
+    let mut clone: Vec<&str> = authed.iter().map(String::as_str).collect();
+    let to = half.to_string_lossy();
+    clone.extend(["clone", "--bare", &url, &to]);
+    // `Linked` reads and writes the files of this format. A git that
+    // knows no other passes over the variable, and would refuse the
+    // option `--ref-format`.
+    let mut git_clone = command(&cfg.mirror_root, &clone);
+    git_clone
+        .env("GIT_DEFAULT_REF_FORMAT", "files")
+        // The sweep of the next daemon ends a clone that outlives this one.
+        .env(MARKER_VAR, marker(cfg, key));
+    let out = output(&cfg.mirror_root, &clone, &mut git_clone).await?;
+    answer(&cfg.mirror_root, &clone, &out)?;
+    git(&half, &["config", REFSPEC_KEY, REFSPEC]).await?;
+    std::fs::rename(&half, mirror).with_context(|| format!("renaming {to}"))
+}
+
+/// What a clone puts into a bare repository, and what `configure` and a fetch add to one
+/// that is not whole. A mirror that was in use has more: `worktrees`, and `logs` for the
+/// commits that only it has.
+const OF_A_CLONE: [&str; 11] = [
+    "HEAD",
+    "FETCH_HEAD",
+    "branches",
+    "config",
+    "config.worktree",
+    "description",
+    "hooks",
+    "info",
+    "objects",
+    "packed-refs",
+    "refs",
+];
+
+/// An error when the folder of a mirror that is not whole holds something else than the
+/// rest of a clone. It could be the only copy of somebody's work.
+fn refuse_what_no_clone_makes(mirror: &Path) -> anyhow::Result<()> {
+    if !mirror.exists() {
+        return Ok(());
+    }
+    let shown = mirror.display();
+    let help = if mirror.join("HEAD").exists() {
+        format!("put its refspec back with `git -C {shown} config {REFSPEC_KEY} '{REFSPEC}'`")
+    } else {
+        "save what you need of it and remove the folder".to_owned()
+    };
+    for entry in std::fs::read_dir(mirror)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if !OF_A_CLONE.contains(&name.strip_suffix(".lock").unwrap_or(&name)) {
+            bail!("the mirror {shown} is not whole, and no clone makes the {name:?} in it: {help}");
+        }
+    }
+    Ok(())
+}
+
+/// Removes a directory with all that is in it, for as long as that takes. One that is
+/// not there counts as removed.
+async fn remove_all(dir: &Path) -> anyhow::Result<()> {
+    let _over = say_if_slow(format!("the removal of {}", dir.display()));
+    match tokio::fs::remove_dir_all(dir).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", dir.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The name that a worktree gets before its files are deleted. That can take long, and a
+/// daemon that stops in the middle of it then leaves no half worktree under the old name,
+/// which nobody could tell from one with work in it.
+fn gone_of(path: &Path) -> PathBuf {
+    let mut gone = path.as_os_str().to_owned();
+    gone.push(".gone");
+    gone.into()
+}
+
+/// Whether the removal of the worktree `path` was cut off.
+#[must_use]
+pub fn is_half_removed(path: &Path) -> bool {
+    gone_of(path).exists()
+}
+
+/// Leaves nothing of the worktree `path`, whatever state it is in.
+async fn clear(mirror: &Path, path: &Path) -> anyhow::Result<()> {
+    let gone = gone_of(path);
+    remove_all(&gone).await?;
+    // Mostly nobody locked it. Git keeps its record of one that somebody did.
+    let unlock = ["worktree", "unlock", &path.to_string_lossy()];
+    git(mirror, &unlock).await.ok();
+    if path.exists() {
+        std::fs::rename(path, &gone).with_context(|| format!("renaming {}", path.display()))?;
+    }
+    git(mirror, &["worktree", "prune"]).await?;
+    remove_all(&gone).await
 }
 
 /// Writes the config that every worktree of the mirror needs. A removal edits
@@ -542,6 +634,7 @@ impl JudgedDir {
     fn delete(&self) -> anyhow::Result<()> {
         let mut rm = std::process::Command::new("rm");
         rm.env("LC_ALL", "C").args(["-rf", "--"]).arg(self.path());
+        let _over = say_if_slow(format!("{rm:?}"));
         let out = rm.output().context("running rm")?;
         if !out.status.success() {
             bail!("{}", failure(&out));
@@ -948,10 +1041,8 @@ async fn ls_remote(cfg: &Config, key: &AttemptKey, placed: &Placed) -> anyhow::R
     let branch = format!("refs/heads/{}", placed.branch);
     let args = ["ls-remote", "origin", &branch];
     let mut git = command(&placed.worktree, &args);
-    git.stdout(Stdio::piped());
-    let Some(out) = output_until(git, &marker(cfg, key), Instant::now() + limit).await? else {
-        bail!("git {}: no answer in {limit:?}", args.join(" "));
-    };
+    let out = output_within(git.env(MARKER_VAR, marker(cfg, key)), limit).await;
+    let out = out.with_context(|| format!("git {}", args.join(" ")))?;
     let heads = answer(&placed.worktree, &args, &out)?;
     Ok(heads.split_whitespace().next().unwrap_or("").to_owned())
 }
@@ -979,18 +1070,39 @@ pub async fn keep_reason(path: &Path) -> Option<String> {
     }
 }
 
-/// Removes a worktree that passed the keep rules, its local branch when no
-/// other worktree holds it, and prunes the list. A placement that moves the
-/// branch between two worktrees is over first.
-pub async fn remove(cfg: &Config, repo: &str, path: &Path, branch: &str) -> anyhow::Result<()> {
+/// Removes a worktree that passed the keep rules, git's record of it, and its local branch
+/// when no other worktree holds it. Finishes a removal that was cut off. A placement that
+/// moves the branch between two worktrees is over first. That can take long, so the keep
+/// rules are asked again after it, and the worktree of an attempt of `in_use` stays: one can
+/// have been placed there meanwhile.
+pub async fn remove(
+    cfg: &Config,
+    repo: &str,
+    path: &Path,
+    branch: &str,
+    in_use: impl Fn() -> std::io::Result<Vec<(AttemptKey, PathBuf)>>,
+) -> anyhow::Result<()> {
     let mirror = mirror_path(cfg, repo);
-    let _removing = locked(&WORKTREE_LOCKS, &mirror).await;
-    git(&mirror, &["worktree", "remove", &path.to_string_lossy()]).await?;
+    let gone = gone_of(path);
+    let removing = locked(&WORKTREE_LOCKS, &mirror).await;
+    if path.exists() {
+        refuse_in_use(&[&path.to_owned()], &in_use()?)?;
+        if let Some(reason) = keep_reason(path).await {
+            bail!(reason);
+        }
+        remove_all(&gone).await?;
+        // Git refuses one that somebody locked, or that has submodules.
+        let (from, to) = (path.to_string_lossy(), gone.to_string_lossy());
+        git(&mirror, &["worktree", "move", &from, &to]).await?;
+    }
     beside::remove(path);
+    // Without it git takes the worktree for gone and drops its record.
+    std::fs::remove_file(gone.join(".git")).ok();
+    git(&mirror, &["worktree", "prune"]).await?;
     // Fails while another worktree holds the branch, which then stays.
     git(&mirror, &["branch", "-D", branch]).await.ok();
-    git(&mirror, &["worktree", "prune"]).await?;
-    Ok(())
+    drop(removing);
+    remove_all(&gone).await
 }
 
 /// Removes the directory of one attempt that judged a head (F6-J31), or says

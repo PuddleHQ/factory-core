@@ -22,7 +22,7 @@ use fc_domain::payload::{
     TaskDepChanged, TaskDropRequested, TaskPriorityChanged, TaskUnstuck,
 };
 use fc_domain::placement::{Board, Candidate};
-use fc_domain::state::{Close, FailingEffect, Job, LandingRecord, Owner, State, Task};
+use fc_domain::state::{Close, FailingEffect, Host, Job, LandingRecord, Owner, State, Task};
 use fc_domain::surgery::start_of_unstick;
 use fc_domain::{
     Actor, Bp, Event, EventBody, HostId, Intent, JobId, JudgmentId, NoReview, ParseIdError, PoolId,
@@ -1301,6 +1301,23 @@ fn unlinked_pr(task: &Task) -> String {
     }
 }
 
+fn host_status(state: &State, host: &Host) -> pb::HostStatus {
+    let of_host = state
+        .live_attempts()
+        .filter(|(_, a)| a.host_id == host.host_id);
+    let runtimes = host.registration.iter().flat_map(|r| &r.runtimes);
+    pb::HostStatus {
+        host_id: host.host_id.0.clone(),
+        name: host.name.clone(),
+        state: wire_name(host.state),
+        live_attempts: u32::try_from(of_host.count()).unwrap_or(u32::MAX),
+        unavailable: runtimes
+            .filter(|runtime| !runtime.available)
+            .map(|runtime| format!("{}: {}", runtime.runtime.0, runtime.probe_detail))
+            .collect(),
+    }
+}
+
 fn status(state: &State) -> pb::StatusReply {
     let waits = Waits::of(state);
     let prs = Prs::of(state, &waits);
@@ -1341,22 +1358,6 @@ fn status(state: &State) -> pb::StatusReply {
             }
         })
         .collect();
-    let hosts = state
-        .hosts
-        .values()
-        .map(|host| pb::HostStatus {
-            host_id: host.host_id.0.clone(),
-            name: host.name.clone(),
-            state: wire_name(host.state),
-            live_attempts: u32::try_from(
-                state
-                    .live_attempts()
-                    .filter(|(_, a)| a.host_id == host.host_id)
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
-        })
-        .collect();
     let pools = state
         .pools
         .iter()
@@ -1392,7 +1393,11 @@ fn status(state: &State) -> pb::StatusReply {
             let is_recent = |at| state.now - at < FAILED_SHOWN;
             job.state == JobState::Failed && job.finished_at.is_some_and(is_recent)
         }),
-        hosts,
+        hosts: state
+            .hosts
+            .values()
+            .map(|host| host_status(state, host))
+            .collect(),
         pools,
         alerts,
         stops: stops::on(state),

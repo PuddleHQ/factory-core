@@ -4,8 +4,8 @@
 //! when one of its dimensions passes the peak sent so far.
 
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use fc_proto::hostlink::v1::ResourceSample;
 use nix::unistd::{SysconfVar, sysconf};
@@ -31,23 +31,112 @@ pub fn parse_stat(stat: &str) -> Option<(i32, u64, u64)> {
     Some((pgrp, ticks, rss))
 }
 
+/// One process of a group.
+struct Member {
+    /// Its directory in `/proc`.
+    dir: PathBuf,
+    /// The letter of `/proc/<pid>/stat`.
+    state: char,
+    ticks: u64,
+    pages: u64,
+}
+
+/// The processes in `pgid`. `None` when `proc_root` cannot be read.
+fn members(proc_root: &Path, pgid: i32) -> Option<Vec<Member>> {
+    let mut members = Vec::new();
+    for entry in std::fs::read_dir(proc_root).ok()?.flatten() {
+        let name = entry.file_name();
+        // `self` is a process that has a number too.
+        if name.to_str().is_none_or(|n| n.parse::<u32>().is_err()) {
+            continue;
+        }
+        let dir = entry.path();
+        // One that has ended meanwhile has none.
+        let stat = std::fs::read_to_string(dir.join("stat")).unwrap_or_default();
+        let Some((pgrp, ticks, pages)) = parse_stat(&stat) else {
+            continue;
+        };
+        if pgrp == pgid {
+            let state = stat
+                .rsplit(')')
+                .next()
+                .and_then(|s| s.trim().chars().next());
+            members.push(Member {
+                dir,
+                state: state.unwrap_or_default(),
+                ticks,
+                pages,
+            });
+        }
+    }
+    Some(members)
+}
+
+/// Has ended, and waits for its parent.
+const ENDED: char = 'Z';
+/// Waits for a disk, also for one in the network, and takes no signal.
+const WAITS_FOR_DISK: char = 'D';
+
 /// The summed CPU ticks and resident pages of every process in `pgid`.
 #[must_use]
 pub fn group_usage(proc_root: &Path, pgid: i32) -> (u64, u64) {
-    let Ok(entries) = std::fs::read_dir(proc_root) else {
-        return (0, 0);
-    };
-    entries
-        .flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.parse::<u32>().is_ok())
-        })
-        .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
-        .filter_map(|stat| parse_stat(&stat))
-        .filter(|(pgrp, _, _)| *pgrp == pgid)
-        .fold((0, 0), |(t, r), (_, ticks, rss)| (t + ticks, r + rss))
+    let members = members(proc_root, pgid).unwrap_or_default();
+    members
+        .iter()
+        .fold((0, 0), |(t, p), m| (t + m.ticks, p + m.pages))
+}
+
+/// Whether a process in `pgid` has not ended.
+pub(crate) fn group_lives(proc_root: &Path, pgid: i32) -> bool {
+    let members = members(proc_root, pgid).unwrap_or_default();
+    members.iter().any(|m| m.state != ENDED)
+}
+
+/// What a process group has done so far: the bytes that its processes read and
+/// wrote, and their CPU ticks. A pipe counts, and a socket does not always. Git
+/// passes on what it gets from one through a pipe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Moves {
+    /// Of `read` and `write`, and those of the disk: git maps its packs into
+    /// memory, and what it reads there is in no `read`.
+    pub bytes: u64,
+    pub ticks: u64,
+    /// One of them waits for a disk at this moment, as in an `fsync`, which moves no
+    /// byte however long it takes.
+    pub on_disk: bool,
+}
+
+impl Moves {
+    /// `None` when the counts of one of its processes are not shown.
+    #[must_use]
+    pub fn of_group(proc_root: &Path, pgid: i32) -> Option<Self> {
+        let mut all = Self::default();
+        for member in members(proc_root, pgid)? {
+            // It shows no counts.
+            if member.state == ENDED {
+                continue;
+            }
+            all.ticks += member.ticks;
+            all.on_disk |= member.state == WAITS_FOR_DISK;
+            let io = std::fs::read_to_string(member.dir.join("io")).ok()?;
+            let counts = io.lines().filter_map(|l| {
+                let (name, count) = l.split_once(": ")?;
+                let of_bytes = ["rchar", "wchar", "read_bytes", "write_bytes"].contains(&name);
+                of_bytes.then(|| count.parse::<u64>().ok())?
+            });
+            all.bytes += counts.sum::<u64>();
+        }
+        Some(all)
+    }
+
+    /// Whether the group did something in the `time` since `before`. A process that
+    /// only waits wakes now and then, so less than a hundredth of a CPU is nothing.
+    #[must_use]
+    pub fn since(&self, before: &Self, time: Duration) -> bool {
+        // A tick is a hundredth of a second, so one in each second is that hundredth.
+        let ticks = self.ticks.saturating_sub(before.ticks);
+        self.on_disk || self.bytes != before.bytes || Duration::from_secs(ticks) > time
+    }
 }
 
 /// The bytes allocated to the files under `dir`, symlinks not followed.
@@ -142,5 +231,34 @@ impl Sampler {
             disk_gb: (disk_bytes as f64 / (MIB * 1_024.0)) as f32,
             ..ResourceSample::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command that is ended has its time until its last process is through, and a
+    /// process that nobody has collected yet must not use that time up.
+    #[test]
+    fn a_group_lives_until_each_of_its_processes_has_ended() {
+        let proc_root = tempfile::tempdir().unwrap();
+        let put = |pid: &str, pgrp: i32, state: char| {
+            let dir = proc_root.path().join(pid);
+            std::fs::create_dir_all(&dir).unwrap();
+            let zeros = "0 ".repeat(40);
+            let stat = format!("{pid} (git) {state} 1 {pgrp} {pgrp} {zeros}");
+            std::fs::write(dir.join("stat"), stat).unwrap();
+        };
+        let lives = || group_lives(proc_root.path(), 50);
+
+        assert!(!lives());
+        put("101", 50, 'Z');
+        put("102", 51, 'S');
+        assert!(!lives());
+        put("103", 50, 'S');
+        assert!(lives());
+        put("103", 50, 'Z');
+        assert!(!lives());
     }
 }

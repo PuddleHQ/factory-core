@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::*;
-use fc_daemon::sample::{Sampler, disk_bytes, group_usage, parse_stat};
+use fc_daemon::sample::{Moves, Sampler, disk_bytes, group_usage, parse_stat};
 use fc_proto::hostlink::v1::{ResourceSample, daemon_msg::Body};
 use serde_json::json;
 
@@ -19,6 +19,71 @@ fn a_stat_line_gives_the_group_the_cpu_ticks_with_reaped_children_and_the_rss() 
                 700 300 40 60 20 0 12 0 5000 900000000 2048 18446744073709551615";
 
     assert_eq!(parse_stat(stat), Some((4240, 1_100, 2_048)));
+}
+
+#[test]
+fn a_group_moves_when_it_moves_a_byte_or_waits_for_a_disk_or_computes_for_a_hundredth_of_the_time()
+{
+    let proc_root = tempfile::tempdir().unwrap();
+    for (pid, pgrp, ticks) in [(41, 40, 7), (42, 40, 30), (43, 43, 500)] {
+        let dir = proc_root.path().join(pid.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let stat = format!(
+            "{pid} (git) S 1 {pgrp} {pgrp} 0 -1 4194560 100 0 0 0 {ticks} 0 0 0 20 0 1 0 5000 9 8"
+        );
+        std::fs::write(dir.join("stat"), stat).unwrap();
+        let io =
+            format!("rchar: {pid}00\nwchar: 5\nsyscr: 9\nread_bytes: 4096\nwrite_bytes: 512\n");
+        std::fs::write(dir.join("io"), io).unwrap();
+    }
+    // One that has ended, and whose parent has not asked for it.
+    let ended = proc_root.path().join("44");
+    std::fs::create_dir(&ended).unwrap();
+    std::fs::write(
+        ended.join("stat"),
+        "44 (git) Z 1 40 40 0 -1 0 0 0 0 0 9 0 0 0 20 0 1 0 5 0 0",
+    )
+    .unwrap();
+    let before = Moves::of_group(proc_root.path(), 40).unwrap();
+    assert_eq!(
+        before,
+        Moves {
+            bytes: 4_100 + 4_200 + 2 * (5 + 4_096 + 512),
+            ticks: 37,
+            on_disk: false
+        }
+    );
+
+    let ten_s = Duration::from_secs(10);
+    let moved = |bytes, ticks| {
+        let now = Moves {
+            bytes: before.bytes + bytes,
+            ticks: before.ticks + ticks,
+            on_disk: false,
+        };
+        now.since(&before, ten_s)
+    };
+    assert_eq!(
+        [moved(0, 0), moved(1, 0), moved(0, 10), moved(0, 11)],
+        [false, true, false, true]
+    );
+    // One that ended takes its counts with it.
+    let one_less = Moves {
+        bytes: 1,
+        ticks: 1,
+        on_disk: false,
+    };
+    assert!(one_less.since(&before, ten_s));
+
+    // An `fsync` of a big pack.
+    let stat = "42 (git) D 1 40 40 0 -1 4194560 100 0 0 0 30 0 0 0 20 0 1 0 5000 9 8";
+    std::fs::write(proc_root.path().join("42/stat"), stat).unwrap();
+    let syncs = Moves::of_group(proc_root.path(), 40).unwrap();
+    assert_eq!((syncs.bytes, syncs.ticks), (before.bytes, before.ticks));
+    assert!(syncs.since(&before, ten_s));
+
+    std::fs::remove_file(proc_root.path().join("42/io")).unwrap();
+    assert_eq!(Moves::of_group(proc_root.path(), 40), None);
 }
 
 #[test]

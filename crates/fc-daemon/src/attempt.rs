@@ -2,7 +2,7 @@
 //! §2.3, §3.8, §4.1, §7.4): worktree, spawn in a new process group, stream
 //! normalisation, kill with grace, bounded result resume, branch attestation.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -30,7 +30,7 @@ use crate::config::Config;
 use crate::cred::Creds;
 use crate::ledger::{AttemptKey, AttemptRecord, Ledger, Phase, Placed};
 use crate::mcp::{self, Desk};
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, Runtimes};
 use crate::sample::Sampler;
 use crate::spool::Outbox;
 use crate::stream::{Out, StreamParser, Verdict, verdict};
@@ -156,7 +156,7 @@ pub struct Ctx {
     pub ledger: Ledger,
     pub creds: Arc<Creds>,
     pub briefs: Arc<Desk>,
-    pub runtimes: BTreeMap<String, Arc<dyn Runtime>>,
+    pub runtimes: Runtimes,
     pub live: Mutex<HashMap<AttemptKey, mpsc::UnboundedSender<Control>>>,
     /// Held while an attempt ends: from its terminal message entering the
     /// spool until its record says `Ended`.
@@ -216,15 +216,15 @@ impl Ctx {
         Ok(records)
     }
 
-    /// The directory of every live attempt but `key`. An attempt has its
+    /// The directory of every live attempt but `own`. An attempt has its
     /// directory from its `Assigned` record on, whose path is known before
     /// it is placed. As in `task_records`, no attempt that has sent its
     /// terminal message reads as live.
-    fn used_beside(&self, key: &AttemptKey) -> std::io::Result<Vec<(AttemptKey, PathBuf)>> {
+    pub fn in_use(&self, own: Option<&AttemptKey>) -> std::io::Result<Vec<(AttemptKey, PathBuf)>> {
         let _ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
         let others = self.ledger.all()?.into_iter();
         Ok(others
-            .filter(|r| r.phase.is_live() && r.key != *key)
+            .filter(|r| r.phase.is_live() && Some(&r.key) != own)
             .map(|r| {
                 let path = git::worktree_path(&self.cfg, &r.task_id, r.key.attempt);
                 (r.key, path)
@@ -326,12 +326,7 @@ enum End {
 )]
 async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Controls) -> End {
     let key = rec.key.clone();
-    let Some(rt) = ctx
-        .runtimes
-        .get(&assign.runtime)
-        .filter(|r| r.info().available)
-        .cloned()
-    else {
+    let Some(rt) = ctx.runtimes.available(&assign.runtime) else {
         return End::Rejected(
             Reason::RuntimeUnavailable,
             format!("runtime `{}` is not available", assign.runtime),
@@ -367,7 +362,7 @@ async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Co
     }
     let helper = git::helper_command(&ctx.exe, &ctx.cfg.cred_socket(), &key);
     let wt = assign.worktree.clone().unwrap_or_default();
-    let in_use = || ctx.used_beside(&key);
+    let in_use = || ctx.in_use(Some(&key));
     let placed = match git::prepare(&ctx.cfg, &helper, &key, &wt, in_use).await {
         Ok(p) => p,
         Err(e) => return End::Rejected(Reason::WorktreeFailed, format!("{e:#}")),
@@ -378,7 +373,8 @@ async fn drive(ctx: &Ctx, assign: &Assign, rec: &mut AttemptRecord, ctl: &mut Co
     {
         // The core learns a path from `Started` only, so nothing else would
         // ever remove this worktree.
-        git::remove(&ctx.cfg, &wt.repo, &placed.worktree, &placed.branch)
+        let (worktree, branch) = (&placed.worktree, &placed.branch);
+        git::remove(&ctx.cfg, &wt.repo, worktree, branch, in_use)
             .await
             .ok();
         return End::Rejected(Reason::WorktreeFailed, format!("{e:#}"));

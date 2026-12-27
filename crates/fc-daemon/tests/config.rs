@@ -170,11 +170,18 @@ fn a_config_that_is_missing_unreadable_or_unsafe_is_refused() {
             error(&REQUIRED.replace("https://", "http://")),
             error(&format!("{REQUIRED}[runtimes.fake]\n")),
             error(&format!("{REQUIRED}[runtimes.opencode]\n")),
+            error(&format!(
+                "repo_url_template = \"https://u:x@h/{{repo}}\"\n{REQUIRED}"
+            )),
         ],
         [
             "core_url must be https:// (the stream carries tokens, J91)",
             "runtimes.fake needs `bin`",
             "unknown runtime `opencode`",
+            "repo_url_template has a login, a query or a fragment in its URL. A secret can stand \
+             there, and the URL goes into logs and events. Leave it out: the credential helper of \
+             the daemon gives git the token of the attempt. A server that does not take that token \
+             needs ssh with a key",
         ]
     );
     let dir = tempfile::tempdir().unwrap();
@@ -199,6 +206,9 @@ fn a_token_in_the_config_is_in_no_error() {
         error(&format!("{REQUIRED}fch_HUNTER2 = 1\n")),
         error(&format!("{REQUIRED}tls_domain = \"fch_HUNTER2\n")),
         error(&REQUIRED.replace("https://core", "fch_HUNTER2")),
+        error(&format!(
+            "repo_url_template = \"https://HUNTER2@h/{{repo}}\"\n{REQUIRED}"
+        )),
     ];
     for error in errors {
         assert!(!error.contains("HUNTER2"), "{error}");
@@ -263,6 +273,12 @@ fn the_limit_on_a_judged_placement_leaves_room_for_the_wait_before_it_and_a_minu
         i64::try_from(START_DEADLINE_S).unwrap(),
         fc_domain::knobs::START_DEADLINE.as_secs()
     );
+}
+
+#[test]
+fn a_silent_core_is_given_up_when_the_core_gives_up_the_host() {
+    let silent = i64::try_from(fc_daemon::link::CORE_SILENT.as_secs());
+    assert_eq!(silent.unwrap(), fc_domain::knobs::HOST_LOST.as_secs());
 }
 
 #[test]

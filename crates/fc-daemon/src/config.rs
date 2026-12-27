@@ -207,6 +207,8 @@ impl Config {
         if !cfg.core_url.starts_with("https://") {
             bail!("core_url must be https:// (the stream carries tokens, J91)");
         }
+        fc_proto::remote::check(&cfg.repo_url_template)
+            .map_err(|why| anyhow!("repo_url_template {why}"))?;
         if !(1..=JUDGED_PLACEMENT_MAX_S).contains(&cfg.judged_placement_s) {
             bail!(
                 "judged_placement_s is {}, and must be from 1 to {JUDGED_PLACEMENT_MAX_S}: the \
