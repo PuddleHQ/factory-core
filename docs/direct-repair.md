@@ -32,21 +32,27 @@ Take the first row that fits:
 
 ### Two cores
 
-The `grep` says 1, so this core waits at its own database. The core that holds it has a wrong URL. Its
-connection names it, also when its folder is gone:
+The `grep` says 1, so this core waits at its own database. The core that holds it has a wrong URL. Find it
+by the process of Postgres in the newest line of the log, also when its folder is gone. `psql` is in
+`~/.theseus/postgresql/<version>/bin`.
 
 ```sh
-port=$(grep -oE ':[0-9]+/' .local/live/pg/url | tr -d :/)
-ss -tnp | grep ":$port " | grep factory-core     # `pid=` is the core that holds this database
-ps -o pgid=,args= -p <pid>                       # the number of its `keep`, and its `core.toml`
-kill -- -<number>                                # with the minus: `keep` and the core
+psql "$(cat .local/live/pg/url)" -Atc 'select client_port from pg_stat_activity where pid = <process>'
+ss -tnp | grep ':<client_port> ' | grep factory-core    # `pid=` is the core that holds this database
+ps -o pgid=,args= -p <pid>                              # its group, and its `core.toml`
+ps -o args= -p <group>                                  # what leads the group
 ```
+
+- **`dev-live.sh keep` leads it**: `kill -- -<group>`, with the minus, ends `keep` and the core.
+- **Something else, or nothing**: `kill <pid>`, without the minus. The group can be the shell of a person.
+- **`factory-core forget-projection` in the line of the core**: end nothing, and wait until it has ended.
 
 The core of this folder goes on by itself within half a minute. Correct `database_url` in the other
 `core.toml` before that core starts again. **Tell the user that events of another factory can be in this
 log**: that core booted here.
 
 - **Its `core.toml` is the one of this folder**: two cores ran here, and no URL is wrong.
+- **No line from `psql`**: that core has just ended. Take the process of the next line of the log.
 - **No line from `ss`**: the core that holds the database is on another machine. Go to
   [step 8](#8-when-nothing-helps).
 - **Do not end the process of Postgres that the log names.** It is only the connection of a core. That core
