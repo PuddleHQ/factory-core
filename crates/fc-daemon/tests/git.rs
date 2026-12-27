@@ -1136,6 +1136,113 @@ async fn a_branch_of_the_same_name_in_another_repo_stays_where_it_is() {
     assert_eq!(at(&owner), on_the_branch);
 }
 
+/// A bare copy of the remote at `path`, with one commit more on `main`. Gives that commit.
+fn another_remote(rig: &Rig, path: &Path) -> String {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (from, to) = (rig.remote.to_string_lossy(), path.to_string_lossy());
+    git(rig.dir.path(), &["clone", "-q", "--bare", &from, &to]);
+    let head = rig.push(
+        &format!("of-{}", path.file_name().unwrap().display()),
+        "NEWS",
+    );
+    git(&rig.seed, &["push", "-q", &to, "HEAD:main"]);
+    head
+}
+
+/// The one command in backquotes of an error, run as a person does.
+fn run_the_command_of(error: &str) {
+    let command = error.split('`').nth(1).unwrap();
+    let status = std::process::Command::new("sh")
+        .args(["-c", command])
+        .status();
+    assert!(status.unwrap().success(), "{command}");
+}
+
+/// F5-J162. The folder of a mirror has a `_` for each `/` and `_` of the repo.
+#[tokio::test]
+async fn a_repo_does_not_get_the_mirror_of_another_one_whose_name_gives_the_same_folder() {
+    let rig = Rig::new();
+    let [one, two] = ["a/b_c.git", "a_b/c.git"].map(|path| rig.dir.path().join(path));
+    let head_of_one = another_remote(&rig, &one);
+    let main_of_two = another_remote(&rig, &two);
+    let of = |url: String, task: &str| Worktree {
+        repo: url,
+        ..rig.wt(task, "")
+    };
+    let [one, two] = [one, two].map(|path| path.display().to_string());
+    let mirror = mirror_path(&rig.cfg, &one);
+    assert_eq!(mirror, mirror_path(&rig.cfg, &two));
+    let first = prepare(&rig.cfg, HELPER, &job_key("T-1"), &of(one.clone(), "T-1")).await;
+    let first = first.unwrap();
+    assert_eq!(first.base_sha, head_of_one);
+
+    let error = refused(&rig, "T-2", &of(two.clone(), "T-2")).await;
+
+    let m = mirror.display();
+    let why = format!(
+        "the mirror {m} is of \"{one}\" and not of \"{two}\". If the repo moved, or a run \
+         wrote that URL, set the right one with `git -C {m} config --replace-all remote.origin.url \
+         '{two}'`. If they are two repos, their names give one folder: write the URL of one in \
+         another way in [remotes] of the core, such as with https:// or file:// in front"
+    );
+    assert_eq!(error, why);
+
+    // The run of the first one goes on, and its worktree can be removed.
+    let pushed = commit(&first.worktree, "WORK", "work");
+    git(&first.worktree, &["push", "-q"]);
+    let on_one = git(Path::new(&one), &["rev-parse", "task/T-1"]);
+    assert_eq!(on_one, pushed);
+    remove(&rig.cfg, &one, &first.worktree, &first.branch)
+        .await
+        .unwrap();
+    assert!(!first.worktree.exists());
+
+    let other_way = of(format!("file://{two}"), "T-2");
+    let second = prepare(&rig.cfg, HELPER, &job_key("T-2"), &other_way).await;
+    assert_eq!(second.unwrap().base_sha, main_of_two);
+}
+
+/// Such as after a change of `repo_url_template`. The URL of before can have a login: a
+/// version before F5-J161 took one.
+#[tokio::test]
+async fn a_repo_that_moved_is_placed_again_after_the_command_that_the_error_names() {
+    let mut rig = Rig::new();
+    let wt = Worktree {
+        repo: "acme/api".into(),
+        ..rig.wt("T-1", "")
+    };
+    rig.cfg.repo_url_template = rig.remote.display().to_string();
+    let old = prepare(&rig.cfg, HELPER, &job_key("T-1"), &wt).await;
+    let old = old.unwrap().worktree;
+    let mirror = mirror_path(&rig.cfg, "acme/api");
+    let login = "https://robot:hunter2@git.example/acme/api.git";
+    git(&mirror, &["config", "remote.origin.url", login]);
+    let moved = rig.dir.path().join("moved.git");
+    let head = another_remote(&rig, &moved);
+    rig.cfg.repo_url_template = moved.display().to_string();
+    let wt = Worktree {
+        repo: "acme/api".into(),
+        ..rig.wt("T-2", "")
+    };
+
+    let error = refused(&rig, "T-2", &wt).await;
+
+    let start = format!(
+        "the mirror {} is of \"https://git.example/acme/api.git\" (with a login or a query, left \
+         out here) and not of \"{}\". ",
+        mirror.display(),
+        moved.display()
+    );
+    assert!(error.starts_with(&start), "{error}");
+    run_the_command_of(&error);
+    let placed = prepare(&rig.cfg, HELPER, &job_key("T-2"), &wt).await;
+    assert_eq!(placed.unwrap().base_sha, head);
+    remove(&rig.cfg, "acme/api", &old, "task/T-1")
+        .await
+        .unwrap();
+    assert!(!old.exists());
+}
+
 /// A push of a run gives the mirror another value for the ref of origin, or
 /// its first one. Here that is when the fetch has read the ref and waits for
 /// the commits, and git then writes neither value.

@@ -270,7 +270,7 @@ impl Config {
 
     #[must_use]
     pub fn repo_url(&self, repo: &str) -> String {
-        if repo.starts_with('/') || repo.contains("://") {
+        if repo.starts_with('/') || repo.contains(':') {
             repo.to_owned()
         } else {
             self.repo_url_template.replace("{repo}", repo)

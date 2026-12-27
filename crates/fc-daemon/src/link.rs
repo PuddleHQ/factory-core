@@ -78,7 +78,8 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     }
     // A mirror has all of a private repo, and a config that git and the runs write to.
     for dir in [&cfg.state_dir, &cfg.mirror_root] {
-        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .with_context(|| format!("setting the mode of {} to 0700", dir.display()))?;
     }
     let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?
         .trim()

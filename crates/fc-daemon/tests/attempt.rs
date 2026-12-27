@@ -3375,14 +3375,21 @@ async fn an_assignment_without_files_has_no_directory_beside_its_worktree() {
 }
 
 /// The prompt names the files, so a run without them is not started, and its
-/// worktree does not stay behind.
+/// worktree does not stay behind, also when it starts from a commit that origin does not have.
 #[tokio::test]
 async fn an_assignment_whose_files_cannot_be_written_is_rejected() {
-    let rig = Rig::new(vec![("sh", sh("exit 1"))]);
+    let commits = "git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x";
+    let rig = Rig::new(vec![("sh", sh(commits))]);
+    rig.run(rig.assign("J-8", "sh", &json!({}))).await;
+    let unpushed = git(&rig.worktree("J-8"), &["rev-parse", "HEAD"]);
+    assert_ne!(unpushed, rig.base_sha);
     let mut assign = rig.assign("J-9", "sh", &json!({}));
-    assign.worktree.as_mut().unwrap().files = vec![text_file("no/such/dir", "x")];
+    let worktree = assign.worktree.as_mut().unwrap();
+    worktree.start_from_sha = unpushed;
+    worktree.files = vec![text_file("a.txt", "x"), text_file("no/such/dir", "x")];
+    let before = rig.bodies().len();
 
-    let bodies = rig.run(assign).await;
+    let bodies = rig.run(assign).await.split_off(before);
 
     let [Body::Reject(reject)] = bodies.as_slice() else {
         panic!("no reject: {bodies:#?}");
@@ -3392,4 +3399,5 @@ async fn an_assignment_whose_files_cannot_be_written_is_rejected() {
     let failed = format!("writing {}: ", path.display());
     assert!(reject.detail.starts_with(&failed), "{}", reject.detail);
     assert!(!rig.worktree("J-9").exists());
+    assert!(!rig.worktree("J-9").with_file_name("a1-files").exists());
 }
