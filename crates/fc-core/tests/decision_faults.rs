@@ -508,21 +508,27 @@ fn assert_launches_after(events: &[Event], task: u64, others: &[u64]) {
 /// Returns how many those are.
 fn assert_each_attempt_ran_once(rig: &Rig, seen: &Seen) -> usize {
     let mut starts: BTreeMap<String, u32> = BTreeMap::new();
+    // The state of an attempt has the reason and not the words of the daemon.
+    let mut rejects = Vec::new();
     for event in &seen.events {
         if let EventBody::AttemptStarted(started) = &event.body {
             *starts.entry(started.at.to_string()).or_default() += 1;
+        }
+        if let EventBody::AttemptRejected(reject) = &event.body {
+            rejects.push(reject);
         }
     }
     assert!(starts.values().all(|times| *times == 1), "{starts:?}");
     let (mut all, mut of_the_end, mut lost) = (BTreeSet::new(), BTreeSet::new(), 0);
     for job in seen.state.jobs.values() {
         let (newest, before) = job.attempts.split_last().unwrap();
-        assert_eq!(newest.state, AttemptState::Ended, "{job:?}");
+        assert_eq!(newest.state, AttemptState::Ended, "{rejects:?} {job:?}");
         let by_a_fault = AttemptState::Dead {
             cause: Cause::CoreRestart,
             counted: false,
         };
-        assert!(before.iter().all(|it| it.state == by_a_fault), "{before:?}");
+        let are_of_a_fault = before.iter().all(|it| it.state == by_a_fault);
+        assert!(are_of_a_fault, "{rejects:?} {before:?}");
         lost += before.len();
         let file = |attempt| {
             let job_id = job.job_id;

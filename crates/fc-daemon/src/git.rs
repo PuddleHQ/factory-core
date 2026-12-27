@@ -184,15 +184,14 @@ async fn git_judged_to(
 /// One lock for each mirror.
 type Locks = LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>;
 
-/// Held by a placement from its clone to its end.
+/// Held by a placement from its clone to its end, and by a removal until git has no record
+/// of the worktree and no branch of it. So a removal waits for a fetch: at its end git
+/// reads every worktree and branch of the mirror, and dies when one goes meanwhile
+/// (F5-J163).
 static MIRROR_LOCKS: Locks = LazyLock::new(Default::default);
-/// Held while the worktrees of the mirror, their branches and its config
-/// change. A removal takes this one only, so it never waits for a fetch, which
-/// can take long.
-static WORKTREE_LOCKS: Locks = LazyLock::new(Default::default);
 
-async fn locked(locks: &Locks, mirror: &Path) -> tokio::sync::OwnedMutexGuard<()> {
-    let lock = locks
+async fn locked(mirror: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = MIRROR_LOCKS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .entry(mirror.to_owned())
@@ -291,7 +290,7 @@ pub async fn prepare(
         return place_read_only(cfg, helper, key, &path, wt).await;
     }
     let mirror = mirror_path(cfg, &wt.repo);
-    let _placing = locked(&MIRROR_LOCKS, &mirror).await;
+    let _placing = locked(&mirror).await;
 
     if is_whole(&mirror).await? {
         refuse_another_repo(&mirror, &cfg.repo_url(&wt.repo)).await?;
@@ -305,7 +304,6 @@ pub async fn prepare(
     git_beside_runs(&mirror, &fetch).await?;
     let start = start_of(&mirror, wt).await?;
 
-    let _moving = locked(&WORKTREE_LOCKS, &mirror).await;
     let linked = linked(&mirror)?;
     let mut in_the_way = vec![&path];
     for worktree in &linked {
@@ -560,10 +558,8 @@ async fn clear(mirror: &Path, path: &Path) -> anyhow::Result<()> {
     remove_all(&gone).await
 }
 
-/// Writes the config that every worktree of the mirror needs. A removal edits
-/// the same file, and git fails at once when another one has it.
+/// Writes the config that every worktree of the mirror needs.
 async fn configure(mirror: &Path) -> anyhow::Result<()> {
-    let _configuring = locked(&WORKTREE_LOCKS, mirror).await;
     // With per-worktree config on, a shared `core.bare = true` would make
     // every linked worktree bare too; it moves to the mirror's own
     // `config.worktree` (git-worktree(1), "CONFIGURATION FILE").
@@ -1108,10 +1104,10 @@ pub async fn keep_reason(path: &Path) -> Option<String> {
 }
 
 /// Removes a worktree that passed the keep rules, git's record of it, and its local branch
-/// when no other worktree holds it. Finishes a removal that was cut off. A placement that
-/// moves the branch between two worktrees is over first. That can take long, so the keep
-/// rules are asked again after it, and the worktree of an attempt of `in_use` stays: one can
-/// have been placed there meanwhile.
+/// when no other worktree holds it. Finishes a removal that was cut off. A placement in the
+/// mirror is over first, with its fetch. That can take long, so the keep rules are asked
+/// again after it, and the worktree of an attempt of `in_use` stays: one can have been placed
+/// there meanwhile.
 pub async fn remove(
     cfg: &Config,
     repo: &str,
@@ -1121,7 +1117,7 @@ pub async fn remove(
 ) -> anyhow::Result<()> {
     let mirror = mirror_path(cfg, repo);
     let gone = gone_of(path);
-    let removing = locked(&WORKTREE_LOCKS, &mirror).await;
+    let removing = locked(&mirror).await;
     if path.exists() {
         refuse_in_use(&[&path.to_owned()], &in_use()?)?;
         if let Some(reason) = keep_reason(path).await {
