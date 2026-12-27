@@ -654,24 +654,35 @@ async fn no_other_user_can_read_the_state_and_the_mirrors() {
 }
 
 #[test]
-fn a_state_dir_whose_mode_cannot_be_set_stops_the_daemon() {
+fn a_folder_whose_mode_cannot_be_set_stops_the_daemon_and_is_named() {
+    for of_another in ["state_dir", "mirror_root"] {
+        assert_eq!(
+            said_with_a_folder_of_another(of_another),
+            "Error: setting the mode of /proc/self to 0700\n\nCaused by:\n    Operation not permitted (os error 1)\n"
+        );
+    }
+}
+
+/// What a daemon says that ends at once, because it cannot change the folder `setting`.
+fn said_with_a_folder_of_another(setting: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("daemon.toml");
-    std::fs::write(
-        &config,
-        format!(
-            r#"core_url = "https://localhost:1"
-ca_cert = "{d}/ca.pem"
-host_id = "h-test"
-host_token_file = "{d}/host.token"
-state_dir = "/proc/self"
-work_root = "{d}/work"
-mirror_root = "{d}/mirrors"
-"#,
-            d = dir.path().display()
-        ),
-    )
-    .unwrap();
+    let d = dir.path().display();
+    let folder = |name: &str| {
+        if name == setting {
+            "/proc/self".to_owned()
+        } else {
+            format!("{d}/{name}")
+        }
+    };
+    let text = format!(
+        "core_url = \"https://localhost:1\"\nca_cert = \"{d}/ca.pem\"\nhost_id = \"h-test\"\n\
+         host_token_file = \"{d}/host.token\"\nwork_root = \"{d}/work\"\nstate_dir = \"{}\"\n\
+         mirror_root = \"{}\"\n",
+        folder("state_dir"),
+        folder("mirror_root")
+    );
+    std::fs::write(&config, text).unwrap();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_factory-daemon"))
         .args(["run", "--config"])
         .arg(&config)
@@ -679,10 +690,7 @@ mirror_root = "{d}/mirrors"
         .unwrap();
 
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        "Error: Operation not permitted (os error 1)\n"
-    );
+    String::from_utf8(out.stderr).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
