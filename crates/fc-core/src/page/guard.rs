@@ -2,12 +2,14 @@
 //! send requests to a loopback address.
 
 use axum::http::header::{HOST, ORIGIN};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::uri::Authority;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use std::net::SocketAddr;
 
 pub(super) struct Guard {
-    /// The names of the page, with the port.
-    hosts: [String; 2],
+    /// The one name of the page. `localhost` is none: the core does not own it, and
+    /// another program can listen on its other address, `[::1]`, with the same port.
+    host: String,
 }
 
 pub(super) fn is_api(path: &str) -> bool {
@@ -17,27 +19,29 @@ pub(super) fn is_api(path: &str) -> bool {
 impl Guard {
     pub(super) fn new(address: SocketAddr) -> Self {
         Self {
-            hosts: [address.to_string(), format!("localhost:{}", address.port())],
+            host: address.to_string(),
         }
     }
 
     pub(super) fn check(
         &self,
         method: &Method,
-        path: &str,
+        uri: &Uri,
         headers: &HeaderMap,
     ) -> Result<(), (StatusCode, &'static str)> {
         let forbidden = |why| Err((StatusCode::FORBIDDEN, why));
         // A name of somebody else can point here (DNS rebinding), and its page then
         // has the same origin as the answers.
         let host = only(headers, HOST.as_str());
-        let Some(host) = host.filter(|host| self.hosts.iter().any(|own| own == host)) else {
+        // A request to a proxy names another server in its first line.
+        let named = uri.authority().map(Authority::as_str);
+        if host != Some(&self.host) || named.is_some_and(|named| named != self.host) {
             return Err((
                 StatusCode::MISDIRECTED_REQUEST,
                 "the page has another address",
             ));
-        };
-        if !is_api(path) {
+        }
+        if !is_api(uri.path()) {
             return Ok(());
         }
         let is_read = matches!(*method, Method::GET | Method::HEAD);
@@ -45,7 +49,7 @@ impl Guard {
         // that changes something.
         let is_own_origin = if headers.contains_key(ORIGIN) {
             only(headers, ORIGIN.as_str()).and_then(|origin| origin.strip_prefix("http://"))
-                == Some(host)
+                == Some(&self.host)
         } else {
             is_read
         };
