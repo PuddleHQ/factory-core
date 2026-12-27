@@ -19,6 +19,9 @@ fn open(sim: &mut Sim, task: u64) -> SurgeryId {
         bug_task: TaskId(task),
         repo: REPO.into(),
         crash_loop: None,
+        other_crash_loops: vec![],
+        mode: SurgeryMode::Commands,
+        repair: None,
     }));
     surgery_id
 }

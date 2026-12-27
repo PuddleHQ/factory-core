@@ -2,7 +2,9 @@
 
 use crate::decision::listed;
 use crate::ids::{AttemptRef, HostId, RepoName, SurgeryId, TaskId, Timestamp};
-use crate::model::{EvidenceFrom, SurgeryOutcome, TaskSource};
+use crate::model::{
+    DirectRepair, EvidenceFrom, StoreChange, SurgeryMode, SurgeryOutcome, TaskSource,
+};
 use crate::payload::{
     AttemptKillRequested, CoreCrashLooped, HostRevoked, SurgeryClosed, SurgeryOpened,
     TaskEvidenceAdded, TaskUnstuck,
@@ -16,7 +18,9 @@ pub struct Surgery {
     pub surgery_id: SurgeryId,
     pub opened_at: Timestamp,
     pub reason: String,
+    /// Empty only for a direct repair.
     pub tried: String,
+    pub repair: Option<DirectRepair>,
     /// The task that has the fault, from this surgery or an earlier one.
     pub bug_task: TaskId,
     /// Where the bug goes.
@@ -47,6 +51,26 @@ pub struct CrashLoop {
     pub exit_status: String,
     /// The first surgery that named it.
     pub surgery: Option<SurgeryId>,
+}
+
+impl DirectRepair {
+    /// What a run and a person read of it, a line for each part.
+    #[must_use]
+    pub fn told(&self) -> String {
+        let store = match self.store_change {
+            StoreChange::None => "nothing was changed in the store",
+            StoreChange::ProjectionRebuilt => {
+                "the stored state was deleted, and the core made it again from the log"
+            }
+            StoreChange::Restored => "a dump was restored",
+        };
+        let steps = self.steps.iter().zip(1..);
+        let mut lines: Vec<String> = steps.map(|(step, n)| format!("{n}. {step}")).collect();
+        lines.push(format!("version before: {}", self.from_version));
+        lines.push(format!("version after: {}", self.to_version));
+        lines.push(store.to_owned());
+        lines.join("\n")
+    }
 }
 
 /// What a person types to start a new run of `task_id`, as each alert says it.
@@ -121,6 +145,7 @@ impl State {
             opened_at: self.now,
             reason: e.reason.clone(),
             tried: e.tried.clone(),
+            repair: e.repair.clone(),
             bug_task: e.bug_task,
             repo: e.repo.clone(),
             is_same_fault: e.same_as.is_some(),
@@ -129,8 +154,10 @@ impl State {
             closed: None,
         };
         self.surgeries.insert(e.surgery_id, surgery);
-        if let Some(repaired) = e.crash_loop.and_then(|at| self.crash_loops.get_mut(&at)) {
-            repaired.surgery.get_or_insert(e.surgery_id);
+        for at in e.crash_loops() {
+            if let Some(repaired) = self.crash_loops.get_mut(&at) {
+                repaired.surgery.get_or_insert(e.surgery_id);
+            }
         }
     }
 
@@ -196,9 +223,13 @@ impl State {
         if !self.repos.contains_key(&e.repo) {
             return Err(Refused(format!("{} is not an enrolled repo", e.repo)));
         }
-        if let Some(at) = e.crash_loop
-            && !self.crash_loops.contains_key(&at)
-        {
+        if (e.mode == SurgeryMode::Direct) != e.repair.is_some() {
+            return Err(Refused(
+                "a surgery has a repair when its mode is `direct`, and only then".into(),
+            ));
+        }
+        let mut crash_loops = e.crash_loops();
+        if let Some(at) = crash_loops.find(|at| !self.crash_loops.contains_key(at)) {
             return Err(Refused(format!(
                 "no crash loop of the core is recorded for {}. The alert `repair-unrecorded` in \
                  `core status` has the number to give",

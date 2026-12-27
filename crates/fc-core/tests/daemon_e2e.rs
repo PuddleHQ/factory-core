@@ -1126,9 +1126,10 @@ async fn work_whose_head_the_daemon_could_not_read_is_not_taken_for_nothing_push
     let remote = tempfile::tempdir().unwrap();
     let script = remote.path().join("remote.sh");
     let break_it = format!(
-        "sed \"s|REMOTE|$(git config remote.origin.url)|\" {script}.in > {script}
+        "remote=$(git config remote.origin.url)
+        sed \"s|REMOTE|$remote|\" {script}.in > {script}
         git config protocol.ext.allow always
-        git config remote.origin.url 'ext::sh {script}'",
+        git config 'url.ext::sh {script}.insteadOf' \"$remote\"",
         script = script.display()
     );
     std::fs::write(

@@ -314,12 +314,21 @@ impl Operator for Scripted {
         &self,
         request: Request<pb::SurgeryOpenRequest>,
     ) -> Result<Response<pb::SurgeryOpenReply>, Status> {
+        // The bug of the crash loop 1 has ended, and that of any other is open.
+        let before = |at: &i64| pb::RepairedBefore {
+            crash_loop: *at,
+            surgery_id: "S-1".into(),
+            bug_task: if *at == 1 { "T-3" } else { "T-4" }.into(),
+            bug_ended: *at == 1,
+        };
+        let repaired_before = request.get_ref().crash_loops.iter().map(before).collect();
         self.take(request)?;
         Ok(Response::new(pb::SurgeryOpenReply {
             event_seq: 14,
             duplicate: self.duplicate,
             surgery_id: "S-2".into(),
             bug_task: "T-8".into(),
+            repaired_before,
         }))
     }
 
@@ -1531,33 +1540,52 @@ async fn status_escapes_the_control_characters_of_every_text() {
             since: x("since"),
         }],
         questions: 0,
-        surgeries: vec![pb::SurgeryStatus {
-            surgery_id: x("id"),
-            bug_task: x("bug"),
-            opened_at: x("opened"),
-            reason: x("reason"),
-            tried: x("tried"),
-            outcome: x("outcome"),
-            closed_at: x("closed"),
-            detail: x("detail"),
-        }],
+        surgeries: vec![forged_surgery()],
         no_surgery: x("why"),
+        boots: vec![forged_boot()],
+        more_boots: false,
     };
     let core = serve_with(false, false, reply, "localhost").await;
 
     // `~` stands for `FORGED` as it is shown.
     let expected = "last event 1\n\
          stop scope~ since since~ until until~ reason: \"reason~\"\n\
-         surgery id~ outcome~ at closed~ detail: \"detail~\" bug: bug~ reason: \"reason~\" tried: \"tried~\"\n\
+         surgery id~ outcome~ at closed~ detail: \"detail~\" bug: bug~ reason: \"reason~\" tried: \"tried~\" repaired by hand: \"by hand~\"\n\
          task id~ [prio~] state~ blocked: reason~ held: \"wait~\" reason: \"drop~\" | job~/1 dead~ on host~ (0 counted deaths) | repo~#1 open~ at sha~, review: review~, review held by held~, held by stop~, close~ | unlinked~ \"title~\"\n\
          job id~ [prio~] kind~ subject~ held: \"wait~\" | id~/1 dead~ on host~ (0 counted deaths)\n\
          job id~ [prio~] kind~ subject~ failed\n\
          host id~ state~ (0 live attempts), without \"runtime~\"\n\
          pool id~ state~ 5h 1% 7d 2%\n\
+         boot at~ version version~ rules 1, down for time~\n\
          alert kind~ subject~ detail~\n\
          no surgery that needs a new bug can be opened: why~\n"
         .replace('~', FORGED_SHOWN);
     assert_eq!(core.cli(&["status"]).await.unwrap(), expected);
+}
+
+fn forged_surgery() -> pb::SurgeryStatus {
+    let x = |name: &str| format!("{name}{FORGED}");
+    pb::SurgeryStatus {
+        surgery_id: x("id"),
+        bug_task: x("bug"),
+        opened_at: x("opened"),
+        reason: x("reason"),
+        tried: x("tried"),
+        outcome: x("outcome"),
+        closed_at: x("closed"),
+        detail: x("detail"),
+        repaired: x("by hand"),
+    }
+}
+
+fn forged_boot() -> pb::BootStatus {
+    let x = |name: &str| format!("{name}{FORGED}");
+    pb::BootStatus {
+        at: x("at"),
+        core_version: x("version"),
+        rules_version: 1,
+        down_for: x("time"),
+    }
 }
 
 /// A text that would forge a line, move the cursor and show its end in
@@ -2403,12 +2431,9 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
     let close = ["--idem-key", "k1", "surgery", "close", "S-2", "--outcome"];
     let plain = core.cli(&[&close[..], &["resolved"]].concat()).await;
     let detail = [&close[..], &["escalated", "--detail", "it is back"]].concat();
-    let repaired = [&open[..], &["--crash-loop", "1797000000500"]].concat();
     let detailed = core.cli(&detail).await;
-    let of_a_crash_loop = core.cli(&repaired).await.unwrap();
 
     assert_eq!(new, "opened S-2 as event 14. Its bug is T-8\n");
-    assert_eq!(of_a_crash_loop, new);
     assert_eq!(
         again,
         "opened S-2 as event 14. It is added to T-8, and the next run of T-8 reads it, cut when it \
@@ -2426,11 +2451,8 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
         reason: "no launch".into(),
         tried: "effect retry".into(),
         same_as: same_as.into(),
-        crash_loop: None,
-    };
-    let of_loop = pb::SurgeryOpenRequest {
-        crash_loop: Some(1_797_000_000_500),
-        ..opened("")
+        crash_loops: vec![],
+        direct: None,
     };
     let closed = |outcome: &str, detail: &str| pb::SurgeryCloseRequest {
         idempotency_key: "k1".into(),
@@ -2445,9 +2467,151 @@ async fn a_surgery_is_opened_and_closed_with_what_was_typed() {
             format!("{:?}", opened("T-8")),
             format!("{:?}", closed("resolved", "")),
             format!("{:?}", closed("escalated", "it is back")),
-            format!("{of_loop:?}"),
         ]
     );
+}
+
+/// F8-J26. A person who drops a bug on this advice has another one left.
+#[tokio::test]
+async fn a_crash_loop_with_a_surgery_already_is_told_with_its_bug() {
+    let core = serve().await;
+    let open = "--idem-key k1 surgery open --reason x --tried y";
+    let opened = async |options: &str| {
+        let line = format!("{open} {options}");
+        let typed: Vec<&str> = line.split_whitespace().collect();
+        core.cli(&typed).await.unwrap()
+    };
+
+    let new = opened("").await;
+    let ended = "crash loop 1 is in S-1 already, whose bug T-3 has ended\n";
+    let goes_on = "crash loop 2 is in S-1 already, whose bug is T-4\n";
+    let advice = "When S-2 is about the same fault as T-4, T-8 is one bug too many: core task drop \
+                  T-8 --reason <text>\n";
+    assert_eq!(opened("--crash-loop 1").await, format!("{new}{ended}"));
+    assert_eq!(
+        opened("--crash-loop 2").await,
+        format!("{new}{goes_on}{advice}")
+    );
+    assert_eq!(
+        opened("--crash-loop 1 --crash-loop 2").await,
+        format!("{new}{ended}{goes_on}{advice}")
+    );
+    let same = opened("--same-as T-8").await;
+    assert_eq!(
+        opened("--same-as T-8 --crash-loop 2").await,
+        format!("{same}{goes_on}")
+    );
+    let named = pb::SurgeryOpenRequest {
+        idempotency_key: "k1".into(),
+        reason: "x".into(),
+        tried: "y".into(),
+        same_as: String::new(),
+        crash_loops: vec![1, 2],
+        direct: None,
+    };
+    assert_eq!(core.requests()[3], format!("{named:?}"));
+}
+
+/// Flow 8 §8. One that is not told whole does not leave the machine.
+#[tokio::test]
+async fn a_repair_by_hand_is_told_whole() {
+    let core = serve().await;
+    let open = ["--idem-key", "k1", "surgery", "open", "--reason", "it ends"];
+    let options = [
+        ["--started", "2026-12-24T03:10+01:00"],
+        ["--ended", "2026-12-24T03:40+01:00"],
+        ["--step", "stopped it"],
+        ["--step", "a new disk"],
+        ["--from-version", "aec7608"],
+        ["--to-version", "7567e34"],
+        ["--store-change", "none"],
+        ["--dump", "/srv/a.dump"],
+    ];
+    let whole = [&open[..], &["--direct"], options.as_flattened()].concat();
+
+    let opened = core.cli(&whole).await.unwrap();
+
+    assert_eq!(opened, "opened S-2 as event 14. Its bug is T-8\n");
+    let request = pb::SurgeryOpenRequest {
+        idempotency_key: "k1".into(),
+        reason: "it ends".into(),
+        tried: String::new(),
+        same_as: String::new(),
+        crash_loops: vec![],
+        direct: Some(pb::DirectRepair {
+            started_at: "2026-12-24T03:10+01:00".into(),
+            ended_at: "2026-12-24T03:40+01:00".into(),
+            steps: vec!["stopped it".into(), "a new disk".into()],
+            from_version: "aec7608".into(),
+            to_version: "7567e34".into(),
+            store_change: "none".into(),
+            dump_ref: "/srv/a.dump".into(),
+        }),
+    };
+    assert_eq!(core.requests(), [format!("{request:?}")]);
+    for left_out in [
+        "--started",
+        "--ended",
+        "--step",
+        "--from-version",
+        "--to-version",
+    ]
+    .into_iter()
+    .chain(["--store-change", "--dump"])
+    {
+        let others = options.iter().filter(|[name, _]| *name != left_out);
+        let others: Vec<&str> = others.flatten().copied().collect();
+        let refused = parsed(&[&open[..], &["--direct"], &others].concat()).unwrap_err();
+        assert!(refused.contains(left_out), "{refused}");
+    }
+    for [name, value] in options {
+        let without = [&open[..], &["--tried", "x", name, value]].concat();
+        let refused = parsed(&without).unwrap_err();
+        assert!(refused.contains("--direct"), "{refused}");
+    }
+    assert!(parsed(&open).unwrap_err().contains("--tried"));
+}
+
+/// The answer of clap to these arguments.
+fn parsed(args: &[&str]) -> Result<fc_cli::Cli, String> {
+    let args = ["core"].iter().chain(args);
+    <fc_cli::Cli as clap::Parser>::try_parse_from(args).map_err(|e| e.to_string())
+}
+
+/// A crash loop makes hundreds of boots.
+#[tokio::test]
+async fn the_status_lists_the_last_ten_boots_and_counts_the_others() {
+    let printed = async |boots: u32, more_boots| {
+        let boot = |n: u32| pb::BootStatus {
+            at: format!("2026-12-24T03:{:02}:00Z", 59 - n),
+            core_version: "0.1.0".into(),
+            rules_version: 40,
+            down_for: "5 s".into(),
+        };
+        let mut boots: Vec<_> = (0..boots).map(boot).collect();
+        boots.last_mut().unwrap().down_for = String::new();
+        let status = pb::StatusReply {
+            boots,
+            more_boots,
+            ..pb::StatusReply::default()
+        };
+        let core = serve_with(false, false, status, "localhost").await;
+        core.cli(&["status"]).await.unwrap()
+    };
+
+    assert_eq!(
+        printed(2, false).await,
+        "last event 0\nboot 2026-12-24T03:59:00Z version 0.1.0 rules 40, down for 5 s\n\
+         boot 2026-12-24T03:58:00Z version 0.1.0 rules 40, the first one\n"
+    );
+    let ten = printed(10, false).await;
+    assert_eq!(ten.lines().count(), 11);
+    assert!(ten.ends_with("03:50:00Z version 0.1.0 rules 40, the first one\n"));
+    for (more, words) in [(false, "2 more"), (true, "at least 2 more")] {
+        let lines = printed(12, more).await;
+        assert_eq!(lines.lines().count(), 12);
+        assert!(lines.ends_with(&format!("\nboot {words} in the last 24 h\n")));
+    }
 }
 
 #[tokio::test]
@@ -2467,8 +2631,14 @@ async fn the_surgeries_are_in_their_list_and_in_the_status() {
         detail: "no \"way\"".into(),
         ..open.clone()
     };
+    let by_hand = pb::SurgeryStatus {
+        surgery_id: "S-0".into(),
+        tried: String::new(),
+        repaired: "from x\n1. y".into(),
+        ..open.clone()
+    };
     let reply = pb::StatusReply {
-        surgeries: vec![open, closed],
+        surgeries: vec![open, closed, by_hand],
         no_surgery: "add a line".into(),
         ..pb::StatusReply::default()
     };
@@ -2477,7 +2647,9 @@ async fn the_surgeries_are_in_their_list_and_in_the_status() {
 
     let lines = "surgery S-2 open since 2026-12-26T06:00:00Z bug: T-8 reason: \"no launch\" tried: \
                  \"a\\nb\"\nsurgery S-1 failed at 2026-12-26T07:00:00Z detail: \"no \\\"way\\\"\" bug: T-8 \
-                 reason: \"no launch\" tried: \"a\\nb\"\n";
+                 reason: \"no launch\" tried: \"a\\nb\"\nsurgery S-0 open since \
+                 2026-12-26T06:00:00Z bug: T-8 reason: \"no launch\" repaired by hand: \"from \
+                 x\\n1. y\"\n";
     assert_eq!(core.cli(&["surgery", "list"]).await.unwrap(), lines);
     assert_eq!(
         core.cli(&["status"]).await.unwrap(),

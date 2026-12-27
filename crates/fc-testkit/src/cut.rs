@@ -124,8 +124,13 @@ impl Cut {
 
     /// Breaks the connection at the request that comes next.
     pub fn at_the_next(&self) {
+        self.after(0);
+    }
+
+    /// Breaks the connection at the request that comes after `requests` more.
+    pub fn after(&self, requests: u32) {
         let next = self.plan.seen.load(Ordering::SeqCst);
-        self.plan.at.store(next, Ordering::SeqCst);
+        self.plan.at.store(next + requests, Ordering::SeqCst);
     }
 }
 

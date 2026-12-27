@@ -30,6 +30,9 @@ fn opened(sim: &Sim, same_as: Option<u64>) -> SurgeryOpened {
         bug_task: same_as.unwrap_or_else(|| sim.state.next_task_id()),
         repo: REPO.into(),
         crash_loop: None,
+        other_crash_loops: vec![],
+        mode: SurgeryMode::Commands,
+        repair: None,
     }
 }
 
@@ -165,6 +168,7 @@ fn a_surgery_is_open_until_it_is_closed_once() {
             opened_at,
             reason: FAULT.into(),
             tried: TRIED.into(),
+            repair: None,
             bug_task: TaskId(1),
             repo: REPO.into(),
             is_same_fault: false,
@@ -637,67 +641,81 @@ fn a_follow_up_of_the_bug_began_with_the_surgery_and_ordinary_work_did_not() {
     assert_eq!(began, [false, true, false, true, true]);
 }
 
-/// An ordinary row can get the work of a surgery: its bug ends as a duplicate of the row,
-/// or the question of its bug as a duplicate of the one that the row came from.
-#[test]
-fn a_row_that_takes_the_work_of_the_bug_as_a_duplicate_began_with_the_surgery() {
-    let ordinary = || {
-        let mut sim = Sim::ready();
-        sim.input(EventBody::TaskCreated(task(1, Priority::P2)));
-        sim
-    };
-    let began = |sim: &Sim, n| sim.state.began_with_a_surgery(&sim.state.tasks[&TaskId(n)]);
-    let duplicate_of = |sim: &mut Sim, n, of| {
-        let reason = DropReason::DuplicateOf {
-            task_id: TaskId(of),
-        };
-        let from = sim.task_state(n);
-        let ended = changed(
-            n,
-            from,
-            TaskState::Dropped { reason },
-            TransitionCause::Hold,
-        );
-        sim.input(ended);
-    };
+fn with_an_ordinary_task() -> Sim {
+    let mut sim = Sim::ready();
+    sim.input(EventBody::TaskCreated(task(1, Priority::P2)));
+    sim
+}
 
-    let mut sim = ordinary();
-    open(&mut sim, None);
-    assert!(!began(&sim, 1));
-    duplicate_of(&mut sim, 2, 1);
-    assert!(began(&sim, 1));
+/// An ordinary row can get the work of a surgery, when its bug ends as a duplicate of
+/// the row.
+#[test]
+fn a_row_whose_duplicate_was_the_bug_began_with_the_surgery() {
+    let began = |sim: &Sim, n| sim.state.began_with_a_surgery(&sim.state.tasks[&TaskId(n)]);
+    let dropped = |sim: &mut Sim, n, reason| {
+        let from = sim.task_state(n);
+        let to = TaskState::Dropped { reason };
+        sim.input(changed(n, from, to, TransitionCause::Hold));
+    };
+    let duplicate_of = |n| DropReason::DuplicateOf { task_id: TaskId(n) };
+    for (reason, expected) in [
+        (duplicate_of(1), true),
+        (duplicate_of(3), false),
+        (DropReason::User, false),
+        (DropReason::PrClosed, false),
+    ] {
+        let mut sim = with_an_ordinary_task();
+        open(&mut sim, None);
+        sim.input(EventBody::TaskCreated(task(3, Priority::P2)));
+        assert!(!began(&sim, 1));
+        dropped(&mut sim, 2, reason.clone());
+        assert_eq!(began(&sim, 1), expected, "{reason:?}");
+    }
 
     // A log can have a ring of two. The walk ends, and finds no surgery in it.
-    let mut sim = ordinary();
+    let mut sim = with_an_ordinary_task();
     sim.input(EventBody::TaskCreated(task(2, Priority::P2)));
-    duplicate_of(&mut sim, 2, 1);
-    duplicate_of(&mut sim, 1, 2);
+    dropped(&mut sim, 2, duplicate_of(1));
+    dropped(&mut sim, 1, duplicate_of(2));
     assert!(!began(&sim, 1));
+}
 
-    let mut sim = ordinary();
+/// The same when a question of the bug closes as a duplicate of the one that a row came
+/// from, over any number of steps.
+#[test]
+fn a_row_of_an_answer_that_the_bug_waited_for_too_began_with_the_surgery() {
+    let began = |sim: &Sim, n| sim.state.began_with_a_surgery(&sim.state.tasks[&TaskId(n)]);
+    let mut sim = with_an_ordinary_task();
     open(&mut sim, None);
-    let about = |id, n| {
-        let subject = Some(DecisionSubject::Task { task_id: TaskId(n) });
-        EventBody::DecisionRaised(DecisionRaised {
-            subject,
+    for (id, about) in [("D-1", 1), ("D-2", 1), ("D-3", 2)] {
+        let subject = DecisionSubject::Task {
+            task_id: TaskId(about),
+        };
+        sim.input(EventBody::DecisionRaised(DecisionRaised {
+            subject: Some(subject),
             ..question(id)
-        })
+        }));
+    }
+    let of_the_option = TaskSource::Decision {
+        decision_id: "D-1".into(),
+        option_id: "A".into(),
     };
-    sim.input(about("D-1", 1));
-    sim.input(about("D-2", 2));
-    let of_the_answer = |n, id: &str| {
-        EventBody::TaskCreated(TaskCreated {
-            source: TaskSource::Decision {
-                decision_id: id.into(),
-                option_id: "A".into(),
-            },
+    let of_a_steer = TaskSource::Steer {
+        decision_id: "D-1".into(),
+    };
+    for (n, source) in [(3, of_the_option), (4, of_a_steer)] {
+        sim.input(EventBody::TaskCreated(TaskCreated {
+            source,
             ..task(n, Priority::P2)
-        })
-    };
-    sim.input(of_the_answer(3, "D-1"));
-    assert!(!began(&sim, 3));
+        }));
+    }
+
+    sim.input(superseded("D-3", "D-2"));
+    let before = [3, 4].map(|n| began(&sim, n));
     sim.input(superseded("D-2", "D-1"));
-    assert!(began(&sim, 3));
+
+    assert_eq!(before, [false, false]);
+    assert_eq!([3, 4].map(|n| began(&sim, n)), [true, true]);
     assert!(!began(&sim, 1), "it asked, and gets none of the work");
 }
 
@@ -774,6 +792,146 @@ fn a_surgery_names_only_a_crash_loop_that_is_recorded() {
         "no crash loop of the core is recorded for 6. The alert `repair-unrecorded` in `core \
          status` has the number to give"
     );
+}
+
+/// One repair can end several.
+#[test]
+fn a_surgery_that_names_several_crash_loops_ends_the_alert_of_each() {
+    let mut sim = Sim::ready();
+    for at in [5, 6, 7, 8] {
+        sim.input(crash_looped(at));
+    }
+    let of = |sim: &Sim, others: &[i64]| {
+        EventBody::SurgeryOpened(SurgeryOpened {
+            crash_loop: Some(Timestamp(5)),
+            other_crash_loops: others.iter().copied().map(Timestamp).collect(),
+            ..opened(sim, None)
+        })
+    };
+
+    let unknown = refusal(&sim, &of(&sim, &[6, 9]));
+    let command = of(&sim, &[6, 7]);
+    let admitted = refusal(&sim, &command);
+    let decisions = sim.input(command);
+
+    let why = "no crash loop of the core is recorded for 9. ";
+    assert!(unknown.starts_with(why), "{unknown}");
+    assert_eq!(admitted, "admitted");
+    let cleared = [5, 6, 7].map(|at| EventBody::AlertCleared(unrecorded(at)));
+    let is_cleared = |e: &&EventBody| matches!(e, EventBody::AlertCleared(_));
+    let mut found: Vec<&EventBody> = decisions.iter().filter(is_cleared).collect();
+    found.sort_by_key(|e| format!("{e:?}"));
+    assert_eq!(found, cleared.iter().collect::<Vec<_>>());
+    let named = |at| sim.state.crash_loops[&Timestamp(at)].surgery;
+    let first = Some(SurgeryId(1));
+    assert_eq!([5, 6, 7, 8].map(named), [first, first, first, None]);
+}
+
+fn by_hand(sim: &Sim, same_as: Option<u64>) -> SurgeryOpened {
+    SurgeryOpened {
+        tried: String::new(),
+        mode: SurgeryMode::Direct,
+        repair: Some(DirectRepair {
+            started_at: Timestamp(10),
+            ended_at: Timestamp(20),
+            steps: vec!["stopped it".into(), "a new disk\n# and more".into()],
+            from_version: "aec7608".into(),
+            to_version: "7567e34".into(),
+            store_change: StoreChange::ProjectionRebuilt,
+            dump_ref: "/mnt/of/a/person.dump".into(),
+        }),
+        ..opened(sim, same_as)
+    }
+}
+
+const DONE: &str = "1. stopped it\n2. a new disk\n# and more\nversion before: aec7608\n\
+    version after: 7567e34\nthe stored state was deleted, and the core made it again from the log";
+
+/// Flow 8 §8. The path of the dump can have the name of a person in it, and no run has
+/// to open the dump.
+#[test]
+fn the_bug_of_a_direct_repair_says_what_was_done_and_not_where_the_dump_is() {
+    let mut sim = Sim::ready();
+    let command = EventBody::SurgeryOpened(by_hand(&sim, None));
+    assert_eq!(refusal(&sim, &command), "admitted");
+
+    sim.input(command);
+    let evidence = sim.input(EventBody::SurgeryOpened(by_hand(&sim, Some(1))));
+
+    let text = "The factory did not get over this fault by itself, and the surgery S-1 was opened \
+                for it. Find the cause in this repository and fix it, so that the fault needs no \
+                surgery again. The lines that start with `| ` quote who opened it.\n\nThe fault:\n\n\
+                | nothing is launched\n| since noon\n\nThe core took no commands, so somebody \
+                repaired it by hand. What was done:\n\n| 1. stopped it\n| 2. a new disk\n| # and \
+                more\n| version before: aec7608\n| version after: 7567e34\n| the stored state was \
+                deleted, and the core made it again from the log";
+    assert_eq!(sim.state.tasks[&TaskId(1)].text, text);
+    let added = EventBody::TaskEvidenceAdded(TaskEvidenceAdded {
+        task_id: TaskId(1),
+        from: EvidenceFrom::Surgery {
+            surgery_id: SurgeryId(2),
+        },
+        evidence: vec![FAULT.into(), DONE.into()],
+    });
+    assert_eq!(evidence, [added]);
+}
+
+#[test]
+fn each_change_of_the_store_has_its_words() {
+    let sim = Sim::ready();
+    let repair = by_hand(&sim, None).repair.unwrap();
+    let last_line = |store_change| {
+        let told = DirectRepair {
+            store_change,
+            ..repair.clone()
+        }
+        .told();
+        told.lines().last().map(str::to_owned)
+    };
+    assert_eq!(repair.told(), DONE);
+    for (change, words) in [
+        (StoreChange::None, "nothing was changed in the store"),
+        (StoreChange::Restored, "a dump was restored"),
+    ] {
+        assert_eq!(last_line(change).as_deref(), Some(words));
+    }
+}
+
+#[test]
+fn a_surgery_has_a_repair_when_it_was_done_by_hand_and_only_then() {
+    let sim = Sim::ready();
+    let without = SurgeryOpened {
+        repair: None,
+        ..by_hand(&sim, None)
+    };
+    let with_commands = SurgeryOpened {
+        mode: SurgeryMode::Commands,
+        ..by_hand(&sim, None)
+    };
+    for command in [without, with_commands] {
+        assert_eq!(
+            refusal(&sim, &EventBody::SurgeryOpened(command)),
+            "a surgery has a repair when its mode is `direct`, and only then"
+        );
+    }
+}
+
+/// As `the_stored_shapes_of_a_surgery_are_read_for_ever`.
+#[test]
+fn the_stored_shape_of_a_direct_repair_is_read_for_ever() {
+    let changes = ["none", "projection-rebuilt", "restored"];
+    for change in changes {
+        let event = json!({"type": "surgery.opened", "version": 1, "payload": {
+            "surgery_id": "S-1", "reason": "r", "tried": "", "bug_task": "T-4",
+            "repo": "acme/widgets", "crash_loop": 5, "other_crash_loops": [6, 7],
+            "mode": "direct", "repair": {
+                "started_at": 10, "ended_at": 20, "steps": ["a", "b"], "from_version": "x",
+                "to_version": "y", "store_change": change, "dump_ref": "z",
+            },
+        }});
+        let read: EventBody = serde_json::from_value(event.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), event);
+    }
 }
 
 /// As `the_stored_shapes_of_a_surgery_are_read_for_ever`.

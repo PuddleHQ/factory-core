@@ -154,11 +154,29 @@ message SurgeryOpenRequest {
   string reason = 2;                   // at most 1000 characters
   string tried = 3;                    // the ordinary actions that did not help
   string same_as = 4;                  // the bug of an earlier surgery; empty = a new bug
-  optional int64 crash_loop = 5;       // the crash loop that it repaired, as the alert names it
+  // Those that it repaired, as their alerts name them. Not packed: a core from
+  // before the list reads one number here.
+  repeated int64 crash_loops = 5 [packed = false];
+  DirectRepair direct = 6;             // when the core took no commands
+}
+// A repair by hand, recorded afterwards. Each time has its offset, as
+// 2026-12-24T18:00+01:00.
+message DirectRepair {
+  string started_at = 1; string ended_at = 2;
+  repeated string steps = 3;
+  string from_version = 4; string to_version = 5;
+  string store_change = 6;             // none, projection-rebuilt or restored
+  string dump_ref = 7;                 // the dump from before it, or why there is none
 }
 message SurgeryOpenReply {
   uint64 event_seq = 1; bool duplicate = 2;
   string surgery_id = 3; string bug_task = 4;
+  repeated RepairedBefore repaired_before = 5; // of the crash loops that the request named
+}
+// A crash loop that an earlier surgery repaired already, with the bug of that one.
+message RepairedBefore {
+  int64 crash_loop = 1; string surgery_id = 2; string bug_task = 3;
+  bool bug_ended = 4;                  // done or dropped, so it has no open work
 }
 message SurgeryCloseRequest {
   string idempotency_key = 1;
@@ -200,6 +218,7 @@ message SurgeryStatus {
   string reason = 4; string tried = 5;
   string outcome = 6;                  // empty while it is open, as the next two
   string closed_at = 7; string detail = 8;
+  string repaired = 9;                 // what was done by hand, in words; empty for a surgery with commands
 }
 
 // A scope is text, so a new one needs no new field.
@@ -327,6 +346,12 @@ message StatusReply {
   uint32 questions = 9;                // the decisions that a person can answer now
   repeated SurgeryStatus surgeries = 10; // those that are open
   string no_surgery = 11;              // why none can be opened that needs a new bug, and what changes that
+  repeated BootStatus boots = 12;      // of the last 24 h, the newest first
+  bool more_boots = 13;                // the list is full, so there can have been more
+}
+message BootStatus {
+  string at = 1; string core_version = 2; uint32 rules_version = 3;
+  string down_for = 4;                 // how long nothing was recorded before it; empty for the first
 }
 message StopStatus {
   string scope = 1; string until = 2; string reason = 3;

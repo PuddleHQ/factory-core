@@ -69,6 +69,8 @@ mod tests {
             "git@git.example:a/b.git",
             "/srv/git/a:b@c?d#e.git",
             "file:///srv/git/a.git",
+            "ssh://git.example:22/a%40b.git",
+            "file:///srv/a:b%40c%3Fd.git",
         ] {
             assert_eq!(check(url), Ok(()), "{url}");
         }
@@ -84,6 +86,10 @@ mod tests {
             "https://git.example/a?private_token=hunter2",
             "ssh://git@git.example/a?hunter2",
             "https://git.example/a#hunter2",
+            // No login, but it looks like one. `%40` and `%3F` pass.
+            "ssh://git.example:22/a@b.git",
+            "file:///srv/a:b@c.git",
+            "file:///srv/a?b.git",
         ] {
             let why = check(url).unwrap_err();
             assert!(why.starts_with("has a login, a query or a "), "{url}");

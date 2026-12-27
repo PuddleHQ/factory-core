@@ -2,28 +2,33 @@
 //! that belong to one (flow 8 §7.1, §7.2).
 
 use crate::{Client, Error, duplicate_note, quoted};
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use fc_proto::operator::v1 as pb;
 
 #[derive(Debug, Subcommand)]
 pub enum SurgeryCommand {
     /// Record that a repair of the running factory begins, when the ordinary
     /// actions did not help. It files a bug on the repository of factory-core.
+    /// With --direct it records one that was done by hand, because the core took no
+    /// commands: docs/direct-repair.md.
     Open {
         /// What is wrong. Write a text that starts with a hyphen as `--reason=-x`.
         #[arg(long)]
         reason: String,
         /// The ordinary actions that did not help.
-        #[arg(long)]
-        tried: String,
+        #[arg(long, required_unless_present = "direct")]
+        tried: Option<String>,
         /// The bug of an earlier surgery for the same fault, such as T-12. The
         /// surgery is added to it, and files no bug of its own.
         #[arg(long)]
         same_as: Option<String>,
         /// The crash loop of the core that was repaired, with the number that the
-        /// alert `repair-unrecorded` in `core status` gives. It ends that alert.
+        /// alert `repair-unrecorded` in `core status` gives. It ends that alert. Give it
+        /// once for each alert that the repair is for.
         #[arg(long)]
-        crash_loop: Option<i64>,
+        crash_loop: Vec<i64>,
+        #[command(flatten)]
+        by_hand: ByHand,
     },
     /// Record how a surgery ended.
     Close {
@@ -40,6 +45,52 @@ pub enum SurgeryCommand {
     List,
 }
 
+/// How a repair by hand went. No secret goes in here: the log keeps it for ever, and
+/// the run on the bug reads the steps and the versions.
+#[derive(Debug, Args)]
+pub struct ByHand {
+    /// The core took no commands and was repaired by hand.
+    #[arg(long, requires_all = [
+        "started", "ended", "step", "from_version", "to_version", "store_change", "dump",
+    ])]
+    direct: bool,
+    /// When it began, with the offset from UTC, such as 2026-12-24T03:10+01:00.
+    #[arg(long, requires = "direct")]
+    started: Option<String>,
+    /// When the core took commands again.
+    #[arg(long, requires = "direct")]
+    ended: Option<String>,
+    /// One thing that was done. Give it once for each, in their order.
+    #[arg(long, requires = "direct")]
+    step: Vec<String>,
+    /// The commit or the release of the binary that failed.
+    #[arg(long, requires = "direct")]
+    from_version: Option<String>,
+    /// That of the binary that runs now.
+    #[arg(long, requires = "direct")]
+    to_version: Option<String>,
+    /// What changed in the store: none, projection-rebuilt or restored.
+    #[arg(long, requires = "direct")]
+    store_change: Option<String>,
+    /// The dump from before the repair, or why there is none.
+    #[arg(long, requires = "direct")]
+    dump: Option<String>,
+}
+
+impl ByHand {
+    fn told(self) -> Option<pb::DirectRepair> {
+        self.direct.then(|| pb::DirectRepair {
+            started_at: self.started.unwrap_or_default(),
+            ended_at: self.ended.unwrap_or_default(),
+            steps: self.step,
+            from_version: self.from_version.unwrap_or_default(),
+            to_version: self.to_version.unwrap_or_default(),
+            store_change: self.store_change.unwrap_or_default(),
+            dump_ref: self.dump.unwrap_or_default(),
+        })
+    }
+}
+
 pub(crate) async fn run(
     client: &mut Client,
     key: String,
@@ -51,13 +102,15 @@ pub(crate) async fn run(
             tried,
             same_as,
             crash_loop,
+            by_hand,
         } => {
             let request = pb::SurgeryOpenRequest {
                 idempotency_key: key,
                 reason,
-                tried,
+                tried: tried.unwrap_or_default(),
                 same_as: same_as.clone().unwrap_or_default(),
-                crash_loop,
+                crash_loops: crash_loop,
+                direct: by_hand.told(),
             };
             let reply = client.surgery_open(request).await?.into_inner();
             let bug = &reply.bug_task;
@@ -70,12 +123,36 @@ pub(crate) async fn run(
             } else {
                 format!("Its bug is {bug}")
             };
-            vec![format!(
+            let mut lines = vec![format!(
                 "opened {} as event {}{}. {filed}",
                 reply.surgery_id,
                 reply.event_seq,
                 duplicate_note(reply.duplicate)
-            )]
+            )];
+            let before = &reply.repaired_before;
+            lines.extend(before.iter().map(|it| {
+                let its_bug = if it.bug_ended {
+                    format!("whose bug {} has ended", it.bug_task)
+                } else {
+                    format!("whose bug is {}", it.bug_task)
+                };
+                format!(
+                    "crash loop {} is in {} already, {its_bug}",
+                    it.crash_loop, it.surgery_id
+                )
+            }));
+            // With --same-as the person chose the bug. Beside one that has ended, the new
+            // bug is the only open one.
+            if same_as.is_none()
+                && let Some(open) = before.iter().find(|it| !it.bug_ended)
+            {
+                lines.push(format!(
+                    "When {} is about the same fault as {}, {bug} is one bug too many: core task \
+                     drop {bug} --reason <text>",
+                    reply.surgery_id, open.bug_task
+                ));
+            }
+            lines
         }
         SurgeryCommand::Close {
             surgery,
@@ -231,11 +308,16 @@ fn line(s: &pb::SurgeryStatus) -> String {
     } else {
         format!(" detail: {}", quoted(&s.detail))
     };
+    let part = |name: &str, text: &str| match text {
+        "" => String::new(),
+        text => format!(" {name}: {}", quoted(text)),
+    };
     format!(
-        "surgery {} {ended}{detail} bug: {} reason: {} tried: {}",
+        "surgery {} {ended}{detail} bug: {} reason: {}{}{}",
         s.surgery_id,
         s.bug_task,
         quoted(&s.reason),
-        quoted(&s.tried)
+        part("tried", &s.tried),
+        part("repaired by hand", &s.repaired)
     )
 }
