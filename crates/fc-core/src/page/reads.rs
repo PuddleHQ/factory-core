@@ -152,7 +152,9 @@ mod tests {
         let (changed, states) = watch::channel(at(7));
         let start = tokio::time::Instant::now();
         let mut numbers = std::pin::pin!(numbers(states));
-        assert_eq!(numbers.next().await, Some(7));
+        // The clock goes on by itself while nothing comes.
+        let first = tokio::time::timeout(Duration::from_secs(1), numbers.next());
+        assert_eq!(first.await, Ok(Some(7)));
         assert_eq!(start.elapsed(), Duration::ZERO);
 
         for seq in 8..=10 {

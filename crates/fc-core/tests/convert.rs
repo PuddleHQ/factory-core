@@ -18,12 +18,13 @@ use fc_domain::decision::{DecisionSource, DecisionSubject, Person, Replaced, Wor
 use fc_domain::knobs;
 use fc_domain::model::{
     AttemptReason, BranchAttestation, BriefOp, BriefOpKind, Cause, Check, CleanupOf, Conclusion,
-    CoreConfig, Disposition, DispositionAction, EvidenceFrom, Exit, FailedCheck, FinishedAttempt,
-    FixOf, FixReason, Footprint, GithubText, HostLoad, HostProperties, JobKind, KeptPath,
-    KillReason, LastRemoval, MergeState, Mergeable, PrState, Priority, ProbeDownReason, Protocol,
-    RejectReason, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RulingRef,
-    RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, SurgeryOutcome,
-    TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, Until, UsageWindow, Work,
+    CoreConfig, DirectRepair, Disposition, DispositionAction, EvidenceFrom, Exit, FailedCheck,
+    FinishedAttempt, FixOf, FixReason, Footprint, GithubText, HostLoad, HostProperties, JobKind,
+    KeptPath, KillReason, LastRemoval, MergeState, Mergeable, PrState, Priority, ProbeDownReason,
+    Protocol, RejectReason, Resources, ResultRefusal, ReviewSubject, ReviewVerdict, RulingRef,
+    RunningAttempt, RuntimeChoice, RuntimeInfo, SampleSource, SpoolCursor, StoreChange,
+    SurgeryMode, SurgeryOutcome, TaskKind, TaskSource, Taskless, TasklessWork, Tier, Totals, Until,
+    UsageWindow, Work,
 };
 use fc_domain::payload::{
     AttachmentStored, AttemptAccepted, AttemptCreated, AttemptRejected, AttemptResultResumed,
@@ -3396,6 +3397,9 @@ fn of_surgery(n: u64, same_as: Option<TaskId>) -> SurgeryOpened {
         bug_task: TaskId(2),
         repo: RepoName("acme/widgets".into()),
         crash_loop: None,
+        other_crash_loops: vec![],
+        mode: SurgeryMode::Commands,
+        repair: None,
     }
 }
 
@@ -3458,6 +3462,38 @@ fn the_worker_on_the_bug_of_a_surgery_reads_each_surgery_and_leaves_the_factory_
 
     assert!(bug.contains(&format!("\n\n{SURGERIES}\n## ")), "{bug}");
     assert!(!other.contains("Surgery"), "{other}");
+}
+
+/// The path of its dump can have the name of a person in it.
+#[test]
+fn the_worker_on_the_bug_reads_what_a_later_direct_repair_did() {
+    let mut state = state();
+    three_surgeries(&mut state);
+    let repair = DirectRepair {
+        started_at: Timestamp(10),
+        ended_at: Timestamp(20),
+        steps: vec!["stopped it".into(), "a new disk".into()],
+        from_version: "aec7608".into(),
+        to_version: "7567e34".into(),
+        store_change: StoreChange::None,
+        dump_ref: "/mnt/of/a/person.dump".into(),
+    };
+    let by_hand = SurgeryOpened {
+        tried: String::new(),
+        mode: SurgeryMode::Direct,
+        repair: Some(repair),
+        ..of_surgery(4, Some(TaskId(2)))
+    };
+    apply(&mut state, EventBody::SurgeryOpened(by_hand));
+
+    let bug = render_prompt(&state, &state.tasks[&TaskId(2)], &Brief::default());
+
+    let part = "- S-4 was opened later for the same fault, and is still open. Its reason:\n\
+        | reason 4\n| # not a heading\n  What was done by hand:\n| 1. stopped it\n| 2. a new \
+        disk\n| version before: aec7608\n| version after: 7567e34\n| nothing was changed in the \
+        store\n- S-3 was opened later";
+    assert!(bug.contains(part), "{bug}");
+    assert!(!bug.contains(".dump"), "{bug}");
 }
 
 /// A follow-up of the bug has a text of its own, and so has one of that follow-up. They

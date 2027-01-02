@@ -1,8 +1,10 @@
 //! Steps 1 and 2 of the boot (flow 8 §2): the first connection to Postgres, the
 //! schema and the state. And `factory-core forget-projection`, after which a boot folds
-//! the log.
+//! the log, and the list of the last boots.
 
-use fc_domain::State;
+use crate::stops::utc;
+use fc_domain::{Span, State};
+use fc_proto::operator::v1 as pb;
 use fc_store::{Store, StoreError};
 use std::time::Duration;
 
@@ -56,6 +58,11 @@ async fn read(store: &mut Store) -> Result<State, StoreError> {
             "the boot waits until another core's open pass ends"
         ));
     }));
+    store.on_fold(Box::new(|events| {
+        crate::diag(format_args!(
+            "the boot folds the log of {events} events. A long log takes minutes"
+        ));
+    }));
     watch
         .over("the read of the state", store.load_state())
         .await
@@ -102,18 +109,28 @@ pub async fn connect(url: &str) -> Result<Store, StoreError> {
     }
 }
 
-/// `factory-core forget-projection` (F8-J12). It waits for nothing: a person stops the
-/// core first.
+/// `factory-core forget-projection` (F8-J12). It does not wait for the end of a core: a
+/// person stops it first.
 ///
 /// # Errors
 ///
-/// While a core holds the database, and when Postgres does not answer.
+/// While a core holds the database, when no core could boot afterwards, and when
+/// Postgres does not answer.
 pub async fn forget_projection(url: &str) -> Result<(), crate::Error> {
     let tried = tokio::time::timeout(ANSWER_WITHIN, Store::connect_as_core(url)).await;
-    let store = tried
-        .map_err(|_| format!("Postgres gives no answer in {} s", ANSWER_WITHIN.as_secs()))?
+    let mut store = tried
+        .map_err(|_| {
+            let secs = ANSWER_WITHIN.as_secs();
+            format!("nothing is deleted: Postgres gives no answer in {secs} s")
+        })?
         .map_err(|error| format!("nothing is deleted: {error}"))?;
-    let (forgotten, last) = store.forget_projections().await?;
+    store.on_fold(Box::new(|events| {
+        crate::diag(format_args!(
+            "first it folds the log of {events} events, as the next boot will. A long log takes \
+             minutes"
+        ));
+    }));
+    let (forgotten, last) = store.forget_projections(ANSWER_WITHIN).await?;
     for (name, seq) in &forgotten {
         crate::say(&format!("deleted {name}, the state at event {seq}"));
     }
@@ -124,4 +141,51 @@ pub async fn forget_projection(url: &str) -> Result<(), crate::Error> {
         "the log is as it was and ends at event {last}. The next boot folds all of it"
     ));
     Ok(())
+}
+
+/// The boots that `core status` lists, the newest first.
+pub(crate) fn recent(state: &State) -> Vec<pb::BootStatus> {
+    let newest_first = state.boots.iter().rev();
+    newest_first
+        .map(|boot| pb::BootStatus {
+            at: utc(boot.at),
+            core_version: boot.core_version.clone(),
+            rules_version: boot.rules_version,
+            down_for: boot.down_for.map_or_else(String::new, lasted),
+        })
+        .collect()
+}
+
+/// A time that passed, to the minute once it is a minute.
+fn lasted(span: Span) -> String {
+    let secs = span.0 / 1_000;
+    let (hours, mins) = (secs / 3_600, secs / 60 % 60);
+    match (hours, mins) {
+        (0, 0) => format!("{secs} s"),
+        (0, mins) => format!("{mins} min"),
+        (hours, mins) => format!("{hours} h {mins} min"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_that_passed_has_minutes_once_it_is_a_minute() {
+        let mins = 60_000;
+        let shown = [0, 999, 59_999, mins, 59 * mins, 60 * mins, 1_501 * mins + 1];
+        assert_eq!(
+            shown.map(|ms| lasted(Span(ms))),
+            [
+                "0 s",
+                "0 s",
+                "59 s",
+                "1 min",
+                "59 min",
+                "1 h 0 min",
+                "25 h 1 min"
+            ]
+        );
+    }
 }

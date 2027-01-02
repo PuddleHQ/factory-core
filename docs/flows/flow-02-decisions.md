@@ -1690,8 +1690,8 @@ The reads (`page/reads.rs`):
   prints. `quoted` marks a line that a run or a person wrote.
 - **Three things differ from the terminal.** The page does not get the commands that answer, nor the words that lead to them, because it has a button for
   each. No text and no list of tasks is cut, because a screen can fold it. The older drafts are missing: the history names them, and `core decision show` prints them.
-- A list has the lines of `core decision list`, and cuts a long question as that does. So a view with no question says that nobody has to answer one, and which
-  decisions it leaves out (F2-J110).
+- A list has the lines of `core decision list`, and cuts a long question as that does. So a view with no question says that nobody has to answer one. It names
+  at most ten of the decisions that it leaves out, and of the defaults that apply, and gives the number of the rest (F2-J110, F2-J117).
 - `can` names the commands that the core would take from this person now, and `can_choose` says it of an answer with this
   option. So the page has no rule of its own. It is a view: the core checks the command again.
 - The core escapes what a person would not see, as the CLI does. A line can name a command of the CLI.

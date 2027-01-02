@@ -2566,6 +2566,9 @@ fn surgeries() -> Sim {
             bug_task: TaskId(1),
             repo: REPO.into(),
             crash_loop: same_as.map(|_| failed_at),
+            other_crash_loops: vec![],
+            mode: SurgeryMode::Commands,
+            repair: None,
         }));
     }
     let alerts = &sim.state.alerts;
@@ -2596,6 +2599,9 @@ fn surgical() -> Sim {
         bug_task: TaskId(1),
         repo: REPO.into(),
         crash_loop: None,
+        other_crash_loops: vec![],
+        mode: SurgeryMode::Commands,
+        repair: None,
     }));
     sim.input(EventBody::AttemptKillRequested(AttemptKillRequested {
         at: run,

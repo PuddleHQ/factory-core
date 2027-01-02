@@ -727,6 +727,18 @@ fn scenes() -> Vec<Scene> {
             vec![fundamental("D-1")],
             Some(9),
         ),
+        (
+            "the user's, held, and draft 2 is being written",
+            easy(),
+            vec![fundamental("D-1"), redraft("D-1")],
+            Some(9),
+        ),
+        (
+            "the user's, held, and the drafter of draft 2 failed",
+            easy(),
+            and(failed(), vec![fundamental("D-1")]),
+            Some(9),
+        ),
         ("not rated, and held", moderate(), vec![], Some(9)),
         (
             "held, and draft 2 is being written",
@@ -886,9 +898,12 @@ fn a_question_whose_first_drafter_failed_names_the_command_for_a_new_draft() {
     assert_has(
         &page,
         "\nIf nobody answers: nothing happens until somebody orders a new draft: `core decision \
-         redraft D-1`.\n\nTo order a new draft, run `core decision redraft D-1`.\n",
+         redraft D-1`.\n\nDraft 1 failed. To order a new draft, run `core decision redraft D-1`.\n",
     );
     fold(&mut sim, fundamental("D-1"));
+    let card = card(&sim, "D-1", Person::User);
+    let said = "Draft 1 failed. To order a new draft, run `core decision redraft D-1`.\n";
+    assert_eq!(text(&card.answering), said);
     assert_has(
         &list(&sim, BLOCKING),
         "D-1 (the user's, draft 1 failed, and a new one has to be ordered).\n",
@@ -2266,8 +2281,8 @@ fn a_card_says_why_an_option_cannot_be_chosen_and_what_became_of_a_newer_draft()
             Person::Driver,
             vec![],
             format!(
-                "{}Only the user can choose option A.\nDraft 2 failed. `core decision redraft \
-                 D-1` orders a new one.\n",
+                "{}Only the user can choose option A.\nDraft 2 failed. To order a new draft, run \
+                 `core decision redraft D-1`.\n",
                 only_a("was applied before")
             ),
         ),

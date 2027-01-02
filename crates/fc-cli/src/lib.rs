@@ -15,6 +15,7 @@ use std::time::Duration;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
+mod boots;
 mod decision;
 mod surgery;
 pub use decision::DecisionCommand;
@@ -839,6 +840,7 @@ fn status(reply: &pb::StatusReply) -> Vec<String> {
             p.pool, p.state, p.five_h_pct, p.seven_d_pct
         )
     }));
+    lines.extend(boots::lines(reply));
     lines.extend(
         reply
             .alerts

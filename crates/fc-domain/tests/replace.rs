@@ -805,35 +805,61 @@ fn a_duplicate_is_copied_when_the_last_task_with_its_work_is_undone() {
     assert_eq!(copies(&second), [(12, 9)]);
 }
 
+/// S-`n` files its bug as T-`bug`, or goes to the one that a person names.
+fn open_surgery(sim: &mut Sim, n: u64, bug: u64, same_as: Option<TaskId>) {
+    let opened = EventBody::SurgeryOpened(SurgeryOpened {
+        surgery_id: SurgeryId(n),
+        reason: "nothing is launched".into(),
+        tried: "core effect retry".into(),
+        same_as,
+        bug_task: TaskId(bug),
+        repo: REPO.into(),
+        crash_loop: None,
+        other_crash_loops: vec![],
+        mode: SurgeryMode::Commands,
+        repair: None,
+    });
+    assert!(sim.state.admit(&opened).is_ok());
+    sim.input(opened);
+}
+
 /// T-2 is the bug of S-1 and left its work to T-1, which is for option A. T-4 is its copy, so a
 /// person can add S-2 to that.
 #[test]
 fn the_copy_of_a_bug_is_about_the_same_surgeries() {
     let mut sim = with_default(&[row("r1")], &[]);
-    let open = |sim: &mut Sim, surgery, bug, same_as| {
-        let opened = EventBody::SurgeryOpened(SurgeryOpened {
-            crash_loop: None,
-            surgery_id: SurgeryId(surgery),
-            reason: "nothing is launched".into(),
-            tried: "core effect retry".into(),
-            same_as,
-            bug_task: TaskId(bug),
-            repo: REPO.into(),
-        });
-        assert!(sim.state.admit(&opened).is_ok());
-        sim.input(opened);
-    };
-    open(&mut sim, 1, 2, None);
+    open_surgery(&mut sim, 1, 2, None);
     sim.start(sim.current(1));
     ends_as_a_duplicate(&mut sim, 2, 1);
 
     let decisions = answer_b(&mut sim, "D-1");
 
     assert_eq!(copies(&decisions), [(4, 2)]);
-    open(&mut sim, 2, 4, Some(TaskId(4)));
+    open_surgery(&mut sim, 2, 4, Some(TaskId(4)));
     let surgeries = sim.state.surgeries_for(task_of(&sim, 4));
     let surgeries: Vec<SurgeryId> = surgeries.map(|it| it.surgery_id).collect();
     assert_eq!(surgeries, [SurgeryId(1), SurgeryId(2)]);
+}
+
+/// T-1 is ordinary work and ran with option A. T-2 is the bug of a surgery. When it left its
+/// work to T-1, the prompts of the undo T-3 and of the copy T-4 have the ban of flow 8 §7.1.
+#[test]
+fn the_undo_and_the_copy_of_the_work_of_a_surgery_began_with_it() {
+    for is_duplicate in [true, false] {
+        let mut sim = t1_runs_with_a(needing(1, &["D-1"]), &[]);
+        open_surgery(&mut sim, 1, 2, None);
+        if is_duplicate {
+            ends_as_a_duplicate(&mut sim, 2, 1);
+        }
+        finish(&mut sim, 1);
+
+        let decisions = answer_b(&mut sim, "D-1");
+
+        assert_eq!(carried_out(&decisions).revert_tasks, [TaskId(3)]);
+        assert_eq!(copies(&decisions), [(4, 1)]);
+        let began = [1, 3, 4].map(|n| sim.state.began_with_a_surgery(task_of(&sim, n)));
+        assert_eq!(began, [is_duplicate; 3]);
+    }
 }
 
 /// T-9 ran with D-1 and left its work to T-2, which D-2 made. The undo of D-1 leaves that
@@ -1421,8 +1447,7 @@ fn the_wait_goes_on_with_a_task_that_took_the_undo_over() {
         defaults_apply: false,
         time: |at| at.0.to_string(),
     };
-    let page = sim.state.decision_page(&asked.as_str().into(), reader);
-    let page = format!("{:?}", page.unwrap());
+    let page = format!("{:?}", decision_shown(&sim.state, &asked, reader));
     let held_up = "1 task waits for the answer, and 1 more waits for it:";
     assert!(page.contains(held_up), "{page}");
 

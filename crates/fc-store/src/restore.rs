@@ -7,7 +7,7 @@ use crate::{
 };
 use tokio_postgres::error::{DbError, Severity};
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{Client, Config, Row};
+use tokio_postgres::{Client, Config, GenericClient, Row};
 
 /// No core writes to a database with this. The trigger also stops a version that
 /// does not know the mark: the boot records its first event before it serves.
@@ -287,7 +287,7 @@ impl Store {
 }
 
 /// Fails with [`StoreError::Restored`] on a database with the mark.
-pub(crate) async fn refuse_a_restored(client: &Client) -> Result<(), StoreError> {
+pub(crate) async fn refuse_a_restored(client: &impl GenericClient) -> Result<(), StoreError> {
     let there = "select to_regclass('restore_pending') is not null";
     if !client.query_one(there, &[]).await?.get::<_, bool>(0) {
         return Ok(());

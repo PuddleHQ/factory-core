@@ -546,7 +546,9 @@ impl Page<'_> {
         let id = &decision.asked.decision_id;
         self.blank();
         let Some((newest, entry)) = decision.newest_draft() else {
-            self.say(format!("{}.", self.state.how_to_go_on(decision, by)));
+            let failed = self.failed_draft(decision).unwrap_or_default();
+            let go_on = self.state.how_to_go_on(decision, by);
+            self.say(format!("{failed}{go_on}."));
             return;
         };
         let ruled = decision.ruling.as_ref().map(|ruling| &ruling.option_id);
@@ -634,32 +636,35 @@ impl Page<'_> {
         }
     }
 
+    /// A sentence when the drafter of the draft that the decision waits for failed.
+    fn failed_draft(&self, decision: &Decision) -> Option<String> {
+        match self.state.awaited(decision) {
+            Awaited::NewDraft { failed } => Some(format!("Draft {failed} failed. ")),
+            Awaited::Draft(_) | Awaited::Verdict(_) | Awaited::Answer => None,
+        }
+    }
+
     /// Whether a new draft is on its way or can be ordered. `is_said`: the lines
-    /// above name the command already.
+    /// above say already how to get one.
     fn or_a_new_draft(&mut self, decision: &Decision, is_said: bool) {
         let id = &decision.asked.decision_id;
-        let failed = match self.state.awaited(decision) {
-            _ if decision.state != DecisionState::Open => return,
-            Awaited::Draft(draft_no) => {
-                self.say(format!("Draft {draft_no} is being written."));
-                return;
-            }
-            Awaited::NewDraft { failed } => format!("Draft {failed} failed. "),
-            Awaited::Verdict(_) | Awaited::Answer => String::new(),
-        };
-        if is_said && !failed.is_empty() {
+        if let Awaited::Draft(draft_no) = self.state.awaited(decision) {
+            self.say(format!("Draft {draft_no} is being written."));
             return;
         }
-        // Every draft has to offer the option of a ruling, and no other can be
-        // chosen yet.
-        if decision.ruling.is_some() {
-            if !failed.is_empty() {
-                self.say(format!(
-                    "{failed}`core decision redraft {id}` orders a new one."
-                ));
+        let failed = self.failed_draft(decision);
+        if is_said && failed.is_some() {
+            return;
+        }
+        // A held decision gets no other draft before its task has ended. Every draft has
+        // to offer the option of a ruling, and no other can be chosen yet.
+        if decision.state != DecisionState::Open || decision.ruling.is_some() {
+            if let Some(failed) = failed {
+                self.say(format!("{failed}{}.", decision.to_get_a_draft()));
             }
             return;
         }
+        let failed = failed.unwrap_or_default();
         let keeps = if self.reader.person == Person::Driver && decision.whose() == Whose::User {
             " It keeps every option of this draft."
         } else {

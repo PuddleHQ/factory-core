@@ -16,14 +16,14 @@ use crate::ids::{
 };
 use crate::model::{
     Applied, AttemptReason, AttestedBy, BranchAttestation, BranchHead, BriefOp, Cause, Check,
-    CleanupOf, CloseReason, Conclusion, CoreConfig, DepCause, DirectiveKind, DisarmReason,
-    Disposition, Edge, Effect, EvidenceFrom, Exit, FinishedAttempt, FixOf, Footprint, HostLoad,
-    HostProperties, JobOutcome, KeptPath, KillReason, LastRemoval, LimitSource, Limits, MergeState,
-    Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry,
+    CleanupOf, CloseReason, Conclusion, CoreConfig, DepCause, DirectRepair, DirectiveKind,
+    DisarmReason, Disposition, Edge, Effect, EvidenceFrom, Exit, FinishedAttempt, FixOf, Footprint,
+    HostLoad, HostProperties, JobOutcome, KeptPath, KillReason, LastRemoval, LimitSource, Limits,
+    MergeState, Mergeable, PrState, PrecheckRule, Priority, ProbeDownReason, Protocol, QueueEntry,
     RejectReason, ReleaseCause, Resources, ResultRefusal, ReviewSubject, ReviewVerdict,
     RevokeOutcome, RulingRef, RunningAttempt, RuntimeInfo, SampleSource, SpoolCursor, StatusState,
-    StopScope, SurgeryOutcome, TaskClass, TaskKind, TaskSource, TaskState, Tier, Totals,
-    TransitionCause, UnlinkReason, UsageWindow, Work,
+    StopScope, SurgeryMode, SurgeryOutcome, TaskClass, TaskKind, TaskSource, TaskState, Tier,
+    Totals, TransitionCause, UnlinkReason, UsageWindow, Work,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -239,7 +239,6 @@ pub struct CoreCrashLooped {
 }
 
 /// `core surgery open`. The core gives both ids, as it gives a task its own.
-/// Direct repairs will add optional fields: a log without them stays readable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SurgeryOpened {
     pub surgery_id: SurgeryId,
@@ -256,6 +255,23 @@ pub struct SurgeryOpened {
     /// The `failed_at` of the crash loop that it repaired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash_loop: Option<Timestamp>,
+    /// Those of the others that the same repair ended. A version from before this field
+    /// reads the first one alone (J45).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_crash_loops: Vec<Timestamp>,
+    #[serde(default, skip_serializing_if = "SurgeryMode::is_commands")]
+    pub mode: SurgeryMode,
+    /// In the mode `direct`, and in no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<DirectRepair>,
+}
+
+impl SurgeryOpened {
+    pub fn crash_loops(&self) -> impl Iterator<Item = Timestamp> {
+        self.crash_loop
+            .into_iter()
+            .chain(self.other_crash_loops.iter().copied())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
