@@ -13,7 +13,7 @@ mod common;
 #[path = "../../fc-domain/tests/common/decisions.rs"]
 mod events;
 
-use common::page::{Page, bearer};
+use common::page::Page;
 use common::{Harness, OPERATOR_TOKEN, REPO, USER_TOKEN};
 use events::*;
 use fc_domain::decision::{CarriedBy, DecisionSubject, HoldCause, Person, Rating};
@@ -712,14 +712,9 @@ async fn a_read_that_finds_nothing_says_why() {
             400,
             "--for \"me\" is not user or driver",
         ),
-        ("decisions", "fco_of_nobody", 401, "unknown operator token"),
-        (
-            "decisions/D-1",
-            "fco_of_nobody",
-            401,
-            "unknown operator token",
-        ),
-        ("changes", "fco_of_nobody", 401, "unknown operator token"),
+        ("decisions", "fco_of_nobody", 401, NOT_SIGNED_IN),
+        ("decisions/D-1", "fco_of_nobody", 401, NOT_SIGNED_IN),
+        ("changes", "fco_of_nobody", 401, NOT_SIGNED_IN),
     ];
     for (path, token, status, why) in refused {
         let answer = page.get(path, token).await;
@@ -739,11 +734,11 @@ async fn a_text_that_would_look_like_another_one_shows_what_it_is() {
 
 /// Asks for the changes as a page does, and reads the first line of the answer.
 async fn follow(page: &Page, token: &str) -> (String, BufReader<TcpStream>) {
-    let mut socket = TcpStream::connect(&page.address).await.unwrap();
+    let mut socket = page.connect().await;
     let request = format!(
-        "GET /api/changes HTTP/1.1\r\nHost: {}\r\n{}\r\n\r\n",
+        "GET /api/changes HTTP/1.1\r\nHost: {}\r\n{}\r\nConnection: close\r\n\r\n",
         page.address,
-        bearer(token)
+        page.bearer(token)
     );
     socket.write_all(request.as_bytes()).await.unwrap();
     let mut stream = BufReader::new(socket);
@@ -751,6 +746,8 @@ async fn follow(page: &Page, token: &str) -> (String, BufReader<TcpStream>) {
     stream.read_line(&mut status).await.unwrap();
     (status, stream)
 }
+const NOT_SIGNED_IN: &str =
+    "you are not signed in any more. `core page` prints a link that signs you in";
 
 /// Reads the stream up to the next number.
 async fn next_change(stream: &mut BufReader<TcpStream>) -> u64 {
@@ -778,6 +775,16 @@ async fn the_page_hears_of_each_change() {
     assert_eq!(status, 200, "{recorded}");
     let seq = recorded["event_seq"].as_u64().unwrap();
     while next_change(&mut stream).await < seq {}
+
+    // The next link ends the session, and the first change after it ends the stream.
+    page.link("user.token").await;
+    let answer = json!({"key": "k2", "reason": "it sets the direction"});
+    let marked = "decisions/D-2/mark-fundamental";
+    assert_eq!(page.post(marked, OPERATOR_TOKEN, &answer).await.0, 200);
+    let mut rest = String::new();
+    let end = tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut rest);
+    let within = tokio::time::timeout(Duration::from_secs(60), end);
+    within.await.expect("the end of the stream").unwrap();
 }
 
 /// The page reads again when the stream is ahead of what it shows, so a read that says more
@@ -817,4 +824,10 @@ async fn a_person_can_follow_the_changes_in_four_pages() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(page.get("changes", OPERATOR_TOKEN).await, (429, why));
+
+    // A new session does not wait for the streams of the last one to end.
+    let (_, code) = page.link("operator.token").await;
+    let (_, opened) = page.sign_in(&code).await;
+    let (status, _) = follow(&page, opened["session"].as_str().unwrap()).await;
+    assert_eq!(status, "HTTP/1.1 200 OK\r\n");
 }

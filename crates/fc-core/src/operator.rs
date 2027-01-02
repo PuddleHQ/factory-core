@@ -6,6 +6,7 @@ use crate::config::{OperatorActor, OperatorToken, token_hash};
 use crate::convert::{KEY_SEGMENT_MAX, wire_name, wire_tag};
 use crate::decisions;
 use crate::hostlink::{bearer, write_status};
+use crate::page::sessions::Sessions;
 use crate::queue;
 use crate::stops::{self, End, utc};
 use crate::surgeries;
@@ -33,9 +34,8 @@ use fc_proto::operator::v1::operator_server::Operator;
 use fc_store::Appended;
 use std::collections::BTreeMap;
 use std::io::Read as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
-use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status};
 
 pub struct OperatorService {
@@ -43,6 +43,9 @@ pub struct OperatorService {
     tokens: Vec<OperatorToken>,
     dev_mode: bool,
     pub(crate) factory_repo: Option<RepoName>,
+    /// The name and the port of the page, once the core serves it.
+    pub(crate) page: OnceLock<String>,
+    pub(crate) sessions: Sessions,
 }
 
 impl OperatorService {
@@ -58,17 +61,14 @@ impl OperatorService {
             tokens,
             dev_mode,
             factory_repo,
+            page: OnceLock::new(),
+            sessions: Sessions::default(),
         }
     }
 
     /// Whose token the request has.
     pub(crate) fn holder<T>(&self, request: &Request<T>) -> Result<OperatorActor, Status> {
-        self.holder_of(request.metadata())
-    }
-
-    /// Whose token these headers have.
-    pub(crate) fn holder_of(&self, headers: &MetadataMap) -> Result<OperatorActor, Status> {
-        let hash = token_hash(bearer(headers)?);
+        let hash = token_hash(bearer(request.metadata())?);
         self.tokens
             .iter()
             .find(|t| t.hash == hash)
@@ -308,13 +308,15 @@ fn host_name(name: &str) -> Result<HostId, Status> {
     })
 }
 
-/// A fresh enrolment token: 32 random bytes from the OS, in hex.
-fn new_token() -> Result<String, Status> {
-    let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|e| Status::internal(format!("reading /dev/urandom: {e}")))?;
-    Ok(format!("fch_{}", crate::hex(&bytes)))
+/// Random bytes from the OS, in hex.
+pub(crate) fn random_hex<const BYTES: usize>() -> std::io::Result<String> {
+    let mut bytes = [0u8; BYTES];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(crate::hex(&bytes))
+}
+
+pub(crate) fn new_secret() -> Result<String, Status> {
+    random_hex::<32>().map_err(|e| Status::internal(format!("reading /dev/urandom: {e}")))
 }
 
 /// The most bytes of prose that one command brings into an `Assign`: the
@@ -402,7 +404,7 @@ impl Operator for OperatorService {
         let actor = self.actor(&request)?;
         let r = request.into_inner();
         let host_id = host_name(&r.name)?;
-        let token = new_token()?;
+        let token = format!("fch_{}", new_secret()?);
         let enrolled = EventBody::HostEnrolled(HostEnrolled {
             host_id: host_id.clone(),
             name: r.name,
@@ -808,6 +810,28 @@ impl Operator for OperatorService {
     ) -> Result<Response<pb::QueueReply>, Status> {
         self.actor(&request)?;
         Ok(Response::new(queue::reply(&self.writer.state())))
+    }
+
+    async fn page_link(
+        &self,
+        request: Request<pb::PageLinkRequest>,
+    ) -> Result<Response<pb::PageLinkReply>, Status> {
+        let by = self.holder(&request)?;
+        let host = self.page.get().ok_or_else(|| {
+            Status::failed_precondition(
+                "the core serves no page: core.toml has no [page], or the core said at its start \
+                 why it cannot",
+            )
+        })?;
+        let code = new_secret()?;
+        let last = self.sessions.link(by, &code);
+        let again = last.as_ref().and_then(|last| last.again);
+        Ok(Response::new(pb::PageLinkReply {
+            url: format!("http://{host}/login#code={code}"),
+            person: by.person().name().to_owned(),
+            last_session_began: last.map(|last| utc(last.began)).unwrap_or_default(),
+            last_link_used_again: again.map(utc).unwrap_or_default(),
+        }))
     }
 
     async fn decision_list(

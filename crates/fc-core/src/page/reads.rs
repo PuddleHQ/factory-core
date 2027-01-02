@@ -1,10 +1,11 @@
 //! What the page shows, as JSON (flow 2 §12), and when to read it again.
 
+use super::sessions::{STREAMS, Sessions};
 use super::{Door, Id, Refused};
 use crate::config::OperatorActor;
 use crate::decisions;
 use axum::extract::{Extension, State};
-use axum::http::{StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use fc_domain::decision_view::{Card, Choice, Line, Listed};
@@ -13,23 +14,9 @@ use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt as _};
-
-/// The most streams of changes that a person can have open. Each keeps a connection, and a
-/// browser opens 6 of them to one address, so two are left to read and to answer.
-const STREAMS: usize = 4;
-
-/// The places for the streams, of the user and of the driver.
-#[derive(Clone)]
-pub(super) struct Streams([Arc<Semaphore>; 2]);
-
-impl Default for Streams {
-    fn default() -> Self {
-        Self([0, 1].map(|_| Arc::new(Semaphore::new(STREAMS))))
-    }
-}
 
 /// Every question of a view, the most useful one first. The page shows one of them at
 /// a time.
@@ -71,21 +58,19 @@ pub(super) async fn show(
 }
 
 /// The number of the last event of the log, now and after each change, at most once a
-/// second. The page then reads again what it shows.
+/// second, and until the session ends. The page then reads again what it shows.
 pub(super) async fn changes(
     State(door): State<Door>,
-    Extension(by): Extension<OperatorActor>,
+    headers: HeaderMap,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Refused> {
-    let Streams([user, driver]) = door.streams;
-    let places = match by {
-        OperatorActor::User => user,
-        OperatorActor::Driver => driver,
-    };
+    let places = door.session(&headers, Sessions::streams)?;
     let place = places.try_acquire_owned().map_err(|_| {
         let why = format!("{STREAMS} pages follow the changes already, so close one of them");
         Refused(StatusCode::TOO_MANY_REQUESTS, why)
     })?;
-    let events = numbers(door.operator.watch()).map(move |number| {
+    let numbers = numbers(door.operator.watch());
+    let numbers = numbers.take_while(move |_| door.person(&headers).is_ok());
+    let events = numbers.map(move |number| {
         // It is free again when the browser closes the stream.
         let _kept = &place;
         Ok(Event::default().data(number.to_string()))

@@ -14,7 +14,7 @@ mod common;
 #[path = "../../fc-domain/tests/common/decisions.rs"]
 mod events;
 
-use common::page::{Page, bearer};
+use common::page::Page;
 use common::{OPERATOR_TOKEN, REPO, USER_TOKEN};
 use events::*;
 use fc_domain::decision::Person;
@@ -281,7 +281,7 @@ async fn a_command_that_is_not_whole_is_refused_and_records_nothing() {
             "fco_of_nobody",
             whole.clone(),
             401,
-            error("unknown operator token"),
+            error("you are not signed in any more. `core page` prints a link that signs you in"),
         ),
         (
             path,
@@ -354,7 +354,7 @@ async fn a_command_that_is_not_whole_is_refused_and_records_nothing() {
     // The rest of it never comes.
     let headers = [
         &format!("Origin: http://{}", page.address),
-        &bearer(USER_TOKEN),
+        &page.bearer(USER_TOKEN),
         "Content-Type: application/json",
         "Content-Length: 100",
     ];

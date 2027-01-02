@@ -74,6 +74,10 @@ pub enum Command {
     /// place among the tasks that are ready. `-` marks one that waits for a
     /// time, a task or a decision.
     Queue,
+    /// Print a link to the page, where you read the open questions and answer them. It
+    /// signs you in as the owner of the token. It works once, within 2 minutes, and ends
+    /// your last session there.
+    Page,
 }
 
 #[derive(Debug, Subcommand)]
@@ -384,6 +388,7 @@ pub async fn run(cli: Cli) -> Result<String, Error> {
         cli.command,
         Command::Status
             | Command::Queue
+            | Command::Page
             | Command::Judgment(JudgmentCommand::Show { .. })
             | Command::Surgery(SurgeryCommand::List)
             | Command::Decision(
@@ -462,6 +467,7 @@ async fn call(client: &mut Client, key: String, command: Command) -> Result<Vec<
         Command::Status => status(&client.status(pb::StatusRequest {}).await?.into_inner()),
         Command::Queue => queue(&client.queue(pb::QueueRequest {}).await?.into_inner()),
         Command::Judgment(command) => judgment(client, key, command).await?,
+        Command::Page => page(client.page_link(pb::PageLinkRequest {}).await?.into_inner()),
     })
 }
 
@@ -588,6 +594,33 @@ async fn task(
             )]
         }
     })
+}
+
+/// The link has a line of its own, so that a terminal can open it.
+fn page(link: pb::PageLinkReply) -> Vec<String> {
+    let mut lines = vec![
+        link.url,
+        format!(
+            "It signs you in as the {}. It works once, within 2 minutes. Paste it into the address \
+             bar of your browser, and do not pass it to a command: every user of this machine can \
+             read the arguments of a command.",
+            link.person
+        ),
+    ];
+    let (began, again) = (link.last_session_began, link.last_link_used_again);
+    if !again.is_empty() {
+        lines.push(format!(
+            "Your last link was used twice: at {began}, and again at {again}, which ended the \
+             session of the first use. If one of the two was not you, another program read the \
+             link, and could answer in your name in between."
+        ));
+    } else if !began.is_empty() {
+        lines.push(format!(
+            "It ended the session that began at {began}. If that was not yours, another program \
+             used your last link, and could answer in your name since then."
+        ));
+    }
+    lines
 }
 
 async fn judgment(

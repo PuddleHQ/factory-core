@@ -4,13 +4,13 @@
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::panic,
+    clippy::indexing_slicing,
     reason = "test support: a panic is how a test fails"
 )]
 
-use super::{CI, Harness};
+use super::{CI, Harness, OPERATOR_TOKEN, USER_TOKEN};
 use fc_domain::EventBody;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -37,10 +37,14 @@ impl Answer {
     }
 }
 
-/// A core with a page of a few files, and the address of the page.
+/// A core with a page of a few files.
 pub struct Page {
     pub core: Harness,
+    built: Option<tempfile::TempDir>,
+    /// The name and the port of the page, as its link has them.
     pub address: String,
+    /// The session of the person, by the token. Any other text stands for itself.
+    sessions: BTreeMap<&'static str, String>,
 }
 
 pub fn write(dir: &Path, name: &str, content: &str) {
@@ -59,10 +63,7 @@ pub fn build(dir: &Path) {
 
 /// A core that is configured for a page in `dir`, and runs with this log.
 pub async fn core_with(dir: &Path, log: &[EventBody]) -> Harness {
-    let config = format!(
-        "[page]\nlisten = \"127.0.0.1:0\"\ndir = \"{}\"\n",
-        dir.display()
-    );
+    let config = format!("[page]\ndir = \"{}\"\n", dir.display());
     let mut core = Harness::with_config(CI, &config).await;
     core.db.append(log).await;
     core.start(None).await;
@@ -78,24 +79,72 @@ impl Page {
     pub async fn on(log: &[EventBody]) -> Self {
         let built = tempfile::tempdir().unwrap();
         build(built.path());
-        Self::of(built.path(), log).await
+        let mut page = Self::of(built.path(), log).await;
+        page.built = Some(built);
+        page
     }
 
     /// The same, with the files in `dir`.
     pub async fn of(dir: &Path, log: &[EventBody]) -> Self {
-        let core = core_with(dir, log).await;
-        let log = core.log();
-        let address = log
-            .lines()
-            .find_map(|line| line.strip_prefix("factory-core page at http://"))
-            .unwrap_or_else(|| panic!("the core has no page:\n{log}"))
-            .to_owned();
-        // The core read the files at its start, so the folder can go.
-        Self { core, address }
+        let mut page = Self {
+            core: core_with(dir, log).await,
+            built: None,
+            address: String::new(),
+            sessions: BTreeMap::new(),
+        };
+        page.find().await;
+        page
     }
 
-    pub fn port(&self) -> &str {
-        self.address.strip_prefix("127.0.0.1:").unwrap()
+    /// Signs both persons in at the address that `core page` prints, which is another one
+    /// after a restart.
+    pub async fn find(&mut self) {
+        for (token, file) in [
+            (USER_TOKEN, "user.token"),
+            (OPERATOR_TOKEN, "operator.token"),
+        ] {
+            let (address, code) = self.link(file).await;
+            self.address = address;
+            let (status, opened) = self.sign_in(&code).await;
+            assert_eq!(status, 200, "{opened}");
+            let session = opened["session"].as_str().unwrap().to_owned();
+            self.sessions.insert(token, session);
+        }
+    }
+
+    /// The address and the code of the link that `core page` prints with the token of
+    /// this file.
+    pub async fn link(&self, file: &str) -> (String, String) {
+        let printed = self.core.cli_with(file, &["page"]).await.unwrap();
+        let link = printed.lines().next().unwrap().strip_prefix("http://");
+        let (address, code) = link.unwrap().split_once("/login#code=").unwrap();
+        (address.to_owned(), code.to_owned())
+    }
+
+    /// What the page does with the code of its address.
+    pub async fn sign_in(&self, code: &str) -> (u16, Value) {
+        self.post("session", "", &json!({ "code": code })).await
+    }
+
+    /// The header with the session of the person who has `token`.
+    pub fn bearer(&self, token: &str) -> String {
+        let session = self.sessions.get(token).map_or(token, String::as_str);
+        format!("Authorization: Bearer {session}")
+    }
+
+    pub fn port(&self) -> u16 {
+        self.address
+            .split_once(".localhost:")
+            .unwrap()
+            .1
+            .parse()
+            .unwrap()
+    }
+
+    pub async fn connect(&self) -> TcpStream {
+        TcpStream::connect(("127.0.0.1", self.port()))
+            .await
+            .unwrap()
     }
 
     /// Sends exactly these lines, and what a browser would add is not added.
@@ -103,12 +152,12 @@ impl Page {
         self.send_with(request, headers, "").await
     }
 
-    async fn send_with(&self, request: &str, headers: &[&str], body: &str) -> Answer {
+    pub async fn send_with(&self, request: &str, headers: &[&str], body: &str) -> Answer {
         let mut lines = vec![format!("{request} HTTP/1.1")];
         lines.extend(headers.iter().map(|header| (*header).to_owned()));
         lines.push("Connection: close\r\n\r\n".to_owned());
         let request = format!("{}{body}", lines.join("\r\n"));
-        let mut socket = TcpStream::connect(&self.address).await.unwrap();
+        let mut socket = self.connect().await;
         socket.write_all(request.as_bytes()).await.unwrap();
         let mut answer = String::new();
         socket.read_to_string(&mut answer).await.unwrap();
@@ -134,7 +183,7 @@ impl Page {
     /// What the page reads with `token`: the status and the JSON.
     pub async fn get(&self, path: &str, token: &str) -> (u16, Value) {
         let answer = self
-            .own(&format!("GET /api/{path}"), &[&bearer(token)])
+            .own(&format!("GET /api/{path}"), &[&self.bearer(token)])
             .await;
         (answer.status, serde_json::from_str(&answer.body).unwrap())
     }
@@ -144,7 +193,7 @@ impl Page {
         let headers = [
             &format!("Host: {}", self.address),
             &format!("Origin: http://{}", self.address),
-            &bearer(token),
+            &self.bearer(token),
             &format!("Content-Length: {}", body.len()),
             kind,
         ];
@@ -159,8 +208,4 @@ impl Page {
         let answer = self.command(path, token, kind, &body).await;
         (answer.status, serde_json::from_str(&answer.body).unwrap())
     }
-}
-
-pub fn bearer(token: &str) -> String {
-    format!("Authorization: Bearer {token}")
 }

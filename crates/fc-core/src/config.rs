@@ -76,8 +76,10 @@ struct File {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
-    /// A loopback address: the page speaks plain HTTP.
-    pub listen: SocketAddr,
+    /// On both loopback addresses. The page speaks plain HTTP, so no other machine may
+    /// reach it. 0 lets the system pick one at each start.
+    #[serde(default)]
+    pub port: u16,
     /// The folder of the built page.
     pub dir: PathBuf,
 }
@@ -402,17 +404,6 @@ impl Config {
         if let Some(repo) = &file.factory_repo {
             crate::operator::repo_fault(repo)
                 .map_err(|why| ConfigError::Invalid(format!("factory_repo {why}")))?;
-        }
-        if file
-            .page
-            .as_ref()
-            .is_some_and(|page| !page.listen.ip().is_loopback())
-        {
-            return Err(ConfigError::Invalid(
-                "`listen` in [page] is not a loopback address, such as 127.0.0.1:7444. The page \
-                 speaks plain HTTP, so no other machine may reach it"
-                    .into(),
-            ));
         }
         let tiers = file
             .tiers
@@ -757,21 +748,14 @@ mod tests {
     #[test]
     fn the_page_is_off_unless_the_config_has_it() {
         assert_eq!(load(&format!("{BASE}{FAKE}")).page, None);
-        let page = |listen: &str| {
-            let page = format!("[page]\nlisten = \"{listen}\"\ndir = \"/p\"\n");
-            try_load(&format!("{BASE}{FAKE}{page}")).map(|config| config.page)
-        };
-        for listen in ["127.0.0.1:7444", "[::1]:7444"] {
+        for (line, port) in [("", 0), ("port = 7444\n", 7444)] {
             let expected = Page {
-                listen: listen.parse().unwrap(),
+                port,
                 dir: PathBuf::from("/p"),
             };
-            assert_eq!(page(listen).unwrap(), Some(expected));
+            let config = format!("{BASE}{FAKE}[page]\n{line}dir = \"/p\"\n");
+            assert_eq!(load(&config).page, Some(expected));
         }
-        assert!(matches!(
-            page("10.0.0.1:7444"),
-            Err(ConfigError::Invalid(_))
-        ));
     }
 
     #[test]
