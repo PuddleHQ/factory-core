@@ -1285,6 +1285,58 @@ async fn a_fetch_goes_on_when_a_run_moves_or_makes_its_ref_of_origin() {
     assert_eq!(collisions, "T-1\nT-2\n");
 }
 
+/// F5-J163. At the end of a fetch git reads the record of every worktree and every branch,
+/// and dies when one goes in between. Here a record that it reads is a pipe, so the fetch
+/// stands still there.
+#[tokio::test]
+async fn a_removal_takes_no_worktree_and_no_branch_while_a_fetch_reads_them() {
+    let rig = Rig::new();
+    let repo = rig.remote.display().to_string();
+    rig.place("T-1", 1, "").await;
+    let done = rig.place("T-2", 1, "").await.worktree;
+    let head = rig.push("main", "NEWS");
+    let common = rig.mirror().join("worktrees/a1/commondir");
+    let [aside, pipe] = ["aside", "pipe"].map(|name| rig.dir.path().join(name));
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    std::fs::rename(&common, &aside).unwrap();
+    std::fs::rename(&pipe, &common).unwrap();
+    let there = || {
+        let branch = ["rev-parse", "--verify", "-q", "refs/heads/task/T-2"];
+        [
+            git_ok(&rig.mirror(), &branch),
+            rig.mirror().join("worktrees/a11").exists(),
+        ]
+    };
+
+    let removal = async {
+        let opening = common.clone();
+        // Returns once git reads the pipe.
+        let open = move || std::fs::File::options().write(true).open(opening);
+        let mut to_git = tokio::task::spawn_blocking(open).await.unwrap().unwrap();
+        // Only that fetch has the pipe, and every other git reads the file.
+        std::fs::rename(&aside, &common).unwrap();
+        let mut removal = std::pin::pin!(remove(&rig.cfg, &repo, &done, "task/T-2"));
+        // As long as a removal that does not wait takes, and more.
+        let early = tokio::time::timeout(Duration::from_secs(2), &mut removal).await;
+        let there = there();
+        std::io::Write::write_all(&mut to_git, b"../..\n").unwrap();
+        drop(to_git);
+        let removed = match early {
+            Ok(removed) => removed,
+            Err(_) => removal.await,
+        };
+        (there, removed)
+    };
+    let ((there_meanwhile, removed), placed) = tokio::join!(removal, rig.place("T-3", 1, ""));
+
+    assert_eq!(there_meanwhile, [true, true]);
+    removed.unwrap();
+    assert_eq!(there(), [false, false]);
+    assert!(!done.exists());
+    assert_eq!(placed.base_sha, head);
+}
+
 /// A cleanup deletes the config of its branch, and git does not wait for the
 /// file. The cleanup hangs here where it deletes the branch.
 #[tokio::test]

@@ -1012,8 +1012,8 @@ branch, every other worktree of the mirror that holds it lets go of it, whicheve
   two jobs of one row have the same directory.
 - Of two attempts that are placed on one branch at once, the first gets it and the second is
   rejected.
-- A cleanup that comes meanwhile waits for the checkout, and not for the fetch before it. It deletes a
-  branch that no worktree holds, and between the detach and the checkout none does.
+- A cleanup that comes meanwhile waits for the end of the placement. It deletes a branch that no worktree
+  holds, and between the detach and the checkout none does.
 - A daemon that dies between the two leaves a detached worktree. The next placement does the same
   again.
 
@@ -1080,8 +1080,11 @@ window would wait for a person.
 one config and the refs of origin. A `git push -u` of a run writes both, and git fails when another
 git has the config file, or when a ref is not what it read before.
 
-- A placement and a cleanup take turns for the config, the worktrees and their branches. Neither waits
-  for a fetch.
+- **A placement and a cleanup take turns** (**judgment**, F5-J163). The cleanup waits for the fetch of the
+  placement too. At the end of a fetch git reads every worktree and every local branch of the mirror, and it
+  fails when one goes meanwhile. Other cleanups on the host wait behind that one, and no placement does: the
+  cleanup has no turn yet. A fetch that stands still is ended after 4 min (F5-J159), and one that moves has no
+  limit. The files of the worktree are deleted after the turn.
 - No lock of the daemon holds back a run. So a placement tries its write to the config, or its fetch,
   again when git says that the config is locked, or that a ref of origin was moved or made meanwhile.
   It does so up to 5 times, with 0.5 s between them, and the daemon's log has each.
@@ -3667,6 +3670,10 @@ The next eight are of 2026-12-23, for the `review` job.
 - **F5-J162** (2026-12-27): a placement compares the URL of the mirror's origin with that of its repo, and fails when
   they differ (§3.10). Rejected: a name that no two repos share. Every mirror of today would get a new name. A cleanup
   would not find the worktrees of the old one, and its commits that origin does not have would stay where nobody looks.
+- **F5-J163** (2026-12-27): a cleanup waits for a fetch in the same mirror (§3.10). It did not before, so that a
+  long fetch would hold up no cleanup. The fetch failed in 6 of 5,126 placements beside cleanups, with git 2.56.1.
+  Rejected: to try such a fetch again. Git has at least three texts for it, `failed to read .../commondir`,
+  `Invalid path` and `bad object refs/heads/...`, and the next git can have others.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and
