@@ -243,7 +243,7 @@ impl Walk {
                         && (of_it == id || until.is_some_and(|until| behind.contains(&until)))
                 });
                 let awaited = row.goal.and_then(|goal| self.awaited(goal));
-                let by_a_milestone = matches!(row.state, TaskState::Queued { .. })
+                let by_a_milestone = row.state.is_unstarted()
                     && awaited.is_some_and(|place| first.is_some_and(|first| first < place));
                 !self.is_over(row.task_id.0) && (by_a_task || by_a_need || by_a_milestone)
             });

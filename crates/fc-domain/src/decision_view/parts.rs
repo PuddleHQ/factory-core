@@ -4,14 +4,14 @@ use super::held::{drafts_after_holds, holds_in_words};
 use super::page::{IN_STATUS, Page, TEXT_MAX, TITLE_MAX};
 use crate::decision::{
     CarriedBy, Decision, DecisionOption, DecisionSource, DecisionState, DecisionSubject, Draft,
-    Entry, Grade, IrreversibleClass, Mark, NoOption, OptionRow, Person, Rating, RowGoal,
-    RulingSource, UndoPlan, Whose, listed, quoted, word,
+    Entry, Grade, IrreversibleClass, Mark, NoOption, OptionRow, Person, Rating, RulingSource,
+    UndoPlan, Whose, listed, quoted, word,
 };
-use crate::ids::{JudgmentId, OptionId, Timestamp};
+use crate::ids::{GoalId, JudgmentId, OptionId, Timestamp};
 use crate::model::{BlockedReason, DepCause, DropReason, TaskState};
 use crate::needs::Awaited;
 use crate::payload::{Agreement, Judged};
-use crate::rules::{gate, redesign};
+use crate::rules::{carry, gate, redesign};
 use crate::state::{Job, State, Task};
 use serde_json::Number;
 use std::collections::BTreeSet;
@@ -249,7 +249,7 @@ impl Page<'_> {
                 self.and_more(tasks.len());
             }
             Some(CarriedBy::WorkOnly) => self.say("  It started no new task."),
-            None => self.new_tasks(&option.rows),
+            None => self.new_tasks(decision, option),
         }
         let is_contradicted = self.how_to_undo(decision, draft_no, option);
         self.say(if is_contradicted {
@@ -340,14 +340,15 @@ impl Page<'_> {
         drafts.filter_map(found).collect()
     }
 
-    fn new_tasks(&mut self, rows: &[OptionRow]) {
+    fn new_tasks(&mut self, decision: &Decision, option: &DecisionOption) {
+        let rows = &option.rows;
         if rows.is_empty() {
             self.say("  It starts no new task.");
             return;
         }
         self.say("  New tasks that it starts:");
         if self.as_posted {
-            self.rows_in_full(rows);
+            self.rows_in_full(rows, &carry::goals(self.state, decision, option));
             return;
         }
         let rest = self.rest.clone();
@@ -357,13 +358,11 @@ impl Page<'_> {
         self.and_more(rows.len());
     }
 
-    fn rows_in_full(&mut self, rows: &[OptionRow]) {
-        for row in rows {
+    /// `goals` has the goal that each row gets, which can be another one than the draft names.
+    fn rows_in_full(&mut self, rows: &[OptionRow], goals: &[Option<GoalId>]) {
+        for (row, goal) in rows.iter().zip(goals) {
             self.quote(&row.name);
-            let goal = match &row.goal {
-                RowGoal::Maintenance => "maintenance".to_owned(),
-                RowGoal::Goal(goal) => goal.clone(),
-            };
+            let goal = goal.map_or_else(|| "maintenance".to_owned(), |goal| goal.to_string());
             let tags = row.required_tags.iter().map(ToString::to_string).collect();
             for (what, list) in [
                 ("Its key in this draft", vec![row.key.clone()]),
@@ -452,7 +451,8 @@ impl Page<'_> {
         }
         if self.as_posted && !plan.rows.is_empty() {
             self.say("  tasks that do it:");
-            self.rows_in_full(&plan.rows);
+            // An undo has no goal (F2-J179).
+            self.rows_in_full(&plan.rows, &vec![None; plan.rows.len()]);
         } else {
             let names: Vec<String> = plan.rows.iter().map(|row| row.name.clone()).collect();
             self.quoted_list("  tasks that do it", &names);

@@ -3,7 +3,8 @@
 use super::replace::Old;
 use super::{Batch, redesign, undo};
 use crate::decision::{
-    CarriedBy, Decision, DecisionSource, DecisionSubject, OptionRow, RowGoal, Ruling,
+    CarriedBy, Decision, DecisionOption, DecisionSource, DecisionSubject, OptionRow, RowGoal,
+    Ruling,
 };
 use crate::event::EventBody;
 use crate::ids::{GoalId, ItemId, Tags, TaskId};
@@ -68,6 +69,29 @@ pub(crate) fn rulings(state: &State) -> Batch {
     out
 }
 
+/// The goal of each row of the option: that of the task which was made of it, or the one that
+/// it would get now.
+pub(crate) fn goals(
+    state: &State,
+    decision: &Decision,
+    option: &DecisionOption,
+) -> Vec<Option<GoalId>> {
+    let replaced = decision.replaced.iter().map(|old| &old.ruling);
+    let mut rulings = decision.ruling.iter().chain(replaced);
+    // A draft from before the ruling can have other rows under the same id.
+    let made = rulings
+        .find(|ruling| ruling.option_id == option.id && entries(decision, ruling) == option.rows);
+    let made = made.map_or(&[][..], Ruling::tasks);
+    let goals = option.rows.iter().enumerate().map(|(place, entry)| {
+        let task = made.get(place).and_then(|id| state.tasks.get(id));
+        task.map_or_else(
+            || goal_and_items(state, decision, entry).0,
+            |task| task.goal,
+        )
+    });
+    goals.collect()
+}
+
 fn entries<'s>(decision: &'s Decision, ruling: &Ruling) -> &'s [OptionRow] {
     let draft = decision.drafts.get(&ruling.draft_no);
     let option = draft.and_then(|draft| draft.entry.option(&ruling.option_id));
@@ -89,7 +113,8 @@ fn original<'s>(state: &'s State, decision: &Decision) -> Option<&'s Task> {
 /// The goal that the row of the entry links: that of the original, or else the one that the
 /// entry names. It is maintenance when that goal takes no tasks, when it is of another repo and
 /// when nobody made it (F11-J39). In the goal of the subject the row covers what the subject
-/// covers, so nobody plans those items a second time.
+/// covers, so nobody plans those items a second time. One that only finds something out
+/// delivers none of them.
 fn goal_and_items(
     state: &State,
     decision: &Decision,
@@ -107,6 +132,7 @@ fn goal_and_items(
         None => named(),
     };
     let same = subject(state, decision).filter(|it| goal.is_some() && it.goal == goal);
+    let same = same.filter(|_| entry.kind != TaskKind::Research);
     (goal, same.map_or_else(Vec::new, |it| it.covers.clone()))
 }
 

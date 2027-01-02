@@ -140,6 +140,14 @@ fn a_decision_about_a_goal_waits_for_no_task_of_a_later_milestone() {
     for until in [4, 5] {
         assert_eq!(sim.state.admit(&defer("D-1", until)), Ok(()), "T-{until}");
     }
+    let paused = TaskState::Paused {
+        reason: "look first".into(),
+    };
+    let reason = BlockedReason::RelaunchCap;
+    for state in [paused, TaskState::Blocked { reason }] {
+        put(&mut sim, 2, state);
+        is_refused(&sim, 2, &never(2, 2, 1, "D-1"));
+    }
 }
 
 /// Nothing of M-1 waits for D-1 until T-3 does.
@@ -321,11 +329,23 @@ fn a_hold_ends_when_its_task_comes_to_wait_for_a_milestone_behind_the_decision()
         reason: DropReason::DuplicateOf { task_id: TaskId(3) },
     };
     let duplicate = changed(2, queued(None), duplicate, TransitionCause::Hold);
-    for (about, of_goal, then) in [
-        (Some(1), Some(4), to_m2),
-        (None, Some(2), needs_it),
-        (Some(1), Some(4), duplicate),
+    let finished = TaskState::Done {
+        finished_by: Some(TaskId(3)),
+    };
+    let finished = changed(2, queued(None), finished, TransitionCause::Hold);
+    let itself = "T-2 came to wait";
+    let next = "T-3, which goes on with its work, waits";
+    for (about, of_goal, then, who) in [
+        (Some(1), Some(4), to_m2, itself),
+        (None, Some(2), needs_it, itself),
+        (Some(1), Some(4), duplicate, next),
+        (Some(1), Some(4), finished, next),
     ] {
+        let why = format!(
+            "D-1 waited for T-2 first, and {who} for D-1 itself: it waits for M-2. M-2 starts \
+             after M-1, and that cannot be done before D-1 has an answer. So D-1 is open again, \
+             with no new draft.\n"
+        );
         let mut sim = board();
         sim.input(EventBody::GoalCreated(goal(4, 1, &["it works"])));
         add(&mut sim, row(1, Some(1), &[], &[]));
@@ -341,25 +361,28 @@ fn a_hold_ends_when_its_task_comes_to_wait_for_a_milestone_behind_the_decision()
         assert_eq!(state_of(&sim, "D-1"), DecisionState::Open);
         assert_eq!(sim.state.decisions[&"D-1".into()].drafts_ordered, 1);
         let page = page(&sim);
-        let why = "D-1 waited for T-2 first, and T-2 came to wait for D-1 itself";
-        assert!(page.contains(why), "{page}");
+        assert!(page.contains(&why), "{page}");
         assert_eq!(fold(&sim.log), sim.state);
     }
 }
 
+/// T-2 left its work to T-3 of GL-2. Once the wait is over, the page names nobody who waits.
 #[test]
-fn the_page_says_which_milestone_ended_the_wait() {
+fn the_page_names_no_task_that_waits_when_the_one_with_the_work_has_ended() {
     let mut sim = board();
+    add(&mut sim, row(1, Some(1), &[], &["D-1"]));
     ask(&mut sim, "D-1", None);
-    add(&mut sim, row(2, Some(2), &[], &[]));
+    add(&mut sim, row(2, None, &[], &[]));
+    add(&mut sim, row(3, Some(2), &[], &[]));
     hold(&mut sim, "D-1", 2);
-    add(&mut sim, row(3, Some(1), &[], &["D-1"]));
+    let finished_by = Some(TaskId(3));
+    put(&mut sim, 2, TaskState::Done { finished_by });
+    put(&mut sim, 3, DONE);
 
     let page = page(&sim);
 
-    let why = "D-1 waited for T-2 first, and T-2 came to wait for D-1 itself: it waits for M-2. \
-               M-2 starts after M-1, and that cannot be done before D-1 has an answer. So D-1 is \
-               open again, with no new draft.\n";
+    let why = "D-1 waited for T-2 first, and its work came to wait for D-1 itself. So D-1 is open \
+               again, with no new draft.\n";
     assert!(page.contains(why), "{page}");
 }
 

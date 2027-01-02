@@ -109,7 +109,17 @@ impl Page<'_> {
             }
             _ if !is_as_it_was_left => return,
             (ReleaseOutcome::Cycle, _) => {
-                let why = match self.state.behind(task_id, id) {
+                // The hold ended at the task that has the work now.
+                let last = self.state.last_successor(task_id).unwrap_or(task_id);
+                let behind = self.state.behind(last, id);
+                let who = if last == task_id {
+                    format!("{task_id} came to wait")
+                } else if behind.is_some() {
+                    format!("{last}, which goes on with its work, waits")
+                } else {
+                    "its work came to wait".to_owned()
+                };
+                let why = match behind {
                     Some(Behind::Milestone(never)) => format!(
                         ": it waits for {}. {}",
                         never.milestone.milestone_id,
@@ -118,8 +128,8 @@ impl Page<'_> {
                     Some(Behind::Itself) | None => String::new(),
                 };
                 format!(
-                    "{id} waited for {task_id} first, and {task_id} came to wait for {id} \
-                     itself{why}. So {id} is open again, with no new draft."
+                    "{id} waited for {task_id} first, and {who} for {id} itself{why}. So {id} is \
+                     open again, with no new draft."
                 )
             }
             (ReleaseOutcome::RulingReplaced, _) => format!(

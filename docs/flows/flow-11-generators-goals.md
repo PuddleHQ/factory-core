@@ -645,7 +645,7 @@ judge them done.
 | the exit check ([§6.1](#61-states), [§7](#7-exit-check)) | the close, and fault rows, which link no goal | does not start while the goal waits. A goal that comes to wait while it is `closing` goes back to `open`, and no result is applied (§6.1) |
 | `survey` ([§3.1](#31-planner-tier-complex)) | proposed goals, as items. No row | the core refuses `tasks[]` in its result. Its items follow [§5.2](#52-items), so one that covers a decision waits |
 | **Not planned** | | |
-| a ruling ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)), also of a redesign | the option's rows | `needs` on the decision, the `needs` and the `covers` of its subject row, and the fields of §1.4. So an item whose row was redesigned stays covered, and no `decompose` starts for it |
+| a ruling ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)), also of a redesign | the option's rows | `needs` on the decision, the `needs` of its subject row and, but for a `research` row, its `covers`, and the fields of §1.4. So an item whose row was redesigned stays covered, and no `decompose` starts for it |
 | `follow_ups[]` and `finished_by` | a follow-up | the `needs` and the rulings of the row it comes from |
 | a copy ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row)) | one row | the `needs` and the `covers` of its original. It is `paused` if the original was. It is `blocked` only for a redesign decision about the original that is still open, and `queued` otherwise |
 | a revert row (flow 2 §7.1) | work that undoes | none. It builds nothing new, and it must not wait for the ruling that it undoes |
@@ -682,8 +682,9 @@ an `answered` decision.
   what a planned row needs, and which items nobody covers. The planner, the goal rule and the exit check are to
   ask these functions.
 - **Each line of the table that is not planned.** The rows of a ruling go to the goal that the entry names, and they
-  cover the items of the subject when they are in the same goal (**judgment**, F11-J43). A copy covers what its
-  original covers. A row that a run leaves behind, a fix row and a research row are of the goal and cover nothing,
+  cover the items of the subject when they are in the same goal. One of the kind `research` covers nothing, because it
+  delivers no code (**judgment**, F11-J43). A copy covers what its
+  original covers. A row that a run leaves behind, a fix row and the research row of a steer are of the goal and cover nothing,
   because the row that they come from still does. An undo has no goal (F2-J179).
 - **`fault_of`** goes with the work, as `needs` do (**judgment**, F11-J44).
 
@@ -1121,7 +1122,9 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
 - **F11-J43** (2026-12-27, ends the interim of F11-J39): a row of a ruling links the goal that its entry names, if that goal is
   `open` and of the repo of the decision. Any other name means maintenance, and refuses nothing. The rows of a redesign stay
   in the goal of the original, whatever the entry says (J10). A row covers the items of the subject only when it is in the
-  same goal, because the ids of criteria are counted in each goal.
+  same goal, because the ids of criteria are counted in each goal. A `research` row covers nothing. It only finds something
+  out, and an item that nobody builds has to come back to the planner. The page of a draft prints the goal that each row gets,
+  and not the name that the drafter wrote.
 - **F11-J44** (2026-12-27): `fault_of` goes on to a copy, to the rows of a redesign, to a follow-up and to the row that waits for an
   answer, because these go on with the repair. The rows of another question do not get it. Rejected: `fault_of` on the first
   row alone, because nobody could then see that the fault is still open in another row.

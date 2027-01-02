@@ -757,7 +757,7 @@ or `withdrawn` from its closing event, with no `decision.carried`.
   J32 refuses a row on a closed goal. Rows of a redesign take the original's
   priority, goal and milestone (confirmed, J10).
 - **`covers`, from its subject.** If the decision is about a task, a row that links the
-  task's goal takes that task's `covers`. If it is a goal redesign, the row covers every
+  task's goal takes that task's `covers`, unless it is a `research` row, which delivers no code. If it is a goal redesign, the row covers every
   item that the goal had when the draft that is applied was ordered, except one that a
   planner result named in `already_met`. An item that was added after that is not covered,
   because the option never saw it, and it gets its own `decompose`. Every other carried

@@ -1,6 +1,10 @@
 //! Flow 11 §6.3: every way in which a row of a goal is made gives it the goal and the items that
 //! the table says, and a goal knows which decisions are about it. No command makes a goal yet, so
 //! the tests give the events.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test support: a panic is how a test fails"
+)]
 
 mod common;
 use common::decisions::*;
@@ -8,6 +12,7 @@ use common::goals::*;
 use common::replaced::*;
 use common::*;
 use fc_domain::decision::*;
+use fc_domain::decision_view::{Line, Reader};
 use fc_domain::model::*;
 use fc_domain::payload::*;
 use fc_domain::state::Refused;
@@ -173,6 +178,109 @@ fn the_rows_of_a_redesign_cover_what_the_original_covers() {
     }
 }
 
+/// Research delivers no code. T-1 went with a replaced option, so nobody builds its items.
+#[test]
+fn a_research_row_of_an_answer_covers_nothing() {
+    let mut sim = goals();
+    add(&mut sim, covering(1, &[]));
+    raise(&mut sim, question("D-1"));
+    let gone = replaced("D-7");
+    let from = sim.task_state(1);
+    sim.input(changed(1, from, gone, TransitionCause::RulingReplaced));
+    let mut looks = naming("GL-1");
+    looks["kind"] = json!("research");
+
+    let made = answer_with(&mut sim, "D-1", &[looks]);
+
+    assert_eq!(linked(&made), [(Some(GoalId(1)), vec![])]);
+    let all = items(&["a1", "a2", "a3"]);
+    assert_eq!(sim.state.uncovered(GoalId(1)), all);
+}
+
+/// The goals of the rows of the options, and of the undo, on the page of draft 1.
+fn goals_on_the_page(sim: &Sim) -> Vec<String> {
+    let reader = Reader {
+        person: Person::User,
+        time: |at| at.0.to_string(),
+        defaults_apply: false,
+    };
+    let page = sim.state.draft_page(&"D-1".into(), 1, reader).unwrap();
+    let goals = page.windows(2).filter_map(|pair| match pair {
+        [Line::Core(text), Line::Quote(goal)] if text == "    Its goal:" => Some(goal.clone()),
+        _ => None,
+    });
+    goals.collect()
+}
+
+/// Before the answer it is what the row would get, and after it what its task got. Option B
+/// has the same rows, and nobody chooses it.
+#[test]
+fn the_page_of_a_draft_has_the_goal_that_a_row_gets() {
+    let named = ["GL-1", "GL-2", "GL-9", "the pricing goal", "maintenance"];
+    let rows = named.map(naming);
+    for (asked, expected) in [
+        (
+            question("D-1"),
+            ["GL-1", "GL-2", "maintenance", "maintenance", "maintenance"],
+        ),
+        (redesign("D-1"), ["GL-1"; 5]),
+    ] {
+        let start = || {
+            let mut sim = goals();
+            add(&mut sim, covering(1, &[]));
+            raise(&mut sim, asked.clone());
+            let options = [option_with_rows("A", &rows), option_with_rows("B", &rows)];
+            sim.input(drafted("D-1", 1, &options));
+            sim
+        };
+        let (mut sim, mut unanswered) = (start(), start());
+        assert_eq!(goals_on_the_page(&sim), [expected, expected].concat());
+
+        sim.input(answered("D-1", 1, "A", Person::User));
+        for sim in [&mut sim, &mut unanswered] {
+            sim.input(goal_withdrawn(1));
+        }
+
+        let later = expected.map(|goal| if goal == "GL-1" { "maintenance" } else { goal });
+        assert_eq!(goals_on_the_page(&sim), [expected, later].concat());
+        assert_eq!(goals_on_the_page(&unanswered), [later, later].concat());
+    }
+}
+
+/// Draft 2 has another row in option A, and that one is applied.
+#[test]
+fn a_draft_from_before_the_ruling_has_the_goals_of_its_own_rows() {
+    let mut sim = goals();
+    raise(&mut sim, question("D-1"));
+    for (draft_no, named) in [(1, "GL-1"), (2, "GL-2")] {
+        if draft_no == 2 {
+            sim.input(EventBody::DecisionRedraftRequested(DecisionRedraft {
+                decision_id: "D-1".into(),
+                by: Person::User,
+            }));
+        }
+        let options = [option_with_rows("A", &[naming(named)]), option("B", "easy")];
+        sim.input(drafted("D-1", draft_no, &options));
+    }
+
+    let made = created(&sim.input(answered("D-1", 2, "A", Person::User)));
+
+    assert_eq!(linked(&made), [(Some(GoalId(2)), vec![])]);
+    assert_eq!(goals_on_the_page(&sim), ["GL-1"]);
+}
+
+/// T-1 of option A is in GL-1, which goes after option B replaced it.
+#[test]
+fn the_page_keeps_the_goal_that_a_row_of_a_replaced_option_got() {
+    let mut sim = goals();
+    sim.defaults_apply = true;
+    default_a(&mut sim, "D-1", &[naming("GL-1")], &json!({}), &[row("b1")]);
+    answer_b(&mut sim, "D-1");
+    sim.input(goal_withdrawn(1));
+
+    assert_eq!(goals_on_the_page(&sim), ["GL-1", "maintenance"]);
+}
+
 /// Flow 11 §7.1. The rows go on with the repair of the fault.
 #[test]
 fn work_that_goes_on_still_names_the_goal_of_its_fault() {
@@ -259,24 +367,47 @@ fn a_row_that_a_run_leaves_behind_is_of_the_goal_and_covers_nothing() {
     }
 }
 
-#[test]
-fn the_research_row_of_a_steer_is_of_the_goal_and_covers_nothing() {
-    let mut sim = goals();
-    add(&mut sim, covering(1, &[]));
-    raise(&mut sim, question("D-1"));
+/// D-1 came up in T-1, and the driver proposes something else.
+fn steered(sim: &mut Sim) -> Vec<TaskCreated> {
+    raise(sim, question("D-1"));
     sim.input(drafted(
         "D-1",
         1,
         &[option("A", "easy"), option("B", "easy")],
     ));
-
-    let made = created(&sim.input(EventBody::DecisionSteered(DecisionSteered {
+    created(&sim.input(EventBody::DecisionSteered(DecisionSteered {
         decision_id: "D-1".into(),
         proposal: words("why not a database?"),
         by: Person::Driver,
-    })));
+    })))
+}
+
+#[test]
+fn the_research_row_of_a_steer_is_of_the_goal_and_covers_nothing() {
+    let mut sim = goals();
+    add(&mut sim, covering(1, &[]));
+
+    let made = steered(&mut sim);
 
     assert_eq!(linked(&made), [(Some(GoalId(1)), vec![])]);
+}
+
+/// It only reads, so it repairs no fault.
+#[test]
+fn the_research_row_of_a_steer_repairs_no_fault() {
+    let mut sim = goals();
+    add(
+        &mut sim,
+        TaskCreated {
+            fault_of: Some(GoalId(2)),
+            ..without_area(1)
+        },
+    );
+
+    let made = steered(&mut sim);
+
+    let faults: Vec<_> = made.iter().map(|row| row.fault_of).collect();
+    assert_eq!(faults, [None]);
 }
 
 /// T-1 did its work with option A, and T-2 is a row of that option. The undo T-3 builds nothing
