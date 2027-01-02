@@ -134,47 +134,73 @@ impl<'s> Old<'s> {
     /// The rows whose copies do the work of `row` once more. The work can have gone on in
     /// other rows, and only the last of them say whether it still stands. For each one that
     /// is undone it is the last row on the way there that no old option made.
-    ///
-    /// Whoever dropped the last one gave the work up. That is no word on what had merged by
-    /// then, of that row or of one before it: it is in the product until the undo takes it.
-    /// Then the copy is that of the row whose work merged, or of the last copy of the work.
     fn to_do_again(&self, row: &'s Task) -> Vec<TaskId> {
-        let mut again = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut open = vec![(row.task_id, None, None)];
-        while let Some((at, before, merged)) = open.pop() {
-            // Two tasks can each have ended as a duplicate of the other.
-            let Some(at) = self.state.tasks.get(&at).filter(|_| seen.insert(at)) else {
-                continue;
-            };
-            let asked: Vec<&Task> = self.state.asked_before(at).collect();
-            let wanted = self.last_wanted(at).filter(|it| it.fix_of.is_none());
-            let wanted = wanted.or(before);
-            // The work of a repair goes with the pull request that it repairs.
-            let repaired = at.fix_of.as_ref();
-            let repaired = repaired.and_then(|fix| self.state.tasks.get(&fix.task_id));
-            let worker = repaired.unwrap_or(at);
-            let is_undone = self.replaced.has(worker);
-            let has_merged = is_undone && self.state.merge_that_stays(worker).is_some();
-            let merged = if has_merged { wanted } else { merged };
-            let lost = if undo::is_dropped(worker) {
-                merged
-            } else {
-                wanted.filter(|_| is_undone)
-            };
-            if let Some(copy) = asked.iter().find_map(|it| self.state.any_copy(it)) {
-                let has_it = |it: &Task| asked.iter().any(|row| row.task_id == it.task_id);
-                let nearest = self.last_wanted(copy);
-                let merged = merged.map(|it| nearest.filter(|_| has_it(it)).unwrap_or(it));
-                open.push((copy.task_id, wanted, merged));
-                continue;
-            }
-            match self.next(at) {
-                Some(next) => open.extend(next.into_iter().map(|it| (it, wanted, merged))),
-                None => again.extend(lost.map(|it| it.task_id)),
-            }
+        let again = self.follow(row, None, &mut BTreeSet::new());
+        again.unwrap_or_default()
+    }
+
+    /// `None` when a person dropped each row that the work of `at` went on in, and none of it
+    /// had merged. A drop ends a row, and not its work: another row can have that, and what
+    /// merged is in the product until the undo takes it. Then the copy is that of the row
+    /// whose work merged, or of the last copy of it.
+    fn follow(
+        &self,
+        at: &'s Task,
+        before: Option<&'s Task>,
+        way: &mut BTreeSet<TaskId>,
+    ) -> Option<Vec<TaskId>> {
+        // Two tasks can each have ended as a duplicate of the other.
+        if !way.insert(at.task_id) {
+            return Some(Vec::new());
         }
-        again
+        let wanted = self.last_wanted(at).filter(|it| it.fix_of.is_none());
+        let wanted = wanted.or(before);
+        // The work of a repair goes with the pull request that it repairs.
+        let repaired = at.fix_of.as_ref();
+        let repaired = repaired.and_then(|fix| self.state.tasks.get(&fix.task_id));
+        let worker = repaired.unwrap_or(at);
+        let is_undone = self.replaced.has(worker);
+        let copy = self.copy_of_work(at).map(|copy| vec![copy.task_id]);
+        let found = if let Some(next) = copy.or_else(|| self.next(at)) {
+            let next = next.iter().filter_map(|it| self.state.tasks.get(it));
+            let ends: Vec<_> = next.map(|it| self.follow(it, wanted, way)).collect();
+            let has_one = ends.is_empty() || ends.iter().any(Option::is_some);
+            has_one.then(|| ends.into_iter().flatten().flatten().collect())
+        } else if undo::is_dropped(worker) {
+            None
+        } else {
+            let row = wanted.filter(|_| is_undone);
+            Some(row.map(|it| it.task_id).into_iter().collect())
+        };
+        way.remove(&at.task_id);
+        if found.is_some() {
+            return found;
+        }
+        let has_merged = |it: &Task| self.state.merge_that_stays(it).is_some();
+        // What a row merged before it left the rest to others is only a part.
+        if undo::is_dropped(worker) && !is_undone && has_merged(worker) {
+            return Some(Vec::new());
+        }
+        let mut rows = iter::once(worker).chain(self.state.asked_before(at));
+        let taken = rows.find(|it| self.replaced.has(it) && has_merged(it))?;
+        let own = self.last_wanted(taken).filter(|_| at.fix_of.is_none());
+        let row = own.or(before).map(|it| self.newest(it).task_id);
+        Some(row.into_iter().collect())
+    }
+
+    /// The copy of the row, or of one before it that asked a question.
+    fn copy_of_work(&self, row: &'s Task) -> Option<&'s Task> {
+        let mut asked = self.state.asked_before(row);
+        asked.find_map(|it| self.state.copy(it))
+    }
+
+    /// The last copy of the work of `row` that no old option made, or `row`.
+    fn newest(&self, row: &'s Task) -> &'s Task {
+        let copy = |it: &&'s Task| {
+            let copy = self.copy_of_work(it);
+            copy.filter(|copy| !self.is_made_for_an_old_one(copy))
+        };
+        iter::successors(Some(row), copy).last().unwrap_or(row)
     }
 
     /// Where the work of a row without a copy went: to the rows of the option after a

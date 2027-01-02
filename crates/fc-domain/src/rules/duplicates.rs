@@ -156,17 +156,28 @@ impl<'s> End<'s> {
     }
 
     /// `row`, and every task that its work went to, over any number of steps. The work of a repair
-    /// is that of the row whose pull request it repairs: that one goes on without the repair.
+    /// is that of the row whose pull request it repairs: that one goes on without the repair. The
+    /// work of a copy is that of its original, which can have merged it. One that worked for an old
+    /// option did other work.
     fn had_the_work_of(&self, state: &'s State, row: &'s Task) -> Vec<&'s Task> {
         let mut had_it = vec![row];
         let mut seen = BTreeSet::from([row.task_id]);
         let mut at = 0;
         while let Some(task) = had_it.get(at).copied() {
-            // The copy of a duplicate has its work, and not the task that it names.
-            let to = state.successors(task).map(|(to, _)| to);
+            // The copy of a duplicate has its work, and not the task that it names. What a person
+            // gave up goes to a copy only, and not to the option that applies now.
+            let reason = DropReason::User;
+            let to = if task.state == (TaskState::Dropped { reason }) {
+                state.copy(task).map(|copy| vec![copy.task_id])
+            } else {
+                state.successors(task).map(|(to, _)| to)
+            };
             let to = to.unwrap_or_else(|| self.duplicate_of(task).into_iter().collect());
             let owner = task.fix_of.as_ref().map(|fix| fix.task_id);
+            let original = task.copy_of.and_then(|of| state.tasks.get(&of));
+            let original = original.filter(|it| !state.is_of_a_replaced_ruling(it));
             let to = to.into_iter().chain(owner);
+            let to = to.chain(original.map(|it| it.task_id));
             let new = to.filter(|to| seen.insert(*to));
             had_it.extend(new.filter_map(|to| state.tasks.get(&to)));
             at += 1;

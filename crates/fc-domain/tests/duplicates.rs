@@ -516,6 +516,88 @@ fn the_drop_of_a_copy_names_the_rows_behind_its_original() {
     }
 }
 
+/// T-2 merged, and ended as a duplicate of T-1, which was for option A of D-1. T-3 ended as one of
+/// T-2. A person drops the copy T-5 of T-2, because the work is in the product by that merge.
+#[test]
+fn no_alert_tells_of_a_dropped_copy_when_the_merge_of_its_original_stays() {
+    let mut sim = with_default(&[row("r1")], &[]);
+    sim.start(sim.current(1));
+    for n in [2, 3] {
+        add(&mut sim, without_area(n));
+    }
+    open_pr(&mut sim, 2, 8, HEAD);
+    show_closed(&mut sim, 8);
+    show_open(&mut sim, 8);
+    show_merged(&mut sim, 8);
+    ends_as_a_duplicate(&mut sim, 3, 2);
+    ends_as_a_duplicate(&mut sim, 2, 1);
+    assert_eq!(copies(&answer_b(&mut sim, "D-1")), [(5, 2)]);
+
+    drop_it(&mut sim, 5);
+
+    assert_eq!(ever_told(&sim), []);
+}
+
+/// T-2 merged, and ended as a duplicate of T-1, which was for option A of D-1. A person drops the
+/// copy T-4 of T-2, and T-5 ends as a duplicate of T-4. The merge of T-2 has that work too.
+#[test]
+fn no_alert_tells_of_a_duplicate_of_a_dropped_copy_when_the_merge_of_the_original_stays() {
+    let mut sim = with_default(&[row("r1")], &[]);
+    sim.start(sim.current(1));
+    add(&mut sim, without_area(2));
+    open_pr(&mut sim, 2, 8, HEAD);
+    show_closed(&mut sim, 8);
+    show_open(&mut sim, 8);
+    show_merged(&mut sim, 8);
+    ends_as_a_duplicate(&mut sim, 2, 1);
+    assert_eq!(copies(&answer_b(&mut sim, "D-1")), [(4, 2)]);
+    drop_it(&mut sim, 4);
+    add(&mut sim, without_area(5));
+
+    ends_as_a_duplicate(&mut sim, 5, 4);
+
+    assert_eq!(ever_told(&sim), []);
+}
+
+/// T-1 ran with option A of D-1, and merged too late for the undo T-2. T-4 ends as a duplicate of
+/// the copy T-3, which was to do that work with option B, and which a person dropped.
+#[test]
+fn an_alert_tells_of_a_duplicate_of_a_dropped_copy_whose_original_worked_for_an_old_option() {
+    let mut sim = with_default(&[], &[]);
+    add(&mut sim, needing(1, &["D-1"]));
+    open_pr(&mut sim, 1, 7, HEAD);
+    assert_eq!(copies(&answer_b(&mut sim, "D-1")), [(3, 1)]);
+    show_closed(&mut sim, 7);
+    assert_eq!(sim.task_state(2), TaskState::Running);
+    show_open(&mut sim, 7);
+    show_merged(&mut sim, 7);
+    drop_it(&mut sim, 3);
+    add(&mut sim, without_area(4));
+
+    ends_as_a_duplicate(&mut sim, 4, 3);
+
+    assert_eq!(ever_told(&sim), [on(4)]);
+}
+
+/// T-2 ended as a duplicate of T-1, which a person dropped. An alert told of that. T-4 is for the
+/// option after that of T-1, and never had the work that the person gave up.
+#[test]
+fn the_drop_of_a_task_of_the_next_option_does_not_tell_of_the_same_loss_again() {
+    let mut sim = with_default(&[row("r1")], &[row("b1")]);
+    sim.start(sim.current(1));
+    add(&mut sim, without_area(2));
+    ends_as_a_duplicate(&mut sim, 2, 1);
+    sim.input(stop(StopScope::Hard));
+    sim.input(death(sim.current(1), Cause::HostLost));
+    drop_it(&mut sim, 1);
+    assert_eq!(ever_told(&sim), [on(1)]);
+    answer_b(&mut sim, "D-1");
+
+    drop_it(&mut sim, 4);
+
+    assert_eq!(ever_told(&sim), [on(1)]);
+}
+
 /// The core makes no task that came out of itself. The search for the tasks before T-3 ends all
 /// the same.
 #[test]

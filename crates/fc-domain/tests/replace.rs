@@ -1062,6 +1062,137 @@ fn what_merged_is_copied_again_after_a_person_dropped_the_copy() {
     assert_eq!(copies(&answer_b(&mut sim, "D-3")), [(8, 6)]);
 }
 
+/// Pull request `number` of T-`n` merges after somebody closed it and opened it again, so T-`n`
+/// goes on.
+fn merges_a_part(sim: &mut Sim, n: u64, number: u64) {
+    open_pr(sim, n, number, HEAD);
+    show_closed(sim, number);
+    show_open(sim, number);
+    show_merged(sim, number);
+}
+
+/// T-1 merged for option A and ended as a duplicate of T-2. A person dropped T-2, whose own merge
+/// stays in the product. That one has the work of both.
+#[test]
+fn a_duplicate_of_a_dropped_task_whose_merge_stays_is_not_copied() {
+    for has_merged in [false, true] {
+        let mut sim = with_default(&[], &[]);
+        add(&mut sim, needing(1, &["D-1"]));
+        add(&mut sim, without_area(2));
+        merges_a_part(&mut sim, 1, 7);
+        if has_merged {
+            merges_a_part(&mut sim, 2, 8);
+        }
+        ends_as_a_duplicate(&mut sim, 1, 2);
+        sim.input(red::stop(StopScope::Hard));
+        sim.input(death(sim.current(2), Cause::HostLost));
+        sim.input(drop_task(2));
+
+        let decisions = answer_b(&mut sim, "D-1");
+
+        let again: &[(u64, u64)] = if has_merged { &[] } else { &[(4, 1)] };
+        assert_eq!(copies(&decisions), again);
+    }
+}
+
+/// T-1 merged for option A and ended as a duplicate of T-2. T-2 merged only a part, and left the
+/// rest to T-3 after a question. A person dropped T-3, so nobody does what T-1 had done.
+#[test]
+fn a_duplicate_of_a_task_that_merged_only_a_part_is_copied() {
+    let mut sim = with_default(&[], &[]);
+    add(&mut sim, needing(1, &["D-1"]));
+    add(&mut sim, without_area(2));
+    merges_a_part(&mut sim, 1, 7);
+    merges_a_part(&mut sim, 2, 8);
+    ends_as_a_duplicate(&mut sim, 1, 2);
+    sim.input(from_nobody("D-9"));
+    assert_eq!(goes_on_with(&mut sim, 2, "D-9"), 3);
+    sim.input(drop_task(3));
+
+    let decisions = answer_b(&mut sim, "D-1");
+
+    assert_eq!(copies(&decisions), [(5, 1)]);
+}
+
+/// T-1 merged a part for option A, and left the rest to T-2 after a question. A person dropped T-2,
+/// and then T-3 ended as its duplicate. The undo takes the part of T-1 back, so T-3 is copied.
+#[test]
+fn a_duplicate_is_copied_when_what_merged_before_the_question_is_taken_back() {
+    let mut sim = with_default(&[row("r1")], &[]);
+    merges_a_part(&mut sim, 1, 7);
+    sim.input(from_nobody("D-9"));
+    assert_eq!(goes_on_with(&mut sim, 1, "D-9"), 2);
+    sim.input(drop_task(2));
+    add(&mut sim, without_area(3));
+    ends_as_a_duplicate(&mut sim, 3, 2);
+
+    let decisions = answer_b(&mut sim, "D-1");
+
+    assert_eq!(copies(&decisions), [(5, 3)]);
+}
+
+/// T-1 merged a part for option A, and D-9 split its work between T-2 and T-3. T-2 ran with A too.
+/// A person dropped T-3, so T-2 has the work, and its copy. When both are dropped, only the merge
+/// of T-1 had any.
+#[test]
+fn a_part_that_merged_before_a_redesign_is_copied_only_when_each_task_of_it_was_dropped() {
+    for is_each in [false, true] {
+        let mut sim = with_default(&[], &[]);
+        add(&mut sim, needing(1, &["D-1"]));
+        merges_a_part(&mut sim, 1, 7);
+        asks_for_a_redesign(&mut sim, "D-9", 1, 8);
+        let parts = [row("r1"), entry_row("r2", &["r1"])];
+        redesigned(&mut sim, "D-9", (1, 8), &parts, &[]);
+        assert_eq!(sim.task_state(2), TaskState::Running);
+        sim.input(drop_task(3));
+        if is_each {
+            sim.input(red::stop(StopScope::Hard));
+            sim.input(death(sim.current(2), Cause::HostLost));
+            sim.input(drop_task(2));
+        }
+
+        let decisions = answer_b(&mut sim, "D-1");
+
+        let again = if is_each { (5, 1) } else { (5, 2) };
+        assert_eq!(copies(&decisions), [again]);
+    }
+}
+
+/// T-1 merged for option A of D-1 and ended as a duplicate of T-2, which was for option A of D-2.
+/// T-9 waits for that work. A person dropped the copy of T-1, and then D-1 is replaced too.
+#[test]
+fn an_edge_goes_from_a_dropped_copy_to_the_newer_one() {
+    let mut sim = with_default(&[], &[]);
+    add(&mut sim, needing(1, &["D-1"]));
+    default_a(&mut sim, "D-2", &[row("r1")], &json!({}), &[]);
+    merges_a_part(&mut sim, 1, 7);
+    ends_as_a_duplicate(&mut sim, 1, 2);
+    let waits = TaskCreated {
+        deps: vec![done(1)],
+        ..without_area(9)
+    };
+    add(&mut sim, waits);
+    assert_eq!(edges_of(&sim, 9), [done(2)]);
+    sim.input(red::stop(StopScope::Hard));
+    let first = answer_b(&mut sim, "D-2");
+    let [(copy, 1)] = copies(&first)[..] else {
+        panic!("{first:?}")
+    };
+    assert_eq!(edges_of(&sim, 9), [done(copy)]);
+    sim.input(drop_task(copy));
+    assert_eq!(edges_of(&sim, 9), [done(copy)]);
+
+    let second = answer_b(&mut sim, "D-1");
+
+    let [(newer, of)] = copies(&second)[..] else {
+        panic!("{second:?}")
+    };
+    assert_eq!(of, copy);
+    assert_eq!(edges_of(&sim, 9), [done(newer)]);
+    let lost = |alert: &&Alert| alert.kind == AlertKind::DepDropped;
+    assert_eq!(sim.state.alerts.iter().find(lost), None);
+}
+
 /// T-1 merged with option A of D-1 and D-2. T-2 took that back for D-1, and a person dropped the
 /// copy T-3. So nothing is left to do again when the option of D-2 is replaced too.
 #[test]

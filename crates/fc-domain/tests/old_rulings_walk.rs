@@ -309,6 +309,8 @@ struct Walk {
     deleted: BTreeSet<u64>,
     /// The heads that repairs pushed, by pull request.
     pushed: BTreeMap<u64, String>,
+    /// The rows with a pull request that the core is still to open. A newer run does not end that.
+    requested: BTreeSet<u64>,
     /// The pull requests with the heads that a repair was for.
     repaired: BTreeSet<(u64, String)>,
     conflicts: BTreeSet<u64>,
@@ -354,6 +356,7 @@ impl Walk {
             undos: BTreeMap::new(),
             not_undone: BTreeMap::new(),
             merged_late: BTreeMap::new(),
+            requested: BTreeSet::new(),
             lost: BTreeMap::new(),
             taken: BTreeSet::new(),
             branch: BTreeMap::new(),
@@ -611,27 +614,37 @@ impl Walk {
         rows.map(|row| row.piece).collect()
     }
 
-    fn fate(&self, piece: u64) -> Fate {
+    /// What became of the work that `n` was to do. What a row before it merged for an old option
+    /// is other work.
+    fn fate(&self, n: u64) -> Fate {
+        let piece = self.rows[&n].piece;
         let start = self.start_of(piece);
         let rows = || {
             let rows = self.rows.range(start..);
             rows.filter(|(_, row)| row.piece == piece)
         };
         let is_dropped = |row: &Row| matches!(row.how, How::DroppedByAPerson | How::Withdrawn);
-        // What a person gave up is only what had not merged.
+        // What a person gave up is only what had not merged. A row that left its work to another
+        // one by an answer had merged only a part, and a duplicate had nothing left to do.
         let is_taken = self.taken_of(piece).is_some();
-        if rows().any(|(n, row)| is_dropped(row) && !self.stays(*n) && !is_taken) {
+        let mut all = self.rows.iter().filter(|(_, row)| row.piece == piece);
+        let stays = all.any(|(at, row)| {
+            let has_all = matches!(row.how, How::DuplicateOf(_) | How::Replaced);
+            let is_that_work = *at >= n || self.old_rulings_of(*at).is_empty();
+            (is_dropped(row) || has_all) && is_that_work && self.stays(*at)
+        });
+        if rows().any(|(_, row)| is_dropped(row)) && !stays && !is_taken {
             return Fate::GivenUp;
         }
         let holds = |(n, row): &(&u64, &Row)| {
             let has_it = !row.has_ended() || row.how == How::Done;
-            has_it && !self.is_old(**n) || is_dropped(row) && self.stays(**n)
+            has_it && !self.is_old(**n) || is_dropped(row) && stays
         };
         let of: Vec<Fate> = rows()
             .filter_map(|(n, row)| {
                 if let How::DuplicateOf(of) = row.how {
                     // What it did itself is there when a person drops the other one.
-                    let of = self.fate(self.rows[&of].piece);
+                    let of = self.fate(of);
                     if of == Fate::GivenUp && self.stays(*n) {
                         return Some(Fate::Held);
                     }
@@ -763,8 +776,10 @@ impl Walk {
                 && row.without != Without::MergedElsewhere
                 && has_a_closed_one;
             // The core still opens it after a retry, and then a merge ends the row.
-            let can_open_one = matches!(row.without, Without::Opening | Without::GivenUp);
-            row.is_unstarted() && row.pr.is_none() && !can_open_one && !ends_by_a_merge
+            row.is_unstarted()
+                && row.pr.is_none()
+                && !self.requested.contains(n)
+                && !ends_by_a_merge
         };
         !undo.is_empty() && undo.iter().all(comes_after_a_run)
     }
@@ -1010,6 +1025,8 @@ impl Walk {
         self.take_back();
         let mut old: Vec<u64> = self.rows.keys().copied().collect();
         old.retain(|n| self.rows[n].is_unstarted() && self.never_starts(*n));
+        let undoes = |n: &u64| Some((*n, self.undoes(*n)?));
+        let undo: Vec<(u64, Ruled)> = old.iter().filter_map(undoes).collect();
         for n in old {
             let given_up = self.given_up();
             let is_old = self.is_old(n);
@@ -1037,10 +1054,11 @@ impl Walk {
                     "a follow-up ended with its goal"
                 });
             }
-            if let Some(ruling) = self.undoes(n) {
-                self.note_what_is_not_undone(n, ruling);
-            }
             self.note_the_lost_duplicates(n, &given_up);
+        }
+        // The alert names who has the rest once each of these rows has ended.
+        for (n, ruling) in undo {
+            self.note_what_is_not_undone(n, ruling);
         }
         for n in self.rows_that(|how| how == How::IsStuck) {
             if !self.rows[&n].is_unstuck || self.is_stopped && !self.never_starts(n) {
@@ -1206,8 +1224,16 @@ impl Walk {
 
         let mut back: Vec<u64> = self.not_undone.keys().copied().collect();
         back.retain(|n| self.has_left_its_undo(*n));
+        let given_up = self.given_up();
         for n in back {
             self.not_undone.remove(&n);
+            // The alert named these too, so it can only end when their work is back as well.
+            for row in self.lost.remove(&n).unwrap_or_default() {
+                let is_lost = given_up.contains(&self.rows[&row].piece);
+                assert!(!is_lost, "nobody is told of T-{row}");
+                self.reached
+                    .insert("a lost duplicate came back with an undo");
+            }
             self.reached
                 .insert("another option brought the undo of a dropped row back");
         }
@@ -1256,10 +1282,23 @@ impl Walk {
     }
 
     /// The merge of a pull request that had the work ends such an alert, but not that on an
-    /// option which nobody undoes.
+    /// option which nobody undoes. The original of a copy had the work too, unless that was for an
+    /// old option. The option that applies now never had what a person gave up before it.
     fn end_the_alerts_on_lost_duplicates(&mut self) {
+        let have_it = |n: &u64| {
+            let row = &self.rows[n];
+            let mut have_it = if row.how == How::DroppedByAPerson {
+                row.copy.into_iter().collect()
+            } else {
+                self.goes_to(*n).unwrap_or_default()
+            };
+            let of = self.rows.iter().filter(|(_, row)| row.copy == Some(*n));
+            let of = of.map(|(of, _)| *of);
+            have_it.extend(of.filter(|of| self.old_rulings_of(*of).is_empty()));
+            Some(have_it)
+        };
         let has_merged = |gone: &u64| {
-            let mut had_it = reach(*gone, |n| self.goes_to(*n)).into_iter();
+            let mut had_it = reach(*gone, have_it).into_iter();
             had_it.any(|n| self.rows[&n].has_ended() && self.stays(n) && !self.is_done(n))
         };
         let mut over: Vec<u64> = self.lost.keys().copied().collect();
@@ -1923,6 +1962,7 @@ impl Walk {
         let row = self.rows.get_mut(&n).unwrap();
         row.how = How::IsStuck;
         row.without = Without::Opening;
+        self.requested.insert(n);
         if !self.is_one_in(3) {
             self.open_the_pull_request_of(n);
         }
@@ -1947,6 +1987,7 @@ impl Walk {
         self.show(number, PrState::Open);
         let row = self.rows.get_mut(&n).unwrap();
         row.without = Without::Nothing;
+        self.requested.remove(&n);
         row.pr = Some(number);
     }
 
@@ -1963,6 +2004,7 @@ impl Walk {
         self.show(number, PrState::Open);
         let row = self.rows.get_mut(&n).unwrap();
         row.without = Without::Nothing;
+        self.requested.remove(&n);
         row.pr = Some(number);
         row.reopened = None;
         self.reached
@@ -2300,6 +2342,8 @@ impl Walk {
         }
         let mut rest = self.has_the_undo(ruling);
         rest.retain(|it| *it != n && self.rows[it].how != How::DroppedByAPerson);
+        // An old row can still run. The copy of a row before it starts its part again.
+        rest.retain(|it| self.goes_to(*it).is_none());
         if !rest.is_empty() {
             self.reached.insert("a person dropped a part of an undo");
         }
@@ -2933,10 +2977,10 @@ const GOALS_FROM: u64 = 40_000;
 const DROPS_FROM: u64 = 60_000;
 
 /// The first ones, and those on which something rare comes up.
-const BOARDS: [u64; 30] = [
+const BOARDS: [u64; 31] = [
     0, 1, 2, 3, 175, 467, 884, 936, 1093, 1300, 4283, 4584, 20_000, 20_001, 20_002, 20_003, 21_119,
     23_257, 40_000, 40_001, 40_002, 40_003, 40_596, 43_563, 43_856, 60_000, 60_001, 60_002, 60_003,
-    61_822,
+    61_822, 177_404,
 ];
 
 #[test]
@@ -2969,6 +3013,7 @@ fn every_row_stands_as_the_model_says_while_options_replace_each_other() {
             "a follow-up ended with its goal",
             "a follow-up ended with its option",
             "a goal was withdrawn before the undo of its work",
+            "a lost duplicate came back with an undo",
             "a part of an undo waited for a decision",
             "a person answered about a row that ended with its option",
             "a person dropped a part of an undo",
