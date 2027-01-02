@@ -122,7 +122,7 @@ impl State {
             // No file holds a repair.
             for row in rows.iter().filter(|row| row.fix_of.is_none()) {
                 let held = taken.held_against(row);
-                waits.extend(held.map(|it| (it.holder, row.task_id, Some(it.file))));
+                waits.extend(held.map(|(file, holder)| (holder, row.task_id, Some(file))));
             }
         }
         let mut by_what: BTreeMap<TaskId, Vec<Wait<'a>>> = BTreeMap::new();

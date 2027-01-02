@@ -110,6 +110,8 @@ fn a_repo_name_goes_through_the_template_and_a_path_or_url_does_not() {
         &format!("repo_url_template = \"git@git.example:{{repo}}.git\"\n{REQUIRED}"),
     )
     .unwrap();
+    let spaced = format!("repo_url_template = \" /srv/git/{{repo}} \"\n{REQUIRED}");
+    let spaced = load(dir.path(), &spaced).unwrap();
     assert_eq!(
         [
             github.repo_url("acme/api"),
@@ -117,6 +119,8 @@ fn a_repo_name_goes_through_the_template_and_a_path_or_url_does_not() {
             own.repo_url("/srv/git/api.git"),
             own.repo_url("ssh://git.example/api.git"),
             github.repo_url("git@git.example:acme/api.git"),
+            spaced.repo_url("acme/api"),
+            github.repo_url("/srv/git/api.git "),
         ],
         [
             "https://github.com/acme/api.git",
@@ -124,8 +128,34 @@ fn a_repo_name_goes_through_the_template_and_a_path_or_url_does_not() {
             "/srv/git/api.git",
             "ssh://git.example/api.git",
             "git@git.example:acme/api.git",
+            "/srv/git/acme/api",
+            "/srv/git/api.git",
         ]
     );
+}
+
+#[test]
+fn a_relative_path_as_the_template_of_a_repo_is_refused() {
+    let with = |template: &str| format!("repo_url_template = \"{template}\"\n{REQUIRED}");
+    let why = "repo_url_template is a relative path. Write a URL, or the path from the root, with \
+               a / in front";
+    for relative in [
+        "git/{repo}",
+        "../{repo}.git",
+        " ~/git/{repo}",
+        "./a:b/{repo}",
+    ] {
+        assert_eq!(error(&with(relative)), why, "{relative}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for whole in [
+        "/srv/a:b/{repo}",
+        "file:///srv/{repo}",
+        "git.example:{repo}",
+    ] {
+        let cfg = load(dir.path(), &with(whole)).unwrap();
+        assert_eq!(cfg.repo_url_template, whole);
+    }
 }
 
 #[test]

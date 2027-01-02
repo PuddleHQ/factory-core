@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use fc_daemon::config::Config;
 use fc_daemon::git::{self, is_half_removed, keep_reason, mirror_path, worktree_path};
 use fc_daemon::ledger::{AttemptKey, Placed};
 use fc_proto::hostlink::v1::{TextFile, Worktree};
+use nix::fcntl::OFlag;
 
 const HELPER: &str = "!true";
 
@@ -1181,7 +1182,7 @@ async fn a_repo_does_not_get_the_mirror_of_another_one_whose_name_gives_the_same
     let m = mirror.display();
     let why = format!(
         "the mirror {m} is of \"{one}\" and not of \"{two}\". If the repo moved, or a run \
-         wrote that URL, set the right one with `git -C {m} config --replace-all remote.origin.url \
+         wrote that URL, set the right one with `git -C '{m}' config --replace-all remote.origin.url \
          '{two}'`. If they are two repos, their names give one folder: write the URL of one in \
          another way in [remotes] of the core, such as with https:// or file:// in front"
     );
@@ -1228,8 +1229,8 @@ async fn a_repo_that_moved_is_placed_again_after_the_command_that_the_error_name
     let error = refused(&rig, "T-2", &wt).await;
 
     let start = format!(
-        "the mirror {} is of \"https://git.example/acme/api.git\" (with a login or a query, left \
-         out here) and not of \"{}\". ",
+        "the mirror {} is of \"https://git.example/acme/api.git\" (with a login, a query or \
+         a fragment, left out here) and not of \"{}\". ",
         mirror.display(),
         moved.display()
     );
@@ -1241,6 +1242,113 @@ async fn a_repo_that_moved_is_placed_again_after_the_command_that_the_error_name
         .await
         .unwrap();
     assert!(!old.exists());
+}
+
+/// A URL with a login. The token is made up.
+const LOGGED_IN: &str = "https://robot:hunter2@git.example/acme/api.git";
+
+/// F5-J164. An ordinary command of a run would else keep every later run of the repo off the
+/// host.
+#[tokio::test]
+async fn an_origin_that_a_run_changed_is_set_back() {
+    let rig = Rig::new();
+    let url = rig.remote.display().to_string();
+    let elsewhere = rig.dir.path().join("elsewhere.git");
+    another_remote(&rig, &elsewhere);
+    let elsewhere = elsewhere.to_string_lossy();
+    let run = rig.place("T-1", 1, "").await.worktree;
+    let mut attempt = 1;
+    for change in [
+        &["remote", "set-url", "origin", &elsewhere][..],
+        &["remote", "set-url", "--add", "origin", &elsewhere],
+        &["remote", "set-url", "origin", LOGGED_IN],
+        &["config", "--unset", "remote.origin.url"],
+    ] {
+        git(&run, change);
+        attempt += 1;
+
+        let next = rig.place("T-2", attempt, "").await;
+
+        assert_eq!(next.base_sha, rig.base_sha, "{change:?}");
+        let origin = git(&run, &["config", "--get-all", "remote.origin.url"]);
+        assert_eq!(origin, url, "{change:?}");
+    }
+}
+
+/// Runs the test above by itself and reads its stderr, which is the log.
+#[test]
+fn each_origin_that_is_set_back_is_in_the_log_without_its_login() {
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "an_origin_that_a_run_changed_is_set_back"])
+        .arg("--nocapture")
+        .output()
+        .unwrap();
+
+    let log = String::from_utf8(ran.stderr).unwrap();
+    let told: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("] a run made the origin of "))
+        .map(|(_, told)| told)
+        .collect();
+    assert_eq!(told.len(), 4, "{log}");
+    let without = ".git \"https://git.example/acme/api.git\" (with a login, a query or a \
+                   fragment, left out here), and it is \"/";
+    assert!(told[2].contains(without), "{log}");
+    assert!(told[2].ends_with("/remote.git\" again"), "{log}");
+    assert!(!log.contains("hunter2"), "{log}");
+}
+
+/// Such as the mirror of a version before F5-J164, which wrote no record of its remote. It
+/// can be of another repo, and a run of that one can go on there.
+#[tokio::test]
+async fn an_origin_that_nobody_knows_is_refused_until_a_person_sets_it() {
+    let mut rig = Rig::new();
+    // Both need the quotes of the command.
+    rig.cfg.mirror_root = rig.dir.path().join("the mirrors");
+    let here = rig.dir.path().join("it's here.git");
+    std::fs::rename(&rig.remote, &here).unwrap();
+    let url = here.display().to_string();
+    rig.remote = here;
+    let run = rig.place("T-1", 1, "").await.worktree;
+    let long = format!("https://git.example/{}#hunter2", "a".repeat(300));
+    let cut = format!(
+        "\"https://git.example/{}\"... (with a login, a query or a fragment, left out here)",
+        "a".repeat(180)
+    );
+    let changes = [
+        (
+            &["remote", "set-url", "--add", "origin", "/b.git"][..],
+            format!("\"{url}\\n/b.git\""),
+        ),
+        (
+            &["remote", "set-url", "origin", LOGGED_IN],
+            "\"https://git.example/acme/api.git\" (with a login, a query or a fragment, left out \
+             here)"
+                .to_owned(),
+        ),
+        (
+            &["config", "--unset", "remote.origin.url"],
+            "\"\"".to_owned(),
+        ),
+        (&["remote", "set-url", "origin", &long], cut),
+    ];
+    for (n, (change, shown)) in changes.into_iter().enumerate() {
+        let task = format!("T-{}", n + 2);
+        git(&run, &["config", "--unset", "factory.remote"]);
+        git(&run, change);
+
+        let error = refused(&rig, &task, &rig.wt(&task, "")).await;
+
+        let start = format!(
+            "the mirror {} is of {shown} and not of \"{url}\". ",
+            rig.mirror().display()
+        );
+        assert!(error.starts_with(&start), "{error}");
+        run_the_command_of(&error);
+        rig.place(&task, 1, "").await;
+        let known = git(&run, &["config", "--get-all", "factory.remote"]);
+        assert_eq!(known, url);
+    }
 }
 
 /// A push of a run gives the mirror another value for the ref of origin, or
@@ -1310,10 +1418,17 @@ async fn a_removal_takes_no_worktree_and_no_branch_while_a_fetch_reads_them() {
     };
 
     let removal = async {
-        let opening = common.clone();
-        // Returns once git reads the pipe.
-        let open = move || std::fs::File::options().write(true).open(opening);
-        let mut to_git = tokio::task::spawn_blocking(open).await.unwrap().unwrap();
+        // Opens once git reads the pipe. A plain open would wait there for ever when the
+        // fetch ends before it.
+        let mut open = std::fs::File::options();
+        open.write(true).custom_flags(OFlag::O_NONBLOCK.bits());
+        let mut to_git = None;
+        let opened = common::eventually(|| {
+            to_git = open.open(&common).ok();
+            to_git.is_some()
+        });
+        assert!(opened.await, "the fetch never reads the pipe");
+        let mut to_git = to_git.unwrap();
         // Only that fetch has the pipe, and every other git reads the file.
         std::fs::rename(&aside, &common).unwrap();
         let mut removal = std::pin::pin!(remove(&rig.cfg, &repo, &done, "task/T-2"));
@@ -1343,15 +1458,7 @@ async fn a_removal_takes_no_worktree_and_no_branch_while_a_fetch_reads_them() {
 async fn a_placement_writes_no_config_while_a_cleanup_runs() {
     let rig = Rig::new();
     let done = rig.place("T-1", 1, "").await.worktree;
-    let [deleting, go] = ["deleting", "go"].map(|name| rig.dir.path().join(name));
-    on_a_change_of_the_branch(
-        &rig,
-        &format!(
-            "[ $1 = committed ] && mkdir {} || exit 0\nwhile [ ! -e {} ]; do sleep 0.02; done",
-            deleting.display(),
-            go.display()
-        ),
-    );
+    let [deleting, go] = hold_the_next_change_of_the_branch(&rig);
     let config = ["config", "gc.refs/left/*.reflogExpire"];
     git(&rig.mirror(), &["config", "--unset", config[1]]);
     let repo = rig.remote.display().to_string();
@@ -1385,6 +1492,44 @@ async fn a_placement_writes_no_config_while_a_cleanup_runs() {
     assert_eq!(git(&rig.mirror(), &config), "never");
 }
 
+/// A big tree takes long to delete. Here the deletion stands still, because the one thread
+/// that its runtime has for such work is taken.
+#[tokio::test]
+async fn a_placement_does_not_wait_until_the_files_of_a_removal_are_deleted() {
+    let rig = Rig::new();
+    let done = rig.place("T-1", 1, "").await.worktree;
+    let gone = done.with_file_name("a1.gone");
+    let [deleting, go] = hold_the_next_change_of_the_branch(&rig);
+    let (delete, may_delete) = std::sync::mpsc::channel::<()>();
+    let removal = {
+        let (cfg, go, done) = (rig.cfg.clone(), go.clone(), done.clone());
+        let repo = rig.remote.display().to_string();
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_all().max_blocking_threads(1).build();
+        let take_the_thread = async move {
+            let begun = common::eventually(|| deleting.exists()).await;
+            tokio::task::spawn_blocking(move || may_delete.recv());
+            std::fs::write(go, "").unwrap();
+            assert!(begun, "the branch is never deleted");
+        };
+        std::thread::spawn(move || {
+            let removal = remove(&cfg, &repo, &done, "task/T-1");
+            let both = async { tokio::join!(removal, take_the_thread).0 };
+            runtime.unwrap().block_on(both)
+        })
+    };
+    assert!(common::eventually(|| go.exists()).await);
+
+    let second = tokio::time::timeout(common::WAIT, rig.place("T-2", 1, "")).await;
+    let was_there = gone.join("README").exists();
+    delete.send(()).unwrap();
+    removal.join().unwrap().unwrap();
+
+    assert_eq!(second.unwrap(), placed(&rig, "T-2", 1, &rig.base_sha));
+    assert!(was_there);
+    assert!(!gone.exists());
+}
+
 /// Git runs `script` in the mirror's `reference-transaction` hook for each
 /// change of the local branch `task/T-1`, with the state of the change as `$1`.
 fn on_a_change_of_the_branch(rig: &Rig, script: &str) -> PathBuf {
@@ -1395,6 +1540,19 @@ fn on_a_change_of_the_branch(rig: &Rig, script: &str) -> PathBuf {
     std::fs::write(&hook, text).unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     hook
+}
+
+/// Has the next change of that branch wait for the file `go`. Gives one that is there once
+/// it waits, and `go`.
+fn hold_the_next_change_of_the_branch(rig: &Rig) -> [PathBuf; 2] {
+    let files = ["changing", "go"].map(|name| rig.dir.path().join(name));
+    let [changing, go] = files.each_ref().map(|file| file.display());
+    let script = format!(
+        "[ $1 = committed ] && mkdir {changing} || exit 0\n\
+         while [ ! -e {go} ]; do sleep 0.02; done"
+    );
+    on_a_change_of_the_branch(rig, &script);
+    files
 }
 
 /// The daemon can die there too: the next placement does the same again.
@@ -1425,15 +1583,7 @@ async fn a_cleanup_waits_for_a_placement_that_moves_the_branch() {
     let rig = Rig::new();
     let owner = rig.place("T-1", 1, "").await.worktree;
     let pushed = rig.push("task/T-1", "pushed");
-    let [moving, go] = ["moving", "go"].map(|name| rig.dir.path().join(name));
-    on_a_change_of_the_branch(
-        &rig,
-        &format!(
-            "[ $1 = committed ] && mkdir {} || exit 0\nwhile [ ! -e {} ]; do sleep 0.02; done",
-            moving.display(),
-            go.display()
-        ),
-    );
+    let [moving, go] = hold_the_next_change_of_the_branch(&rig);
     let repo = rig.remote.display().to_string();
     let cleanup = async {
         let deadline = std::time::Instant::now() + common::WAIT;
@@ -2604,7 +2754,7 @@ async fn a_broken_mirror_with_more_than_a_clone_in_it_is_left_alone() {
 
     let m = mirror.display();
     let line =
-        format!("git -C {m} config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'");
+        format!("git -C '{m}' config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'");
     let why = format!(
         "the mirror {m} is not whole, and no clone makes the \"worktrees\" in it: put its refspec \
          back with `{line}`"

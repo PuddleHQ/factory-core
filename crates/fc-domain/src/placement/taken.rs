@@ -30,7 +30,7 @@ pub(crate) struct Taken<'a> {
 
 /// A path that a row names and another row holds.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Shared<'a> {
+pub(super) struct Shared<'a> {
     pub file: &'a str,
     pub holder: TaskId,
     /// The holder has it only because nobody knows the files of its pull
@@ -108,19 +108,15 @@ impl<'a> Taken<'a> {
         shared.min()
     }
 
-    /// Every path of the row that another row holds, once for each holder.
-    pub(crate) fn held_against(&self, task: &'a Task) -> impl Iterator<Item = Shared<'a>> {
+    /// Every path of the row that another row holds, with each holder.
+    pub(crate) fn held_against(&self, task: &'a Task) -> impl Iterator<Item = (&'a str, TaskId)> {
         let waits = !self.open_prs.contains(&task.task_id);
         let files = literal_files(task).filter(move |_| waits);
         files.flat_map(|file| {
             let of_the_file = self.files.get(&(&task.repo, file));
             let of_the_repo = self.repos.get(&task.repo);
             let holders = of_the_file.into_iter().chain(of_the_repo).flatten();
-            holders.map(move |holder| Shared {
-                file,
-                holder: *holder,
-                files_unknown: of_the_file.is_none_or(|known| !known.contains(holder)),
-            })
+            holders.map(move |holder| (file, *holder))
         })
     }
 
