@@ -615,7 +615,7 @@ async fn no_code_and_no_session_is_like_another() {
             let bytes = one.as_bytes().chunks(2).zip(other.as_bytes().chunks(2));
             // Of 32 random bytes, 8 are the same about once in 10^12 pairs.
             let same = bytes.filter(|(one, other)| one == other).count();
-            assert!(same < 8, "{one} {other}");
+            assert!(same < 8, "{same} bytes of 32 are the same");
         }
     }
 }
