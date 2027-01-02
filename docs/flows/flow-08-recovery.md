@@ -225,8 +225,8 @@ These have none:
   still is stuck in the kernel, and no signal ends it there. The daemon's log names a removal and a git
   that run for longer than 10 s.
 - **A git that waits for a disk.** It counts as busy (F5-J159), also when the disk never answers. No
-  signal ends that wait either. It holds the mirror, so each later placement of the repo on that host
-  waits as well. The daemon's log names the git, and each wait for the mirror, after 10 s. The core ends
+  signal ends that wait either. It holds the mirror, so each later placement and each cleanup of the repo
+  on that host waits as well. The daemon's log names the git, and each wait for the mirror, after 10 s. The core ends
   each of these attempts 10 min after its `Accept` or dispatch, and raises the alert `start-deadline` on
   the host ([flow 5 §7.5](flow-05-jobs-and-runtimes.md#75-hung-runs)). A person has to look at the disk.
 - **The statements of a restore that wait at a lock.** Only a person knows whether the session that

@@ -31,8 +31,8 @@ pub fn check(url: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// What git says, without the user, the password and the query of each URL in it. No config
-/// of ours has them, but a person's own git config can put a token into a URL
+/// What git says, without the user, the password, the query and the fragment of each URL in
+/// it. No config of ours has them, but a person's own git config can put a token into a URL
 /// (`url.<base>.insteadOf`).
 ///
 /// Who wrote the URL by hand can have left a `/`, a `?`, a quote or an `@` of the password
@@ -45,7 +45,7 @@ pub fn without_logins(text: &str) -> String {
         let end = after.find(char::is_whitespace).unwrap_or(after.len());
         let (url, behind) = after.split_at(end);
         let url = url.rsplit_once('@').map_or(url, |(_, host)| host);
-        let (place, query) = url.split_at(url.find('?').unwrap_or(url.len()));
+        let (place, query) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
         // What git writes behind a URL stays.
         let secret = query.trim_end_matches(['\'', '"', ':', ',']);
         let (_, closing) = query.split_at(secret.len());
@@ -97,7 +97,7 @@ mod tests {
     }
 
     #[test]
-    fn no_login_and_no_query_of_a_url_is_left() {
+    fn no_login_no_query_and_no_fragment_of_a_url_is_left() {
         for (url, shown) in [
             ("https://git.example/a/b.git", "https://git.example/a/b.git"),
             ("https://u:hunter2@git.example/a", "https://git.example/a"),
@@ -119,6 +119,7 @@ mod tests {
                 "https://git.example/a?private_token=hunter2",
                 "https://git.example/a",
             ),
+            ("https://git.example/a#hunter2", "https://git.example/a"),
             (
                 "https://git.example/a?t=hun'ter2&u=://x",
                 "https://git.example/a",

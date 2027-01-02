@@ -195,7 +195,7 @@ impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let cfg: Self = toml::from_str(&text).map_err(|error| {
+        let mut cfg: Self = toml::from_str(&text).map_err(|error| {
             let before = error.span().and_then(|span| text.get(..span.start));
             anyhow!(
                 "parsing {}: line {}: {}",
@@ -209,6 +209,18 @@ impl Config {
         }
         fc_proto::remote::check(&cfg.repo_url_template)
             .map_err(|why| anyhow!("repo_url_template {why}"))?;
+        // A mirror is known by this URL (F5-J162). Git writes the whole path of a relative one
+        // into the mirror, and the daemon reads no space at the end from there.
+        cfg.repo_url_template = cfg.repo_url_template.trim().to_owned();
+        let template = &cfg.repo_url_template;
+        // As git tells `host:path` from a path.
+        let host = template.split_once(':').map(|(host, _)| host);
+        if !template.starts_with('/') && host.is_none_or(|host| host.contains('/')) {
+            bail!(
+                "repo_url_template is a relative path. Write a URL, or the path from the root, \
+                 with a / in front"
+            );
+        }
         if !(1..=JUDGED_PLACEMENT_MAX_S).contains(&cfg.judged_placement_s) {
             bail!(
                 "judged_placement_s is {}, and must be from 1 to {JUDGED_PLACEMENT_MAX_S}: the \
@@ -270,6 +282,7 @@ impl Config {
 
     #[must_use]
     pub fn repo_url(&self, repo: &str) -> String {
+        let repo = repo.trim();
         if repo.starts_with('/') || repo.contains(':') {
             repo.to_owned()
         } else {
