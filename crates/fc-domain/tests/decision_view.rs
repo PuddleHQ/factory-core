@@ -1091,7 +1091,7 @@ fn the_page_of_a_draft_has_every_part_of_its_undo_plan() {
             "{parts}    Its key in this draft:\n| undo\n    What it does:\n| Build undo.\n    Files \
              that it changes:\n| src/undo.rs\n    Its area:\n| the store\n    What its host \
              needs:\n| linux\n    Tasks and keys that it waits for:\n| T-3\n    Its goal:\n| \
-             G-2\n"
+             maintenance\n"
         ),
     );
 }

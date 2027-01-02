@@ -125,6 +125,8 @@ fn state_with(probe_pool: Option<&str>) -> State {
             source: TaskSource::Cli,
             fix_of: None,
             rulings: Vec::new(),
+            covers: vec![],
+            fault_of: None,
         }),
     );
     apply(
@@ -1605,6 +1607,8 @@ fn a_prompt_names_each_task_that_the_run_did_not_wait_for() {
         source: TaskSource::Cli,
         fix_of: None,
         rulings: Vec::new(),
+        covers: vec![],
+        fault_of: None,
     };
     apply(&mut state, EventBody::TaskCreated(waiting));
     let prompt = |state: &State| render_prompt(state, &task(state), &Brief::default());
@@ -2467,6 +2471,8 @@ fn fixer_assign(
             plan: None,
         }),
         rulings: Vec::new(),
+        covers: vec![],
+        fault_of: None,
     };
     apply(&mut state, EventBody::TaskCreated(created));
     apply(
@@ -3221,6 +3227,8 @@ fn add_row(
             source,
             fix_of: None,
             rulings: Vec::new(),
+            covers: vec![],
+            fault_of: None,
         }),
     );
 }

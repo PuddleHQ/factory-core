@@ -321,7 +321,8 @@ fn a_follow_up_of_a_fixer_has_the_priority_and_the_goal_of_the_row_it_repairs() 
         sim.input(EventBody::MilestoneCreated(milestone(1, None)));
         sim.input(EventBody::GoalCreated(goal(1, 1, &["it works"])));
         let owner = sim.state.tasks.get_mut(&TaskId(1));
-        owner.unwrap().goal = Some(GoalId(1));
+        let owner = owner.unwrap();
+        (owner.goal, owner.fault_of) = (Some(GoalId(1)), Some(GoalId(2)));
 
         let decisions = sim.input(with_follow_up(at, outcome, "T-1"));
 
@@ -329,6 +330,7 @@ fn a_follow_up_of_a_fixer_has_the_priority_and_the_goal_of_the_row_it_repairs() 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].priority, Priority::P2);
         assert_eq!(rows[0].goal, Some(GoalId(1)));
+        assert_eq!(rows[0].fault_of, Some(GoalId(2)));
         assert_eq!(rows[0].source, TaskSource::FollowUp { parent: TaskId(2) });
         assert_eq!((rows[0].kind, &rows[0].fix_of), (TaskKind::Worker, &None));
     }

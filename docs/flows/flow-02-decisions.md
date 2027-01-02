@@ -349,10 +349,13 @@ then opens the decision.
   ended the page prints the outcome, whether the new draft is written, and what the task found. It prints that also when the task
   was done only after the answer.
 
-Not built: a hold of a decision with a ruling (F2-J151), which comes with [§7](#7-replacing-a-ruling), and the wait through a
-milestone. So `core decision defer` and `core decision steer` are not refused for it yet: a row of the active milestone that needs D-1
-waits without an alert when D-1 is held until a row of a later milestone ends. The refusal comes with the rows of a goal (part G4 of
-unit 12). No command makes a goal before that. When a redesign makes several rows, `finished_by` names the first of them, and the hold follows that one.
+**The wait through a milestone** is built too (2026-12-27, `goal/decisions.rs`, F11-J45 to F11-J47). `core decision defer` and
+`core decision steer` are refused, and the refusal names the later milestone and the one that the decision holds. A hold that comes to
+this later, because a goal moved or a row came, ends with `cycle`, and the page of the decision says which milestone it was. An
+ingest item and a release row hold no milestone yet, because the core has neither.
+
+Not built: a hold of a decision with a ruling (F2-J151), which comes with [§7](#7-replacing-a-ruling).
+When a redesign makes several rows, `finished_by` names the first of them, and the hold follows that one.
 
 ## 3. Raising a question
 
@@ -754,7 +757,7 @@ or `withdrawn` from its closing event, with no `decision.carried`.
   J32 refuses a row on a closed goal. Rows of a redesign take the original's
   priority, goal and milestone (confirmed, J10).
 - **`covers`, from its subject.** If the decision is about a task, a row that links the
-  task's goal takes that task's `covers`. If it is a goal redesign, the row covers every
+  task's goal takes that task's `covers`, unless it is a `research` row, which delivers no code. If it is a goal redesign, the row covers every
   item that the goal had when the draft that is applied was ordered, except one that a
   planner result named in `already_met`. An item that was added after that is not covered,
   because the option never saw it, and it gets its own `decompose`. Every other carried
@@ -774,8 +777,8 @@ or `withdrawn` from its closing event, with no `decision.carried`.
   that the subject ended ([§9](#9-blocked-on-you-two-views)), and the rows of the answer
   would otherwise be dropped at once.
 
-**Built** (2026-12-24): the four steps, `ran_with[]`, the prompt, and each point of the list above
-but `covers[]`. How the parts work:
+**Built** (2026-12-24, the goal and `covers[]` 2026-12-27): the four steps, `ran_with[]`, the prompt, and each point of the
+list above but the rows of a goal redesign, which comes with the goal rule. How the parts work:
 
 - **One rule carries every ruling** (**judgment**, F2-J60): the first one in force that has no
   `carried_by`, whether a default or an answer made it. Its rows and `decision.carried` are one
@@ -801,7 +804,8 @@ but `covers[]`. How the parts work:
 - **The prompt quotes what was found out** (**judgment**, F2-J130). A row whose `deps` name a `research` row
   has its findings under the heading "Findings", after the decisions. So an option can first find
   something out and then build on it.
-- **Not built:** what replaces a ruling ([§7](#7-replacing-a-ruling)), and `covers[]`.
+- **The goal of a carried row** (**judgment**, F11-J43). A name that is no `open` goal of the repo means maintenance.
+- **Not built:** what replaces a ruling ([§7](#7-replacing-a-ruling)).
 
 **Every launch records its rulings** (**judgment**, F2-J17). When a row launches, the
 core adds to its `ran_with[]` the ruling in force of each decision that it needs, in
@@ -1500,7 +1504,7 @@ New values of existing types:
   a decision;
 - task fields `rulings[]` and `ran_with[]` ([§6](#6-carrying-a-ruling-out)), `copy_of`
   ([§7.1](#71-what-happens-to-each-row)) and `kind`, `worker` or `research`. The fold sets
-  `ran_with[]` from the launch, so it needs no event. `task.created` v3 has `rulings[]` and
+  `ran_with[]` from the launch, so it needs no event. `task.created` has since v3 `rulings[]` and
   flow 1's `fix_of`. A stored v2 reads with no ruling and no `fix_of`.
 
 The drafter's and the judge's ways of making a decision fundamental or irreversible

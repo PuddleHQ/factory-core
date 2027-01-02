@@ -888,6 +888,8 @@ async fn add_task(writer: &Writer, n: u64) -> AttemptRef {
                     source: TaskSource::Cli,
                     fix_of: None,
                     rulings: Vec::new(),
+                    covers: vec![],
+                    fault_of: None,
                 }))
             }),
         )

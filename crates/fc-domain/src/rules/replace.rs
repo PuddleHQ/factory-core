@@ -60,6 +60,7 @@ impl<'s> Old<'s> {
                 ruling_no: self.replaced.ruling.ruling_no,
             },
             rulings: Vec::new(),
+            fault_of: None,
             ..carried.clone()
         };
         let mut undo = carry::list(self.state, &self.undo_entries(), &template, ids);
@@ -208,6 +209,8 @@ impl<'s> Old<'s> {
             decision.and_then(Decision::redesign_of) == Some(row.task_id)
         };
         let needs = row.needs.iter().filter(|need| !is_about_it(need));
+        let goal = self.state.open_goal(row);
+        let covers = goal.map_or_else(Vec::new, |_| row.covers.clone());
         let deps = row.deps.iter().map(|(dep, until)| Edge {
             task_id: *dep,
             until: *until,
@@ -218,7 +221,7 @@ impl<'s> Old<'s> {
             title: row.title.clone(),
             text: row.text.clone(),
             kind: row.kind,
-            goal: self.state.open_goal(row),
+            goal,
             priority: row.priority,
             footprint: row.footprint.clone(),
             required_tags: row.required_tags.clone(),
@@ -227,6 +230,8 @@ impl<'s> Old<'s> {
             source: row.source.clone(),
             fix_of: None,
             rulings: row.rulings.clone(),
+            covers,
+            fault_of: row.fault_of,
         };
         let copied = CopiedTask {
             task_id,

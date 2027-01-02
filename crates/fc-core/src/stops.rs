@@ -344,6 +344,8 @@ mod tests {
                 source: TaskSource::Cli,
                 fix_of,
                 rulings: vec![],
+                covers: vec![],
+                fault_of: None,
             })
         };
         let fix_of = FixOf {

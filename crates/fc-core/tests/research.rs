@@ -47,6 +47,8 @@ fn row(n: u64, kind: TaskKind) -> TaskCreated {
         source: TaskSource::Cli,
         fix_of: None,
         rulings: vec![],
+        covers: vec![],
+        fault_of: None,
     }
 }
 

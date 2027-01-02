@@ -102,6 +102,8 @@ enum End {
 struct Row {
     how: How,
     goal: Option<u64>,
+    /// The criteria of its goal that it builds.
+    covers: BTreeSet<u64>,
     made_for: Named,
     ran_with: Named,
     needs: BTreeSet<usize>,
@@ -142,6 +144,7 @@ impl Row {
         Self {
             how: How::Waits,
             goal: None,
+            covers: BTreeSet::new(),
             made_for,
             ran_with: Named::new(),
             needs,
@@ -324,8 +327,10 @@ impl Walk {
         sim.input(EventBody::HostRegistered(host));
         let mut goals = Vec::new();
         if (GOALS_FROM..DROPS_FROM).contains(&seed) {
-            add_goal(&mut sim, 1);
-            sim.input(EventBody::GoalCreated(goal(2, 1, &["it works"])));
+            sim.input(EventBody::MilestoneCreated(milestone(1, None)));
+            for n in 1..=2 {
+                sim.input(EventBody::GoalCreated(goal(n, 1, &["it works", "fast"])));
+            }
             goals = vec![1, 2];
         }
         let mut decisions = Vec::new();
@@ -1133,7 +1138,7 @@ impl Walk {
     }
 
     /// The new option gets its rows after those that undo the old one, and before the copies.
-    fn replace(&mut self, at: usize, made: u64) {
+    fn replace(&mut self, at: usize, made: &[Option<u64>]) {
         let known = &self.decisions[at];
         let old = (at, known.current());
         let mut taken: BTreeSet<u64> = self.branch.keys().copied().collect();
@@ -1189,9 +1194,13 @@ impl Walk {
                 is_follow_up: row.is_follow_up,
                 split_from: row.split_from,
                 goal,
+                covers: goal.map_or_else(BTreeSet::new, |_| row.covers.clone()),
                 ..Row::new(row.piece, row.made_for, row.needs, row.edges)
             };
             copy.needs.insert(at);
+            if !copy.covers.is_empty() {
+                self.reached.insert("a copy covered what its original did");
+            }
             self.rows.insert(n, copy);
             self.hand_the_undo_on(of, n);
             self.reached.insert("a row was copied");
@@ -1275,8 +1284,9 @@ impl Walk {
         matches!(self.rows[&n].how, How::Done | How::HandedTo(_))
     }
 
-    /// The rows of a redesign go on with what its row was made for and what it needs.
-    fn carry(&mut self, at: usize, count: u64) {
+    /// The rows of a redesign go on with what its row was made for, what it needs and what it
+    /// covers, in the goal of that row. Any other one is of the goal that the option names.
+    fn carry(&mut self, at: usize, named: &[Option<u64>]) {
         self.decisions[at].rulings.push(Vec::new());
         let known = &self.decisions[at];
         let mut made_for = Named::from([(at, known.current())]);
@@ -1287,15 +1297,26 @@ impl Walk {
             made_for.extend(self.rows[&about].made_for.iter().filter(in_force));
             needs.extend(&self.rows[&about].needs);
         }
-        let goal = about.and_then(|about| self.goal_after(about));
+        let of_the_row =
+            about.map(|about| (self.goal_after(about), self.rows[&about].covers.clone()));
         // The option that applies now has the work of such a row, and its undo.
         let about = about.filter(|about| self.rows[about].how != How::Replaced);
         let first = self.next_row();
-        for place in 0..count {
+        for (place, named) in named.iter().enumerate() {
             let n = self.next_row();
             let edges = (place == 1).then_some(n - 1).into_iter();
+            let (goal, covers) = of_the_row.clone().unwrap_or_else(|| {
+                let open = named.filter(|goal| !self.withdrawn.contains(goal));
+                self.reached.extend(match (named, open) {
+                    (_, Some(_)) => Some("an option named the goal of its row"),
+                    (Some(_), None) => Some("an option named a goal that was withdrawn"),
+                    (None, None) => None,
+                });
+                (open, BTreeSet::new())
+            });
             let row = Row {
                 goal,
+                covers: goal.map_or_else(BTreeSet::new, |_| covers),
                 ..Row::new(n, made_for.clone(), needs.clone(), edges.collect())
             };
             self.rows.insert(n, row);
@@ -1348,14 +1369,17 @@ impl Walk {
         let id = self.decisions[at].id.clone();
         let id = id.as_str();
         let draft_no = self.decisions[at].current() + 1;
-        let entries = |count: u64| -> Vec<Value> {
-            let entry = |n| {
+        let entries = |named: &[Option<u64>]| -> Vec<Value> {
+            let entry = |(n, goal): (usize, &Option<u64>)| {
                 let mut row = entry_row(&format!("r{n}"), if n == 1 { &["r0"] } else { &[] });
                 // No two rows change the same file.
                 row["footprint"] = json!({"files": [], "area": ""});
+                if let Some(goal) = goal {
+                    row["goal"] = json!(format!("GL-{goal}"));
+                }
                 row
             };
-            (0..count).map(entry).collect()
+            named.iter().enumerate().map(entry).collect()
         };
         // A redesign without rows would leave its row blocked.
         let count = if about.is_some() {
@@ -1363,10 +1387,13 @@ impl Walk {
         } else {
             self.dice.below(3)
         };
-        let rows = entries(count);
+        let named: Vec<Option<u64>> = (0..count)
+            .map(|place| self.named_goal(u64::from(draft_no) + place))
+            .collect();
+        let rows = entries(&named);
         let undo = self.dice.below(3);
         let plan = json!({"files": [], "config": [], "knobs": [], "prs": [],
-            "rows": entries(undo)});
+            "rows": entries(&vec![None; usize::try_from(undo).unwrap()])});
         let name = format!("O{draft_no}");
         let options = [option_with_rows(&name, &rows), option("Z", "easy")];
         let decision = self.sim.state.decisions.get_mut(&id.into()).unwrap();
@@ -1385,14 +1412,22 @@ impl Walk {
             self.sim.input(defaulted(id, draft_no, &name));
         }
         if draft_no > 1 {
-            self.replace(at, count);
+            self.replace(at, &named);
         } else {
-            self.carry(at, count);
+            self.carry(at, &named);
         }
         self.decisions[at].plans.push(undo);
         if draft_no == 4 {
             self.reached.insert("three replacements of one decision");
         }
+    }
+
+    /// The goal that a drafter names in a row, which can be gone by then. It comes from the
+    /// numbers of the board, so that a board without goals goes as it did.
+    fn named_goal(&self, number: u64) -> Option<u64> {
+        let last = self.goals.iter().max()?;
+        let number = number + self.next_row();
+        (!number.is_multiple_of(3)).then_some(1 + number % last)
     }
 
     fn add(&mut self) {
@@ -1416,8 +1451,12 @@ impl Walk {
         }
         let goals = self.goals.clone();
         let goal = self.pick(&goals).filter(|_| !self.is_one_in(4));
+        // Each of the four sets of a1 and a2 comes up.
+        let covers = [1, 2].into_iter().filter(|item| n & item != 0);
+        let covers: BTreeSet<u64> = covers.filter(|_| goal.is_some()).collect();
         self.sim.input(EventBody::TaskCreated(TaskCreated {
             goal: goal.map(GoalId),
+            covers: covers.iter().map(|n| CriterionId(*n).into()).collect(),
             deps: edges.iter().map(|dep| Edge::done(TaskId(*dep))).collect(),
             needs: needs
                 .iter()
@@ -1428,6 +1467,7 @@ impl Walk {
         }));
         let row = Row {
             goal,
+            covers,
             ..Row::new(n, Named::new(), needs, edges)
         };
         self.rows.insert(n, row);
@@ -1481,7 +1521,7 @@ impl Walk {
         let new = self.goals.iter().max().unwrap() + 1;
         self.sim.input(goal_withdrawn(gone));
         self.sim
-            .input(EventBody::GoalCreated(goal(new, 1, &["it works"])));
+            .input(EventBody::GoalCreated(goal(new, 1, &["it works", "fast"])));
         self.withdrawn.insert(gone);
         self.goals.retain(|goal| *goal != gone);
         self.goals.push(new);
@@ -2670,6 +2710,7 @@ impl Walk {
     }
 
     fn assert_as_the_model_says(&mut self, place: &str) {
+        self.assert_what_nobody_covers(place);
         let state = &self.sim.state;
         assert_eq!(state.tasks.len(), self.rows.len(), "{place}");
         for (at, decision) in self.decisions.iter().enumerate() {
@@ -2694,6 +2735,7 @@ impl Walk {
             let how = self.how_it_stands(task, row, place);
             assert_eq!(how, row.how, "{place}, T-{n}: {row:?}");
             assert_eq!(task.goal.map(|goal| goal.0), row.goal, "{place}, T-{n}");
+            assert_eq!(task.covers, items(&row.covers), "{place}, T-{n}");
             let repairs = task.fix_of.as_ref().map(|fix| fix.task_id.0);
             assert_eq!(repairs, row.repairs, "{place}, T-{n}");
             let edges: BTreeSet<u64> = task.deps.keys().map(|dep| dep.0).collect();
@@ -2765,6 +2807,19 @@ impl Walk {
         let is_old = |n: &u64| self.rows[n].edges.iter().any(|dep| self.is_old(*dep));
         if lost.iter().any(is_old) {
             self.reached.insert("an edge to an old option was lost");
+        }
+    }
+
+    /// A row keeps its items covered whatever becomes of it, unless its option was replaced.
+    fn assert_what_nobody_covers(&self, place: &str) {
+        for goal in &self.goals {
+            let mut left = BTreeSet::from([1, 2]);
+            let rows = self.rows.values().filter(|row| row.goal == Some(*goal));
+            for row in rows.filter(|row| row.how != How::Replaced) {
+                left.retain(|item| !row.covers.contains(item));
+            }
+            let uncovered = self.sim.state.uncovered(GoalId(*goal));
+            assert_eq!(uncovered, items(&left), "{place}, GL-{goal}");
         }
     }
 
@@ -2923,6 +2978,11 @@ impl Walk {
     }
 }
 
+/// These criteria, as a row names them.
+fn items(criteria: &BTreeSet<u64>) -> Vec<ItemId> {
+    criteria.iter().map(|n| CriterionId(*n).into()).collect()
+}
+
 /// The undos of the boards from here on need each other's decisions more often.
 const RINGS_FROM: u64 = 20_000;
 
@@ -2933,10 +2993,10 @@ const GOALS_FROM: u64 = 40_000;
 const DROPS_FROM: u64 = 60_000;
 
 /// The first ones, and those on which something rare comes up.
-const BOARDS: [u64; 30] = [
+const BOARDS: [u64; 32] = [
     0, 1, 2, 3, 175, 467, 884, 936, 1093, 1300, 4283, 4584, 20_000, 20_001, 20_002, 20_003, 21_119,
-    23_257, 40_000, 40_001, 40_002, 40_003, 40_596, 43_563, 43_856, 60_000, 60_001, 60_002, 60_003,
-    61_822,
+    23_257, 40_000, 40_001, 40_002, 40_003, 40_095, 40_308, 40_596, 43_563, 43_856, 60_000, 60_001,
+    60_002, 60_003, 61_822,
 ];
 
 #[test]
@@ -2958,6 +3018,7 @@ fn every_row_stands_as_the_model_says_while_options_replace_each_other() {
         [
             "a close ended an old row",
             "a close would end an old row",
+            "a copy covered what its original did",
             "a copy was copied",
             "a drop would end an old row that was merged elsewhere",
             "a drop would end an old row with a pull request out of sight",
@@ -2991,6 +3052,8 @@ fn every_row_stands_as_the_model_says_while_options_replace_each_other() {
             "a task was no duplicate of work for an old option",
             "an edge to an old option was lost",
             "an edge went to several rows",
+            "an option named a goal that was withdrawn",
+            "an option named the goal of its row",
             "an option was undone",
             "an option was undone by another row",
             "an undo did not wait for a pull request out of sight",

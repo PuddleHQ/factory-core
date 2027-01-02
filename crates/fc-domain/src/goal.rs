@@ -2,12 +2,15 @@
 //! which order (flow 11 §1.4, §1.5).
 
 use crate::binding::Binding;
-use crate::ids::{CriterionId, GoalId, MilestoneId, RepoName};
+use crate::ids::{CriterionId, GoalId, ItemId, MilestoneId, RepoName};
 use crate::knobs::{CRITERIA_MAX, CRITERION_TEXT_MAX, GOAL_NAME_MAX, WITHDRAWAL_REASON_MAX};
 use crate::line::{is_control, is_visible};
 use crate::payload::{GoalChanged, GoalCreated, GoalWithdrawn, MilestoneCreated};
 use crate::state::{Refused, State, Task};
 use serde::{Deserialize, Serialize};
+
+mod decisions;
+pub(crate) use decisions::{Behind, Way};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Milestone {
@@ -118,6 +121,13 @@ impl Goal {
         self.state == GoalState::Open
     }
 
+    /// What it has to reach.
+    pub(crate) fn items(&self) -> impl Iterator<Item = ItemId> {
+        let criteria = self.acceptance.iter().map(|it| ItemId::from(it.id));
+        let spec = self.spec_ids.iter().map(|it| ItemId(it.id.clone()));
+        criteria.chain(spec)
+    }
+
     pub(crate) fn change(&mut self, e: &GoalChanged) {
         if let Some(name) = &e.name {
             self.name.clone_from(name);
@@ -158,7 +168,12 @@ impl State {
     /// The milestone of the row's goal, with its place in the sequence. A row without a goal
     /// is maintenance, and has none.
     pub(crate) fn milestone_of(&self, row: &Task) -> Option<(usize, &Milestone)> {
-        let goal = self.goals.get(&row.goal?)?;
+        self.milestone_with(row.goal?)
+    }
+
+    /// The milestone that the goal is in, with its place.
+    fn milestone_with(&self, goal: GoalId) -> Option<(usize, &Milestone)> {
+        let goal = self.goals.get(&goal)?;
         let mut sequence = self.milestones.iter().enumerate();
         sequence.find(|(_, m)| m.milestone_id == goal.milestone)
     }
@@ -166,8 +181,13 @@ impl State {
     /// The milestone that the row waits for (F4-J3). A fix row waits for none: it repairs a
     /// pull request that is there already, and that can still merge (F4-J105).
     pub(crate) fn awaited_milestone(&self, row: &Task) -> Option<(usize, &Milestone)> {
-        let is_awaited = |m: &Milestone| m.state == MilestoneState::Pending && row.fix_of.is_none();
-        self.milestone_of(row).filter(|(_, m)| is_awaited(m))
+        self.awaited_by_goal(row.goal.filter(|_| row.fix_of.is_none())?)
+    }
+
+    /// The milestone that the rows of the goal wait for.
+    pub(crate) fn awaited_by_goal(&self, goal: GoalId) -> Option<(usize, &Milestone)> {
+        let milestone = self.milestone_with(goal);
+        milestone.filter(|(_, m)| m.state == MilestoneState::Pending)
     }
 
     pub(crate) fn milestone_hold(&self, row: &Task) -> Option<Binding> {

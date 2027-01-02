@@ -2,6 +2,7 @@
 //! of it when the task behind it ends without doing the work.
 
 use crate::decision::{Decision, DecisionState, Ruling};
+use crate::goal::Way;
 use crate::ids::{DecisionId, TaskId};
 use crate::model::{DepCause, DropReason, TaskSource, TaskState, Until};
 use crate::state::{LandingRecord, Refused, State, Task};
@@ -293,12 +294,16 @@ impl State {
         Err(Refused(why))
     }
 
-    /// Whether the task waits for the decision (flow 2 §2): it needs the decision, or
-    /// it waits for a task that does, over any number of edges, needs and holds. A
+    /// The way from these tasks to the decision (flow 2 §2): one of them needs it, or
+    /// waits for a task that does, over any number of edges, needs and holds. A
     /// need on a decision that is in force is met, and no wait goes on behind it.
-    pub(crate) fn waits_for_decision(&self, task_id: TaskId, id: &DecisionId) -> bool {
-        let mut seen = BTreeSet::from([task_id]);
-        let mut open = vec![task_id];
+    ///
+    /// The way also has the milestones that its rows wait for. [`State::behind`] says whether
+    /// the decision holds one before these.
+    pub(crate) fn way_to(&self, id: &DecisionId, from: impl IntoIterator<Item = TaskId>) -> Way {
+        let mut way = Way::default();
+        let mut open: Vec<TaskId> = from.into_iter().collect();
+        let mut seen: BTreeSet<TaskId> = open.iter().copied().collect();
         while let Some(at) = open.pop() {
             let live = self.tasks.get(&at).filter(|task| !task.state.is_terminal());
             let Some(row) = live else {
@@ -310,8 +315,12 @@ impl State {
                 .filter_map(|need| self.needed_decision(need));
             let unmet: Vec<&Decision> = needed.filter(|it| it.in_force().is_none()).collect();
             if unmet.iter().any(|it| it.asked.decision_id == *id) {
-                return true;
+                way.meets_it = true;
+                return way;
             }
+            let awaited = self.awaited_milestone(row);
+            let awaited = awaited.filter(|_| row.state.is_unstarted());
+            way.milestone = way.milestone.max(awaited.map(|(place, _)| place));
             let held_on = unmet.iter().filter_map(|it| match it.state {
                 DecisionState::Held { until } => Some(until),
                 DecisionState::Raised
@@ -322,7 +331,7 @@ impl State {
             let next = self.waits_on(row).into_iter().chain(held_on);
             open.extend(next.filter(|task| seen.insert(*task)));
         }
-        false
+        way
     }
 
     /// `task_id`, and every task that it waits for, over any number of edges.
