@@ -396,6 +396,8 @@ pub fn task(n: u64, priority: Priority) -> TaskCreated {
         source: TaskSource::Cli,
         fix_of: None,
         rulings: Vec::new(),
+        covers: vec![],
+        fault_of: None,
     }
 }
 

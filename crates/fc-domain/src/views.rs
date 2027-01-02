@@ -2,7 +2,8 @@
 //! operator command, which effects are still owed, and when to tick next.
 
 use crate::event::EventBody;
-use crate::ids::{AttemptRef, HostId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
+use crate::goal::Goal;
+use crate::ids::{AttemptRef, HostId, ItemId, JudgmentId, PrRef, RepoName, TaskId, Timestamp};
 use crate::knobs;
 use crate::landing::{first_look_until, last_push};
 use crate::model::{
@@ -493,6 +494,21 @@ impl State {
                 }
                 Some(_) => {}
             }
+        }
+        if let Some(id) = e.fault_of {
+            if !self.goals.contains_key(&id) {
+                return refuse(format!("{id} is not a goal"));
+            }
+            if let Some(goal) = e.goal {
+                return refuse(format!(
+                    "a fault of {id} links no goal, because it holds none open: leave out {goal}"
+                ));
+            }
+        }
+        let goal = e.goal.and_then(|id| self.goals.get(&id));
+        let items: Vec<ItemId> = goal.into_iter().flat_map(Goal::items).collect();
+        if let Some(item) = e.covers.iter().find(|item| !items.contains(item)) {
+            return refuse(format!("{item} is not an item of the goal of the task"));
         }
         let known = |edge: &&Edge| self.tasks.contains_key(&edge.task_id);
         if let Some(edge) = e.deps.iter().find(|edge| !known(edge)) {

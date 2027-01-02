@@ -121,8 +121,9 @@ exist once in the spec (confirmed, J34).
 
 **Built** (2026-12-26), in `goal.rs` and `apply/goals.rs`: the event `goal.created` with its checks,
 and the goal in the state, with a name, a repo, a milestone, its criteria and its exit check. A goal
-starts `open`. [§6.1](#61-states) says what can change it. Its decisions, and the ties of its rows to
-them, are not built. No command records these events yet, so no log has a goal, and
+starts `open`. [§6.1](#61-states) says what can change it. The core computes which decisions are about it
+from its rows ([§6.3](#63-every-way-a-row-of-a-goal-is-made)). The rulings behind its items, and the ties of
+its rows to those, are not built. No command records these events yet, so no log has a goal, and
 `core task add --goal` is refused for each one. The checks are for the commands to come:
 
 - The repo is enrolled, and the milestone is `pending` or `active`.
@@ -131,6 +132,8 @@ them, are not built. No command records these events yet, so no log has a goal, 
   (**judgment**, F11-J36).
 - A spec id is refused, because nothing in the core reads a spec yet (**judgment**, F11-J37).
 - A task links a goal that exists and has the same `repo` (J32, F11-J4).
+- A task `covers` items of its own goal only. One with `fault_of` links no goal, and names one that exists
+  ([§7.1](#71-closing-below-the-release-bar)).
 
 ### 1.5 Milestone
 
@@ -642,7 +645,7 @@ judge them done.
 | the exit check ([§6.1](#61-states), [§7](#7-exit-check)) | the close, and fault rows, which link no goal | does not start while the goal waits. A goal that comes to wait while it is `closing` goes back to `open`, and no result is applied (§6.1) |
 | `survey` ([§3.1](#31-planner-tier-complex)) | proposed goals, as items. No row | the core refuses `tasks[]` in its result. Its items follow [§5.2](#52-items), so one that covers a decision waits |
 | **Not planned** | | |
-| a ruling ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)), also of a redesign | the option's rows | `needs` on the decision, the `needs` and the `covers` of its subject row, and the fields of §1.4. So an item whose row was redesigned stays covered, and no `decompose` starts for it |
+| a ruling ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)), also of a redesign | the option's rows | `needs` on the decision, the `needs` of its subject row and, but for a `research` row, its `covers`, and the fields of §1.4. So an item whose row was redesigned stays covered, and no `decompose` starts for it |
 | `follow_ups[]` and `finished_by` | a follow-up | the `needs` and the rulings of the row it comes from |
 | a copy ([flow 2 §7.1](flow-02-decisions.md#71-what-happens-to-each-row)) | one row | the `needs` and the `covers` of its original. It is `paused` if the original was. It is `blocked` only for a redesign decision about the original that is still open, and `queued` otherwise |
 | a revert row (flow 2 §7.1) | work that undoes | none. It builds nothing new, and it must not wait for the ruling that it undoes |
@@ -672,6 +675,21 @@ the goal that ran since as a row of the replaced ruling. The revert rows list it
 and a copy does it again. The core cannot tell which of those rows used the option. Answering a
 default before the goal is planned further ends this, because a planned row does not need
 an `answered` decision.
+
+**Built** (2026-12-27), in `goal/decisions.rs`. No command makes a goal yet, so no log has a row of one:
+
+- **The decisions about a goal** by the subject and the `needs` of its rows, whether the goal waits for one of them,
+  what a planned row needs, and which items nobody covers. The planner, the goal rule and the exit check are to
+  ask these functions.
+- **Each line of the table that is not planned.** The rows of a ruling go to the goal that the entry names, and they
+  cover the items of the subject when they are in the same goal. One of the kind `research` covers nothing, because it
+  delivers no code (**judgment**, F11-J43). A copy covers what its
+  original covers. A row that a run leaves behind, a fix row and the research row of a steer are of the goal and cover nothing,
+  because the row that they come from still does. An undo has no goal (F2-J179).
+- **`fault_of`** goes with the work, as `needs` do (**judgment**, F11-J44).
+
+Not built: every planned line, a goal or an item as what a decision is about, and the rows that `core task add`
+makes for a goal.
 
 ## 7. Exit check
 
@@ -796,6 +814,11 @@ column: a row that keeps a milestone never waits in silence for a row of a later
 ([flow 4 §2](flow-04-scheduling.md#2-waiting-filters), F4-J22). A new guard on a milestone
 state needs a line here.
 
+**Built** (2026-12-27): the first line, for the hold ([flow 2 §2](flow-02-decisions.md#2-states-and-transitions)).
+Milestones can hold each other in a circle: D-1 holds M-2, a row of M-3 waits for that, and a row of M-1 waits for
+the row of M-3. So D-1 holds M-1 too. `State::first_milestone_held_by` finds the first one of all, and a row that
+waits for any later one never starts before the answer. The other two lines come with ingest and with the release run.
+
 ### 8.2 The release run
 
 While a milestone is `releasing`, the core does this per repo (**judgment**,
@@ -903,12 +926,13 @@ decision otherwise, as `task.created` already is.
 | `gh.release_run_observed` | input | GitHub via core | `repo`, `workflow`, `run_id`, `head_sha`, `status`, `gate_conclusion?`, `failed_jobs[]` |
 | `alert.raised` | decision | core | new kinds: `no-next-milestone`, `release-gate-missing`, `release-run-stuck`, `release-red-repeat`, `ingest-returned`, `subject-job-failed`, `exit-check-waiting` |
 
-`task.created` gains sources: `generator {generator_id, run_no}`, `planner
+`task.created` v4 has `covers[]` and `fault_of` (built, 2026-12-27). A stored v3 reads with neither. It
+gains sources: `generator {generator_id, run_no}`, `planner
 {job_id}`, `ingest {item_id}`, `fault {goal_id}` and `release-red {milestone,
 repo, run_id}`. Only `generator` rows, and the follow-ups of such rows, count as generated in flow 4's order. The row of a
 quality finding also carries `dedupe_key`, `category` and `severity`. Flow 4
 reads the last two: a `security` finding of `high` or `critical` severity
-outranks goal work (confirmed, round 9).
+outranks goal work (confirmed, round 9). No source is built yet. Each comes with the rule that makes its rows.
 
 ## 12. Refusals
 
@@ -1075,6 +1099,7 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
   that were posted before goals had ids can hold any words there. A goal that nobody made means the maintenance
   lane ([flow 2 §6](flow-02-decisions.md#6-carrying-a-ruling-out)) and refuses no draft. Until the rows of an option
   take goals (part G4 of unit 12), the core ignores the name of a goal that exists too, and the row is maintenance.
+  That part is built: F11-J43.
 - **F11-J40** (2026-12-26, builds F11-J28): one rule ends the rows of a withdrawn goal and those of a replaced
   ruling, and a row of both ends for its ruling. No `core task unstick` starts such a row again. Two kinds of rows
   do not end by it. A fix row follows its pull request, which can still merge. A row that names a duplicate ends as
@@ -1094,6 +1119,23 @@ The layout is **judgment** (F11-J23), and flow 10 draws the v1 pages.
   and a move is one of the ways out. The refusal names the goal that has to move first. When that one is refused in its
   turn for a goal before it, no order works, and the refusal names the commands that end the wait. `core task remove-dep` loses
   the edge, so one command that moves several goals at once is in the plan.
+- **F11-J43** (2026-12-27, ends the interim of F11-J39): a row of a ruling links the goal that its entry names, if that goal is
+  `open` and of the repo of the decision. Any other name means maintenance, and refuses nothing. The rows of a redesign stay
+  in the goal of the original, whatever the entry says (J10). A row covers the items of the subject only when it is in the
+  same goal, because the ids of criteria are counted in each goal. A `research` row covers nothing. It only finds something
+  out, and an item that nobody builds has to come back to the planner. The page of a draft prints the goal that each row gets,
+  and not the name that the drafter wrote.
+- **F11-J44** (2026-12-27): `fault_of` goes on to a copy, to the rows of a redesign, to a follow-up and to the row that waits for an
+  answer, because these go on with the repair. The rows of another question do not get it. Rejected: `fault_of` on the first
+  row alone, because nobody could then see that the fault is still open in another row.
+- **F11-J45** (2026-12-27, builds F11-J33 for a hold): `core decision defer` and `core decision steer` are refused when the task would
+  wait for a milestone that the decision holds back. A question with such a `held_until` is taken, and its hold ends with
+  `cycle` as it begins. The run that asked cannot see the milestones, and a refused result would cost it an attempt.
+- **F11-J46** (2026-12-27): a task that *runs* can be waited for, whatever the milestone of its goal is. It goes on also when its
+  goal has moved to a later milestone. If it has to start again, it waits for that milestone, and the hold ends with `cycle` then.
+- **F11-J47** (2026-12-27): a goal also waits for a decision about it that is `held`, and with that for all that the hold waits for. So a
+  decision that such a hold waits for keeps the milestone of the goal, although no row of the goal waits for it. Without this
+  D-2, about a goal of M-1, could wait for a row that needs D-1, and D-1 for a row of M-2, and nothing would ever go on.
 
 ## Open questions
 

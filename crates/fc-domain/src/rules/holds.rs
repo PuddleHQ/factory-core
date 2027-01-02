@@ -49,7 +49,7 @@ fn go_on(state: &State, decision: &Decision) -> Option<Batch> {
     let DecisionState::Held { until } = decision.state else {
         return None;
     };
-    let waits_for_it = |task_id| state.waits_for_decision(task_id, &decision.asked.decision_id);
+    let waits_for_it = |task_id| state.behind(task_id, &decision.asked.decision_id).is_some();
     let released = |outcome| {
         EventBody::DecisionReleased(DecisionReleased {
             decision_id: decision.asked.decision_id.clone(),
@@ -108,5 +108,7 @@ fn research(state: &State, decision: &Decision, proposal: &str) -> TaskCreated {
         },
         fix_of: None,
         rulings: vec![],
+        covers: vec![],
+        fault_of: None,
     }
 }

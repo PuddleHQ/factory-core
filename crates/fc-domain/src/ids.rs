@@ -194,6 +194,18 @@ impl From<&str> for DecisionId {
 }
 
 named_id!(
+    /// What a goal has to reach, as a row names it that builds it: the id of a criterion or of
+    /// a part of the spec.
+    ItemId
+);
+
+impl From<CriterionId> for ItemId {
+    fn from(id: CriterionId) -> Self {
+        Self(id.to_string())
+    }
+}
+
+named_id!(
     /// An option of a decision, such as `A` (flow 2 §4). An option that is
     /// still the same in a new draft keeps its id.
     OptionId

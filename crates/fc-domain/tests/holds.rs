@@ -220,6 +220,8 @@ fn a_steer_makes_one_research_row_and_the_decision_waits_for_it() {
                 },
                 fix_of: None,
                 rulings: vec![],
+                covers: vec![],
+                fault_of: None,
             };
             assert_eq!(
                 decisions[..2],

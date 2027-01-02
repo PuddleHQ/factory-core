@@ -456,5 +456,7 @@ pub(crate) fn start(state: &State) -> Batch {
         source: TaskSource::Fix,
         fix_of: Some(fix),
         rulings: Vec::new(),
+        covers: Vec::new(),
+        fault_of: None,
     })]
 }

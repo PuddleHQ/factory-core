@@ -187,6 +187,8 @@ fn a_block_starts_one_round_in_its_own_pass_and_raises_nothing() {
             plan: None,
         }),
         rulings: vec![],
+        covers: vec![],
+        fault_of: None,
     });
     assert_eq!(made, [&expected]);
     let names = names(&decisions);

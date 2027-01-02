@@ -8,7 +8,7 @@
 
 mod common;
 use common::decisions::*;
-use common::goals::{add_goal, goal_withdrawn};
+use common::goals::{add_goal, goal, goal_withdrawn};
 use common::*;
 use fc_domain::binding::Binding;
 use fc_domain::decision::*;
@@ -135,6 +135,8 @@ fn a_default_makes_the_rows_of_its_option_in_the_pass_of_the_ruling() {
         },
         fix_of: None,
         rulings: vec![ruling("D-1", 1)],
+        covers: vec![],
+        fault_of: None,
     };
     let second = TaskCreated {
         task_id: TaskId(5),
@@ -275,18 +277,19 @@ fn a_carried_row_has_the_priority_of_what_it_unblocks() {
     );
 }
 
-/// J10 and J32. Nothing reads the goal that an entry names, and a withdrawn one takes no rows
-/// (F11-J28).
+/// J10 and J32. Whatever the entry of a redesign names, its row stays in the goal of the
+/// original. A withdrawn goal takes no rows (F11-J28).
 #[test]
-fn a_carried_row_is_in_the_maintenance_lane_unless_it_goes_on_with_a_redesigned_row() {
+fn the_rows_of_a_redesign_stay_in_the_goal_of_the_original() {
     let rows = || {
         let mut row = entry_row("r1", &[]);
-        row["goal"] = json!("GL-3");
+        row["goal"] = json!("GL-4");
         [row]
     };
     let start = || {
         let mut sim = Sim::ready();
         add_goal(&mut sim, 3);
+        sim.input(EventBody::GoalCreated(goal(4, 1, &["it works"])));
         let original = TaskCreated {
             goal: Some(GoalId(3)),
             priority: Priority::P3,
@@ -296,17 +299,14 @@ fn a_carried_row_is_in_the_maintenance_lane_unless_it_goes_on_with_a_redesigned_
         add(&mut sim, needing(2, Priority::P1, &["D-1"]));
         sim
     };
-    let mut asked = start();
     let mut redesigned = start();
     let mut withdrawn = start();
     withdrawn.input(goal_withdrawn(3));
 
-    default_of(&mut asked, question("D-1"), &rows());
     default_of(&mut redesigned, redesign("D-1", 1), &rows());
     default_of(&mut withdrawn, redesign("D-1", 1), &rows());
 
     let got = |sim: &Sim| (row(sim, 3).goal, row(sim, 3).priority);
-    assert_eq!(got(&asked), (None, Priority::P1));
     assert_eq!(got(&redesigned), (Some(GoalId(3)), Priority::P3));
     assert_eq!(got(&withdrawn), (None, Priority::P3));
 }

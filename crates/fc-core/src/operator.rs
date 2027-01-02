@@ -481,6 +481,8 @@ impl Operator for OperatorService {
                 source: TaskSource::Cli,
                 fix_of: None,
                 rulings: Vec::new(),
+                covers: Vec::new(),
+                fault_of: None,
             }))
         });
         let (input, duplicate) = self.record(&r.idempotency_key, actor, build).await?;
@@ -1633,6 +1635,8 @@ mod tests {
             source: TaskSource::Cli,
             fix_of,
             rulings: vec![],
+            covers: vec![],
+            fault_of: None,
         })
     }
 
