@@ -429,12 +429,12 @@ async fn the_probe_starts_claude_without_auto_memory_and_the_accounts_mcp_server
 
 /// The first report or sample of a probe whose tmux fails its first
 /// `failures` calls of `new-session`, as it does when the call reaches a
-/// server that is about to exit.
+/// server that is about to exit. With it, how many calls there were until then.
 #[expect(
     clippy::unwrap_used,
     reason = "test support: a panic is how a test fails"
 )]
-async fn first_message_after(failures: u32) -> Option<Body> {
+async fn first_message_after(failures: u32) -> (Option<Body>, usize) {
     let mut core = Core::start().await;
     let bin = tempfile::tempdir().unwrap();
     let tmux = bin.path().join("tmux");
@@ -470,31 +470,33 @@ exec tmux "$@"
     let env = [("PATH", std::path::Path::new(&path))];
     let (_daemon, mut link) = probing_in(&mut core, &host, &env).await;
     let messages = link.until(|b| probe_msg(b).is_some()).await;
-    messages.last().and_then(|m| m.body.clone())
+    let calls = std::fs::read(bin.path().join("tmux.calls")).unwrap();
+    (messages.last().and_then(|m| m.body.clone()), calls.len())
 }
 
 /// F5-J106: the session before it was the last one of its server, which can
 /// still be there when the new one starts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_probe_starts_although_the_server_of_the_session_before_it_is_exiting() {
-    let first = first_message_after(1).await;
+    let (first, calls) = first_message_after(1).await;
     assert_eq!(
-        first.as_ref().and_then(probe_msg).as_deref(),
-        Some("sample subscription:t 11 Probe")
+        (first.as_ref().and_then(probe_msg).as_deref(), calls),
+        (Some("sample subscription:t 11 Probe"), 2)
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_probe_that_tmux_starts_no_session_for_is_down_at_once_with_the_reason() {
-    let first = first_message_after(1000).await;
+    let (first, calls) = first_message_after(1000).await;
     let Some(Body::UsageProbe(report)) = first else {
         panic!("no report: {first:?}")
     };
     assert_eq!(
-        (report.state(), report.detail.as_str()),
+        (report.state(), report.detail.as_str(), calls),
         (
             State::Down,
-            "tmux starts no session: server exited unexpectedly"
+            "tmux starts no session: server exited unexpectedly",
+            5
         )
     );
 }

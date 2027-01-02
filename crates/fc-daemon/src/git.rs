@@ -181,8 +181,8 @@ async fn git_judged_to(
     answer(repo, &all, &out)
 }
 
-/// One lock for each mirror.
-type Locks = LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>;
+/// One lock for each path.
+pub(crate) type Locks = LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>;
 
 /// Held by a placement from its clone to its end, and by a removal until git has no record
 /// of the worktree and no branch of it. So a removal waits for a fetch: at its end git
@@ -190,15 +190,17 @@ type Locks = LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>;
 /// (F5-J163).
 static MIRROR_LOCKS: Locks = LazyLock::new(Default::default);
 
-async fn locked(mirror: &Path) -> tokio::sync::OwnedMutexGuard<()> {
-    let lock = MIRROR_LOCKS
+pub(crate) async fn locked(locks: &Locks, path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+    let lock = locks
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .entry(mirror.to_owned())
+        .entry(path.to_owned())
         .or_default()
         .clone();
-    let mirror = mirror.display();
-    let _over = say_if_slow(format!("the wait for {mirror}, which another git has"));
+    let path = path.display();
+    let _over = say_if_slow(format!(
+        "the wait for {path}, which another placement or cleanup has"
+    ));
     lock.lock_owned().await
 }
 
@@ -290,10 +292,10 @@ pub async fn prepare(
         return place_read_only(cfg, helper, key, &path, wt).await;
     }
     let mirror = mirror_path(cfg, &wt.repo);
-    let _placing = locked(&mirror).await;
+    let _placing = locked(&MIRROR_LOCKS, &mirror).await;
 
     if is_whole(&mirror).await? {
-        refuse_another_repo(&mirror, &cfg.repo_url(&wt.repo)).await?;
+        keep_to_its_remote(&mirror, &cfg.repo_url(&wt.repo)).await?;
     } else {
         clone(cfg, helper, key, &wt.repo, &mirror).await?;
     }
@@ -419,27 +421,62 @@ async fn config_of(mirror: &Path, key: &str) -> anyhow::Result<Option<String>> {
 /// An error when the mirror is not of the remote `url`. `mirror_path` gives `a_b/c` and
 /// `a/b_c` one folder, and the run of one would get the code of the other and push to it
 /// (F5-J162).
-async fn refuse_another_repo(mirror: &Path, url: &str) -> anyhow::Result<()> {
+///
+/// A run can change the URL of origin, such as with `git remote set-url`. When `REMOTE_KEY`
+/// says that the mirror is of `url`, that is what happened, and the URL is set back
+/// (F5-J164). Without that proof a run of another repo could go on in the mirror, and would
+/// push to this one.
+async fn keep_to_its_remote(mirror: &Path, url: &str) -> anyhow::Result<()> {
     let origin = config_of(mirror, ORIGIN_KEY).await?.unwrap_or_default();
+    let is_known = config_of(mirror, REMOTE_KEY).await?.as_deref() == Some(url);
     if origin == url {
+        if !is_known {
+            git_beside_runs(mirror, &["config", "--replace-all", REMOTE_KEY, url]).await?;
+        }
         return Ok(());
     }
-    // A version before F5-J161 took a URL with a login.
-    let safe = without_logins(&origin);
-    let cut = if safe == origin {
-        ""
-    } else {
-        " (with a login or a query, left out here)"
-    };
     let shown = mirror.display();
+    let origin = shown_origin(&origin);
+    if is_known {
+        git_beside_runs(mirror, &["config", "--replace-all", ORIGIN_KEY, url]).await?;
+        crate::log(&format!(
+            "a run made the origin of {shown} {origin}, and it is {url:?} again"
+        ));
+        return Ok(());
+    }
+    let [dir, right] = [&shown.to_string(), url].map(quoted);
     bail!(
-        "the mirror {shown} is of {safe:?}{cut} and not of {url:?}. If the repo moved, or \
-         a run wrote that URL, set the right one with `git -C {shown} config --replace-all \
-         {ORIGIN_KEY} '{url}'`. If they are two repos, their names give one folder: write the URL \
+        "the mirror {shown} is of {origin} and not of {url:?}. If the repo moved, or \
+         a run wrote that URL, set the right one with `git -C {dir} config --replace-all \
+         {ORIGIN_KEY} {right}`. If they are two repos, their names give one folder: write the URL \
          of one in another way in [remotes] of the core, such as with https:// or file:// in front"
     )
 }
 
+/// How many bytes of the URL of origin an error and the log show. A run can write any text
+/// there, and the core records the error for good.
+const ORIGIN_SHOWN: usize = 200;
+
+/// The URL of origin for an error and the log. A run can have given it a token.
+fn shown_origin(origin: &str) -> String {
+    let safe = without_logins(origin);
+    let start = &safe[..safe.floor_char_boundary(ORIGIN_SHOWN)];
+    let more = if start == safe { "" } else { "..." };
+    let cut = if safe == origin {
+        ""
+    } else {
+        " (with a login, a query or a fragment, left out here)"
+    };
+    format!("{start:?}{more}{cut}")
+}
+
+/// `text` as one word of a command that a person copies into a shell.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The remote that the daemon made the mirror for, or found it to be of.
+const REMOTE_KEY: &str = "factory.remote";
 const ORIGIN_KEY: &str = "remote.origin.url";
 const REFSPEC_KEY: &str = "remote.origin.fetch";
 const REFSPEC: &str = "+refs/heads/*:refs/remotes/origin/*";
@@ -474,6 +511,7 @@ async fn clone(
         .env(MARKER_VAR, marker(cfg, key));
     let out = output(&cfg.mirror_root, &clone, &mut git_clone).await?;
     answer(&cfg.mirror_root, &clone, &out)?;
+    git(&half, &["config", REMOTE_KEY, &url]).await?;
     git(&half, &["config", REFSPEC_KEY, REFSPEC]).await?;
     std::fs::rename(&half, mirror).with_context(|| format!("renaming {to}"))
 }
@@ -503,7 +541,8 @@ fn refuse_what_no_clone_makes(mirror: &Path) -> anyhow::Result<()> {
     }
     let shown = mirror.display();
     let help = if mirror.join("HEAD").exists() {
-        format!("put its refspec back with `git -C {shown} config {REFSPEC_KEY} '{REFSPEC}'`")
+        let dir = quoted(&shown.to_string());
+        format!("put its refspec back with `git -C {dir} config {REFSPEC_KEY} '{REFSPEC}'`")
     } else {
         "save what you need of it and remove the folder".to_owned()
     };
@@ -997,7 +1036,7 @@ async fn keep_commits(
     git(mirror, &keep).await?;
     crate::log(&format!(
         "commits of {branch} that origin does not have stay for {LEFT_DAYS} days: git -C {} log {left}",
-        mirror.display()
+        quoted(&mirror.display().to_string())
     ));
     Ok(())
 }
@@ -1117,7 +1156,7 @@ pub async fn remove(
 ) -> anyhow::Result<()> {
     let mirror = mirror_path(cfg, repo);
     let gone = gone_of(path);
-    let removing = locked(&mirror).await;
+    let removing = locked(&MIRROR_LOCKS, &mirror).await;
     if path.exists() {
         refuse_in_use(&[&path.to_owned()], &in_use()?)?;
         if let Some(reason) = keep_reason(path).await {

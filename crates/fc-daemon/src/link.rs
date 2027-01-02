@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -596,9 +596,11 @@ async fn holds_within(limit: Duration, done: impl Fn() -> bool) -> bool {
     true
 }
 
-/// The core asks again on each new stream. One removal at a time, so the
-/// second finds the directory gone and does not walk it beside the first.
-static REMOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The core asks again on each new stream. One removal at a time for each mirror, so the
+/// second finds the directory gone and does not walk it beside the first. A cleanup can
+/// wait long for a fetch in its mirror, and only those of the same repo wait behind it.
+/// What a run only read has no mirror, and its removals have the key `work_root`.
+static REMOVING: git::Locks = LazyLock::new(Default::default);
 
 fn have_ended<'a>(ctx: &Ctx, mut attempts: impl Iterator<Item = &'a AttemptKey>) -> bool {
     attempts.all(|key| {
@@ -634,7 +636,7 @@ pub(crate) async fn earlier_attempts_end(ctx: &Ctx, rec: &AttemptRecord) {
 /// them: an attempt whose placement was cut off names no path.
 async fn cleanup_judged(ctx: Arc<Ctx>, job_id: String, attempts: Vec<AttemptKey>) {
     let all_ended = holds_within(RUN_ENDS, || have_ended(&ctx, attempts.iter())).await;
-    let _removing = REMOVING.lock().await;
+    let _removing = git::locked(&REMOVING, &ctx.cfg.work_root).await;
     let until = tokio::time::Instant::now() + PROCESS_ENDS;
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
     for key in attempts {
@@ -704,7 +706,6 @@ async fn try_cleanup(ctx: Arc<Ctx>, task_id: &str, paths: Vec<String>) -> std::i
         holds_within(RUN_ENDS, ended).await;
         records = ctx.task_records(task_id)?;
     }
-    let _removing = REMOVING.lock().await;
     let paths: Vec<PathBuf> = if paths.is_empty() {
         records
             .iter()
@@ -719,6 +720,11 @@ async fn try_cleanup(ctx: Arc<Ctx>, task_id: &str, paths: Vec<String>) -> std::i
             path: path.display().to_string(),
             reason: reason.to_owned(),
         };
+        let rec = records
+            .iter()
+            .find(|r| r.phase.placed().is_some_and(|p| p.worktree == path));
+        let repo = rec.map(|r| r.repo.clone()).unwrap_or_default();
+        let _removing = git::locked(&REMOVING, &git::mirror_path(&ctx.cfg, &repo)).await;
         if !path.starts_with(&ctx.cfg.work_root) || path.components().any(|c| c.as_os_str() == "..")
         {
             kept.push(keep("outside the work root"));
@@ -732,10 +738,6 @@ async fn try_cleanup(ctx: Arc<Ctx>, task_id: &str, paths: Vec<String>) -> std::i
         {
             kept.push(keep(&reason));
         } else {
-            let rec = records
-                .iter()
-                .find(|r| r.phase.placed().is_some_and(|p| p.worktree == path));
-            let repo = rec.map(|r| r.repo.clone()).unwrap_or_default();
             let branch = rec
                 .and_then(|r| r.phase.placed())
                 .map_or_else(|| format!("task/{task_id}"), |p| p.branch.clone());

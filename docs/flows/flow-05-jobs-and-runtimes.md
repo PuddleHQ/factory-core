@@ -1053,10 +1053,15 @@ a cleanup.
   compares the URL of the mirror's origin with that of its repo. When they differ it fails, and names both and the
   command that sets the new URL. That command is for one repo at a new URL, such as after a change of
   `repo_url_template`. A run that goes on pushes to the new URL from then on, because its worktree has the config of
-  the mirror. A run can write that URL too. Then every later placement of the repo on this host fails until a person
-  sets it back, and no run gets its code from there. Of two repos, one gets a URL in `[remotes]` that is written in
-  another way, such as with `file://` in front. Only a placement compares. A kill needs no mirror, and a cleanup
-  finds it by the same name as before.
+  the mirror. Of two repos, one gets a URL in `[remotes]` that is written in another way, such as with `file://` in
+  front. Only a placement compares. A kill needs no mirror, and a cleanup finds it by the same name as before.
+- **The daemon sets back an origin that a run changed** (**judgment**, F5-J164), such as with `git remote set-url`.
+  It keeps the URL in a key of its own in the config of the mirror, `factory.remote`. It writes that key at the clone,
+  and after a comparison that finds the right URL. When the key has the URL of the repo and origin has another one, or
+  none, a run changed origin. The placement then sets the URL back, says so in the log and goes on. When the key is
+  missing or has another URL, the placement fails as above.
+- **`repo_url_template` is a URL or a path from the root.** The daemon refuses a relative path at its start, and drops
+  a space at either end. Git writes neither into the mirror as it stands in the config, so no comparison could pass.
 - **A placement that waits for the mirror is named in the log** after 10 s. Another git has the mirror, and a
   git that waits for a disk is not ended (flow 8 §3).
 - **No URL of a remote has a login** (**judgment**, F5-J161). It goes into the log, into the name of the mirror and
@@ -1082,9 +1087,11 @@ git has the config file, or when a ref is not what it read before.
 
 - **A placement and a cleanup take turns** (**judgment**, F5-J163). The cleanup waits for the fetch of the
   placement too. At the end of a fetch git reads every worktree and every local branch of the mirror, and it
-  fails when one goes meanwhile. Other cleanups on the host wait behind that one, and no placement does: the
-  cleanup has no turn yet. A fetch that stands still is ended after 4 min (F5-J159), and one that moves has no
-  limit. The files of the worktree are deleted after the turn.
+  fails when one goes meanwhile. Other cleanups in that mirror wait behind that one. Those of other repos, and of
+  jobs that only read, do not. No placement does either: the cleanup has no turn yet. A fetch that stands still is
+  ended after 4 min (F5-J159), and one that moves has no limit. The files of the worktree are deleted after the turn.
+- **Open:** a run that deletes a local branch or prunes worktrees in the mirror during a fetch can still make that
+  fetch fail.
 - No lock of the daemon holds back a run. So a placement tries its write to the config, or its fetch,
   again when git says that the config is locked, or that a ref of origin was moved or made meanwhile.
   It does so up to 5 times, with 0.5 s between them, and the daemon's log has each.
@@ -3671,9 +3678,14 @@ The next eight are of 2026-12-23, for the `review` job.
   they differ (§3.10). Rejected: a name that no two repos share. Every mirror of today would get a new name. A cleanup
   would not find the worktrees of the old one, and its commits that origin does not have would stay where nobody looks.
 - **F5-J163** (2026-12-27): a cleanup waits for a fetch in the same mirror (§3.10). It did not before, so that a
-  long fetch would hold up no cleanup. The fetch failed in 6 of 5,126 placements beside cleanups, with git 2.56.1.
+  long fetch would hold up no cleanup. Now it holds up those of its own repo only. The fetch failed in 6 of 5,126
+  placements beside cleanups, with git 2.56.1.
   Rejected: to try such a fetch again. Git has at least three texts for it, `failed to read .../commondir`,
   `Invalid path` and `bad object refs/heads/...`, and the next git can have others.
+- **F5-J164** (2027-01-02, narrows F5-J162): the daemon sets origin back when its own key in the mirror has the URL of the
+  repo (§3.10). Before, one `git remote set-url` of a run made every placement of the repo on that host fail until a
+  person came. Rejected: to set it back always. Of two repos with one folder, a run of the first can go on there, and
+  its next push would go to the second. A run can write the key too, and only one that means harm does.
 
 Registered globally on 2026-12-20 (the cross-check and the skeleton holes):
 J79 (`fix_of` rows), J81 (`Reject` is not a death), J82 (brief stamping and

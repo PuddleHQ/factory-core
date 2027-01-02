@@ -67,7 +67,7 @@ async fn a_git_that_takes_long_is_named_in_the_log_and_goes_on() {
     // The placement of the other run waits for the same mirror.
     let mirror = host.dir.path().join("mirrors/acme_api.git");
     let wait = format!(
-        "] still runs after 10s: the wait for {}, which another git has",
+        "] still runs after 10s: the wait for {}, which another placement or cleanup has",
         mirror.display()
     );
     assert!(waits.ends_with(&wait), "{waits}");
@@ -510,6 +510,71 @@ async fn the_cleanup_of_a_task_waits_for_a_process_that_is_about_to_end() {
 
     assert_eq!(shapes(&while_it_lives), Vec::<String>::new());
     assert_eq!(answer, Some(removed("T-88", &worktree)));
+}
+
+/// F5-J163. A cleanup waits for the fetch in its mirror, and a fetch that goes on has no
+/// limit on its time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleanup_that_waits_for_a_fetch_holds_up_none_of_another_repo() {
+    let mut core = Core::start().await;
+    let host = Host::new(&core);
+    let [other, waits, go] = ["other.git", "waits", "go"].map(|name| host.dir.path().join(name));
+    let (from, to) = (host.remote.to_string_lossy(), other.to_string_lossy());
+    git(host.dir.path(), &["clone", "-q", "--bare", &from, &to]);
+    let _daemon = Daemon(host.spawn_daemon(1));
+    core.register().await;
+    let mut link = core.reply(register_reply(1)).await;
+    let script = json!({"steps": [init("sess-1"), {"exit": 3}]});
+    let assign = |job: &str, id: &str| {
+        let mut body = host.assign(job, id, &script);
+        if let core_msg::Body::Assign(assign) = &mut body {
+            let worktree = assign.worktree.as_mut().unwrap();
+            if job == "J-2" {
+                worktree.repo = other.display().to_string();
+            }
+            if job == id {
+                worktree.branch = String::new();
+                worktree.read_branch = "main".into();
+            }
+        }
+        body
+    };
+    for (seq, job, id) in [(1, "J-1", "T-1"), (2, "J-2", "T-2"), (3, "J-3", "J-3")] {
+        link.send(seq, assign(job, id)).await;
+        link.until(is_terminal).await;
+    }
+    let [of_this, of_other, only_read] = ["T-1", "T-2", "J-3"].map(|id| {
+        let place = host.dir.path().join(format!("work/{id}/a1"));
+        place.display().to_string()
+    });
+    let serve = format!(
+        "touch {waits}; while [ -e {waits} ] && [ ! -e {go} ]; do sleep 0.05; done; \
+         git upload-pack",
+        waits = waits.display(),
+        go = go.display()
+    );
+    let cfg = fc_daemon::config::Config::load(&host.config).unwrap();
+    let mirror = fc_daemon::git::mirror_path(&cfg, &from);
+    git(&mirror, &["config", "remote.origin.uploadpack", &serve]);
+    link.send(4, assign("J-4", "T-4")).await;
+    assert!(eventually(|| waits.exists()).await, "no fetch begins");
+
+    link.send(5, cleanup_of("T-1", &of_this)).await;
+    let meanwhile = link.quiet_for(Duration::from_secs(1)).await;
+    link.send(6, cleanup_of("T-2", &of_other)).await;
+    link.send(7, cleanup_of("J-3", &only_read)).await;
+    let mut others = Vec::new();
+    for _ in 0..2 {
+        others.push(link.next().await.unwrap().body.unwrap());
+    }
+    std::fs::write(&go, "").unwrap();
+    let last = link.until(|b| matches!(b, Body::CleanupDone(_))).await;
+
+    assert_eq!(shapes(&meanwhile), Vec::<String>::new());
+    for answer in [removed("T-2", &of_other), removed("J-3", &only_read)] {
+        assert!(others.contains(&answer), "{others:?}");
+    }
+    assert_eq!(last.last().unwrap().body, Some(removed("T-1", &of_this)));
 }
 
 /// F5-J122. The daemon can die between the removal of a worktree and that of
