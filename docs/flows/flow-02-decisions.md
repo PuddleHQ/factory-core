@@ -1277,8 +1277,8 @@ core CLI command or a button on the decision page, and one recorded event with
   a new draft, or the user answers or withdraws.
 - **How the user answers.** The driver presents the decision and prepares the `core
   decision answer` command, and the user runs it with the user's own token. Once the
-  decision page of [§12](#12-ui-view) works, the user can answer there instead, with the
-  same token. That the driver asks the user is confirmed. The two ways are **judgment**
+  decision page of [§12](#12-ui-view) works, the user can answer there instead. `core page`
+  signs them in with the same token, and the page itself never gets it. That the driver asks the user is confirmed. The two ways are **judgment**
   (F2-J18), from the user's "if a UI is funtional then maybe the user could also drive the
   factory-factory UI to answer?". The token already decides the actor (verified,
   `crates/fc-core/src/operator.rs`; the check **judgment**, F2-J4). On one machine this
@@ -1640,7 +1640,7 @@ dir = "web/build"
 
 - **It is off by default.** Without `[page]` the core opens no second port.
 - **Its address is another one at each start** (**judgment**, F2-J186): `http://p<32 hex digits>.localhost:<port>`, with a random name. `core page`
-  prints it. The system picks the port, or `port = 7444` in `[page]` fixes it, for an SSH tunnel for example. The core listens at that port on
+  prints it. The system picks the port, or `port = 7444` in `[page]` fixes it, for an SSH tunnel for example, but not in WSL (below). The core listens at that port on
   `127.0.0.1` and on `[::1]`. No other machine reaches those, and the page speaks plain HTTP.
 - It serves the files in `dir`, which it reads once, at its start. So a new build shows after a restart of the core. A page
   that cannot be served does not stop the factory: the core says why on stderr and works on (**judgment**, F2-J180).
@@ -1667,6 +1667,8 @@ dir = "web/build"
 - The core serves HTTP/1.1, 64 connections at once. More connections wait, so the page cannot take the open files that the other door needs.
   The core ends a connection that sends no request for 10 seconds, one whose answer nobody reads for 10 seconds, and one on which it refused a
   request by the table above or for its token. An answer that goes on, but has nothing to send for a while, may stay open.
+- **A program on this machine can still make the page slow.** With 600 idle connections that came back each time, an answer took 40 to 54 seconds. The
+  other door answered in 0.07 seconds, so the factory works on.
 - There is no cookie. A browser sends a cookie to every port of a name, so another program that serves a page on this machine could get it.
 
 **The login** (`page/sessions.rs`, **judgment**, F2-J184). The browser never gets the token of the user, because that can also set a
@@ -1676,27 +1678,39 @@ STOP and revoke a host.
    stands after the `#` is sent to no server and is in no log.
 2. The page sends the code to `POST /api/session`, once, and gets a session. The link works for 2 minutes, and the session for 12
    hours. The page sends the session in a header.
-3. The page then changes its address to `/`, so the code is not in it any more. Other tabs keep the session of an earlier login, which works no
+3. The page then changes its address to `/`, so the code is not in it any more. The history of the browser keeps the used code. Other tabs keep the session of an earlier login, which works no
    more. Nothing that another page of the browser opens or loads signs the person out.
-4. The core keeps the hash of both, in memory only. A restart of the core ends every session. The log has no event of a login.
+4. The core keeps the hash of both, in memory only. A restart of the core ends every session. A login is no event. The core's own log (stderr) has a line for
+   each, with the person and without the code.
 
 `/api` takes no token of an operator. A person has one link and one session: a new link ends the last ones.
 
-**A program of the same OS user can read the link before the person opens it**, in the scrollback of the terminal or in the
-arguments of the browser. If it also opens the link first, it has the session, and the core takes its answers for those of the person. This is what the person sees:
+**Another program can read the link before the person opens it:**
+
+| where | which program | when |
+|---|---|---|
+| in the scrollback of the terminal | one of the same OS user | as soon as `core page` has printed it |
+| in the arguments of a Linux program that gets the link, such as `xdg-open` and the browser that it starts (`/proc/<pid>/cmdline`) | **one of any OS user of the machine**. In a trial it opened the link first 3 times of 3 | as soon as that program starts. A click in a terminal on Linux can start one too. A click in a terminal on Windows starts none on Linux |
+
+**So paste the link into the address bar of the browser, and do not pass it to a command.** `core page` says the same.
+
+If the program opens the link first, it has the session, and the core takes its answers for those of the person. This is what the person sees:
 
 | what the person does | what happens |
 |---|---|
-| opens the link after the program did | the link does not sign in. The core ends the session of the program at once, and the page says that the link was used before and that another program could act in the name of the person until now |
+| opens the link after the program did | the link does not sign in. The core ends the session of the program at once. The page says that the link was used before and that another program could act in the name of the person. It says so at each later use too, so the program cannot use the warning up. The next `core page` says when the link was used, both times |
 | makes a new link | the core ends the session of the program. `core page` says when the session began that it ended, so the person can see that it was not their own |
-| neither | nothing shows it. The session ends after 12 hours |
+| neither | only the line in the core's log shows it. The session ends after 12 hours |
 
 A program that opens the link after the person gets no session. The person is signed out, and the page says so at the next click.
 
 - An answer that the program gave in between stays: it is final, and `core decision show` prints when it was given.
-- A person who opens the same link twice is signed out too, and needs a new link. The core cannot tell the two cases apart.
-- **The link does not protect against such a program, and it gives it nothing new.** The program can read `user.token` itself, and act as
-  the user without any of these signs. Only an OS user of their own for the runs of the factory closes that.
+- A person who opens the same link twice is signed out too, and needs a new link. The core cannot tell the two cases apart. The history of the browser
+  offers the used link again, and to open it there is such a second use: the person is signed out, with a false alarm.
+- After a restart of the core, `core page` says nothing of the last link. The core's log still has the line of each login.
+- **The link gives a program of the same OS user nothing new.** That one can read `user.token` itself, and act as the user without any of these signs.
+- **For a program of another OS user the arguments are a way that it does not have otherwise.** An OS user of their own for the runs of the factory keeps
+  `user.token` from them, and does not close this way.
 
 **Why the name is another one at each start** (**judgment**, F2-J186). A browser keeps a service worker for an address, and the worker then answers
 in the place of whoever listens there. A program that had the address of the page while the core was down, also one of another OS user, could
@@ -1705,12 +1719,17 @@ the signs above would show it. Another port at each start is not enough: one pag
 Nobody can plant one for a name that does not exist yet. Tried with the core and Chromium 159 on Linux: workers waited on the port of the page at `127.0.0.1`, `[::1]`,
 `localhost` and another name under it, and the link of `core page` showed the page of the core, with no worker.
 
-- **The name is no secret, and nothing depends on it as one.** It has to be new. Once the core listens, no other program gets the port at either
-  address, so whoever learns the name cannot answer for it. After the core has ended, the name is not used again. The session alone says who a person is. The
+- **The name is no secret, and nothing depends on it as one.** It has to be new. Once the core listens, no other program on the same system gets the port at either
+  address, so whoever learns the name cannot answer for it there. After the core has ended, the name is not used again. The session alone says who a person is. The
   log of the core has the port and not the name, because only the person needs it.
+- **A browser on Windows with the core in WSL does not have that protection.** Windows has ports of its own. If a program on Windows has the port first, the browser
+  reaches that program and not the core. It can show a page that looks right, and it gets the code of the link (tried with a fixed `port`).
+  - Do not set `port` in WSL. Nobody knows a port that the system picks before the core starts. That makes it harder and does not exclude it, because one program can hold many ports.
+  - A browser inside WSL reaches the core itself, so it is the way around. What the page does about this on Windows is open.
 - **The core needs both addresses.** Chromium takes each name under `localhost` for this machine without asking DNS, and tries `[::1]` before `127.0.0.1`. If
   another program has the port at one of them, or the machine has no IPv6, there is no page, and the core says why and works on.
 - **What it costs:** a bookmark and an open tab do not outlive a restart of the core, and neither does the session. After a restart, `core page` gives a new link.
+  The core also restarts after the machine slept for more than 2 minutes (F8-J3), so a session seldom lasts its 12 hours on a PC that sleeps.
 - **A tab that is still open after the core has ended** can get its answers from another program that takes the port. Such a program gets a session that is
   dead, and what a person answers there reaches no core.
 - **What is not known:** Firefox and Safari. A browser that asks DNS for a name under `localhost` does not find the page, or finds what the
@@ -2451,7 +2470,9 @@ Seven of 2026-12-27, for the page ([§12](#12-ui-view)). All are reversible defa
   list all check that. Rejected: to choose for each part what the page gets, because a sentence that nobody chose is then missing without a word: that a drafter
   failed, for example.
 - **F2-J184**: the login with a link that works once, and one session for each person. The second use of a link ends the session of the
-  first, as OAuth advises for its codes (RFC 6749, §4.1.2), so a stolen link cannot stay unseen once the person opens it. Rejected: the token
+  first, as OAuth advises for its codes (RFC 6749, §4.1.2), so a stolen link cannot stay unseen once the person opens it. The other form is possible and not
+  built: `core page` prints the code on a line of its own, and the person pastes it into the page. Then no program gets the code as an argument, also not after
+  a click. It costs one more step at each login. Rejected: the token
   in the browser, which can do more than the page needs. Rejected: no login, which lets every program that reaches the port
   answer, also one of another OS user. Rejected: many sessions for one person, because a stolen one would stay among them.
 - **F2-J185**: the core gives the policy of the page itself, with the hashes of the scripts in `index.html`. Rejected: to refuse an `index.html`

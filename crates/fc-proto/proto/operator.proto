@@ -400,7 +400,9 @@ message PageLinkRequest {}
 message PageLinkReply {
   string url = 1;                      // it holds a secret: whoever opens it first is the person
   string person = 2;                   // user or driver
-  string ended_session_of = 3;         // when the session began that this ends; empty without one
+  // Of the last link of this person. Both are empty when there is nothing to tell.
+  string last_session_began = 3;       // this link ends that session, if nothing did before
+  string last_link_used_again = 4;     // the second use, which ended that session
 }
 
 message QueueRequest {}

@@ -824,11 +824,13 @@ impl Operator for OperatorService {
             )
         })?;
         let code = new_secret()?;
-        let ended = self.sessions.link(by, &code);
+        let last = self.sessions.link(by, &code);
+        let again = last.as_ref().and_then(|last| last.again);
         Ok(Response::new(pb::PageLinkReply {
             url: format!("http://{host}/login#code={code}"),
             person: by.person().name().to_owned(),
-            ended_session_of: ended.map(utc).unwrap_or_default(),
+            last_session_began: last.map(|last| utc(last.began)).unwrap_or_default(),
+            last_link_used_again: again.map(utc).unwrap_or_default(),
         }))
     }
 

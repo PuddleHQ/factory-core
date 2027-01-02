@@ -33,6 +33,7 @@ struct Scripted {
     queue: pb::QueueReply,
     judgment: pb::JudgmentShowReply,
     page: pb::DecisionPage,
+    link: pb::PageLinkReply,
 }
 
 impl Scripted {
@@ -411,12 +412,7 @@ impl Operator for Scripted {
         request: Request<pb::PageLinkRequest>,
     ) -> Result<Response<pb::PageLinkReply>, Status> {
         self.take(request)?;
-        let began = "2026-12-24T09:00:00Z".to_owned();
-        Ok(Response::new(pb::PageLinkReply {
-            url: "http://p0.localhost:7444/login#code=c0de".into(),
-            person: "user".into(),
-            ended_session_of: if self.duplicate { began } else { String::new() },
-        }))
+        Ok(Response::new(self.link.clone()))
     }
 
     async fn decision_list(
@@ -534,6 +530,7 @@ async fn serve_with(duplicate: bool, fail: bool, status: pb::StatusReply, host: 
         queue: queue_reply(""),
         judgment: judgment(),
         page: page(),
+        link: pb::PageLinkReply::default(),
     };
     serve_scripted(scripted, host).await
 }
@@ -1714,15 +1711,37 @@ fn queue_reply(end: &str) -> pb::QueueReply {
 }
 
 #[tokio::test]
-async fn page_prints_the_link_alone_on_its_line_and_the_session_that_it_ends() {
+async fn page_prints_the_link_alone_on_its_line_and_what_became_of_the_last_one() {
     let link = "http://p0.localhost:7444/login#code=c0de\n\
-                It signs you in as the user. It works once, within 2 minutes: do not give it to anybody.\n";
-    assert_eq!(serve().await.cli(&["page"]).await.unwrap(), link);
-
-    let core = serve_with(true, false, pb::StatusReply::default(), "localhost").await;
+                It signs you in as the user. It works once, within 2 minutes. Paste it into the \
+                address bar of your browser, and do not pass it to a command: every user of this \
+                machine can read the arguments of a command.\n";
+    let (nine, ten) = ("2026-12-24T09:00:00Z", "2026-12-24T10:00:00Z");
     let ended = "It ended the session that began at 2026-12-24T09:00:00Z. If that was not yours, \
                  another program used your last link, and could answer in your name since then.\n";
-    assert_eq!(core.cli(&["page"]).await.unwrap(), format!("{link}{ended}"));
+    let twice = "Your last link was used twice: at 2026-12-24T09:00:00Z, and again at \
+                 2026-12-24T10:00:00Z, which ended the session of the first use. If one of the two \
+                 was not you, another program read the link, and could answer in your name in \
+                 between.\n";
+    for (began, again, told) in [("", "", ""), (nine, "", ended), (nine, ten, twice)] {
+        let scripted = Scripted {
+            received: Received::default(),
+            duplicate: false,
+            fail: false,
+            status: pb::StatusReply::default(),
+            queue: pb::QueueReply::default(),
+            judgment: judgment(),
+            page: page(),
+            link: pb::PageLinkReply {
+                url: "http://p0.localhost:7444/login#code=c0de".into(),
+                person: "user".into(),
+                last_session_began: began.into(),
+                last_link_used_again: again.into(),
+            },
+        };
+        let core = serve_scripted(scripted, "localhost").await;
+        assert_eq!(core.cli(&["page"]).await.unwrap(), format!("{link}{told}"));
+    }
 }
 
 #[tokio::test]
@@ -1844,6 +1863,7 @@ async fn an_empty_queue_is_one_line() {
         queue: pb::QueueReply::default(),
         judgment: judgment(),
         page: page(),
+        link: pb::PageLinkReply::default(),
     };
     let core = serve_scripted(scripted, "localhost").await;
 
@@ -1874,6 +1894,7 @@ async fn queue_counts_the_held_unsticks_when_nothing_else_waits() {
         },
         judgment: judgment(),
         page: page(),
+        link: pb::PageLinkReply::default(),
     };
     let core = serve_scripted(scripted, "localhost").await;
 
@@ -1895,6 +1916,7 @@ async fn queue_escapes_the_control_characters_of_every_text() {
         queue: queue_reply(&format!("{FORGED}\"")),
         judgment: judgment(),
         page: page(),
+        link: pb::PageLinkReply::default(),
     };
     let core = serve_scripted(scripted, "localhost").await;
 
@@ -2028,6 +2050,7 @@ async fn judgment_show_escapes_every_text() {
             redesign_question: x("which"),
         },
         page: page(),
+        link: pb::PageLinkReply::default(),
     };
     let core = serve_scripted(scripted, "localhost").await;
 
@@ -2128,6 +2151,7 @@ async fn serve_page(lines: Vec<pb::DecisionLine>) -> Core {
         queue: pb::QueueReply::default(),
         judgment: judgment(),
         page: pb::DecisionPage { lines },
+        link: pb::PageLinkReply::default(),
     };
     serve_scripted(scripted, "localhost").await
 }

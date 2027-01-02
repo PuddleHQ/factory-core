@@ -263,16 +263,18 @@ async fn every_answer_has_the_policy_of_the_page() {
     }
 }
 
-/// A program that holds connections open and sends nothing on them.
+/// A program that holds connections open at both addresses and sends nothing on them.
 #[tokio::test]
 async fn idle_connections_are_ended_and_leave_the_other_door_open() {
     let page = Page::start().await;
     let started = Instant::now();
     let mut idle = Vec::new();
-    for _ in 0..64 {
+    for _ in 0..32 {
         idle.push(page.connect().await);
+        idle.push(TcpStream::connect(("::1", page.port())).await.unwrap());
     }
-    // All slots are taken, so the page answers once those have run out of time.
+    // The addresses share the 64 slots, so all are taken. The page answers once those
+    // have run out of time.
     page.core.cli(&["status"]).await.unwrap();
     assert_eq!(page.own("GET /", &[]).await.status, 200);
     assert!(started.elapsed() > Duration::from_secs(5));
@@ -506,7 +508,7 @@ dir = \"{}\"
     }
 }
 
-/// A program of the same OS user reads the link first, and then the person opens it.
+/// Another program reads the link first, and then the person opens it.
 #[tokio::test]
 async fn a_link_signs_in_once_and_its_second_use_ends_the_session() {
     let page = Page::start().await;
@@ -528,21 +530,94 @@ async fn a_link_signs_in_once_and_its_second_use_ends_the_session() {
     assert_eq!((status, &first["person"]), (200, &json!("user")));
     assert_eq!((session.len(), me(session).await), (64, 200));
 
-    let used = "this link was used before, so the session that it gave is ended now. If you did \
-                not use it, another program read it and could act in your name until now. `core \
-                page` prints a new link";
-    assert_eq!(page.sign_in(&code).await, (401, json!({ "error": used })));
-    assert_eq!(me(session).await, 401);
+    // The other program can use the link again before the person does, so the third use has
+    // to warn as the second one does.
+    let used = "this link was used before, and the session that it gave has ended. If you did not \
+                use it before, another program read it and could act in your name with that \
+                session. `core page` prints a new link";
+    for _ in 0..2 {
+        assert_eq!(page.sign_in(&code).await, (401, json!({ "error": used })));
+        assert_eq!(me(session).await, 401);
+    }
+    let (status, _) = page
+        .post("session", "", &json!({ "code": code, "by": "user" }))
+        .await;
+    assert_eq!(status, 400);
 
+    let printed = page.core.cli_with("user.token", &["page"]).await.unwrap();
+    let told = printed.lines().nth(2).unwrap();
+    assert!(
+        told.starts_with("Your last link was used twice: at 2"),
+        "{printed}"
+    );
     let unknown = "this link does not work any more. `core page` prints a new one";
     assert_eq!(
         page.sign_in(&code).await,
         (401, json!({ "error": unknown }))
     );
-    let (status, _) = page
-        .post("session", "", &json!({ "code": code, "by": "user" }))
-        .await;
-    assert_eq!(status, 400);
+
+    // One line for each login: two at the start of the page, and the one above.
+    let log = page.core.log();
+    let logins: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.strip_suffix(" signed in at the page"))
+        .collect();
+    let of_the_user = "factory-core: the user";
+    assert_eq!(
+        logins,
+        [of_the_user, "factory-core: the driver", of_the_user]
+    );
+    assert!(!log.contains(&code) && !log.contains(session), "{log}");
+}
+
+/// The login answers without a session, so nothing but these checks stands before it.
+#[tokio::test]
+async fn a_code_counts_only_when_the_page_itself_sends_it() {
+    let page = Page::start().await;
+    let (address, code) = page.link("user.token").await;
+    let command = json!({ "code": code }).to_string();
+    let (host, own) = (
+        format!("Host: {address}"),
+        format!("Origin: http://{address}"),
+    );
+    let refused: [(u16, &[&str]); 4] = [
+        (403, &[&host]),
+        (403, &[&host, "Origin: https://evil.example"]),
+        (403, &[&host, &own, "Sec-Fetch-Site: cross-site"]),
+        (421, &["Host: evil.example", &own]),
+    ];
+    let length = format!("Content-Length: {}", command.len());
+    for (status, from) in refused {
+        let headers = [from, &["Content-Type: application/json", &length]].concat();
+        let answer = page
+            .send_with("POST /api/session", &headers, &command)
+            .await;
+        assert_eq!(answer.status, status, "{from:?}");
+    }
+    // None of them used the code up.
+    assert_eq!(page.sign_in(&code).await.0, 200);
+}
+
+/// Whoever has one code or session, also an old one of their own, learns nothing of the
+/// next one.
+#[tokio::test]
+async fn no_code_and_no_session_is_like_another() {
+    let page = Page::start().await;
+    let mut secrets = Vec::new();
+    for _ in 0..2 {
+        let (_, code) = page.link("user.token").await;
+        let (_, opened) = page.sign_in(&code).await;
+        secrets.push(code);
+        secrets.push(opened["session"].as_str().unwrap().to_owned());
+    }
+    for (place, one) in secrets.iter().enumerate() {
+        for other in &secrets[place + 1..] {
+            let bytes = one.as_bytes().chunks(2).zip(other.as_bytes().chunks(2));
+            // Of 32 random bytes, 8 are the same about once in 10^12 pairs.
+            let same = bytes.filter(|(one, other)| one == other).count();
+            assert!(same < 8, "{one} {other}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -552,7 +627,9 @@ async fn a_new_link_tells_of_the_session_that_it_ends() {
     let lines: Vec<&str> = printed.lines().collect();
     assert_eq!(
         lines[1],
-        "It signs you in as the user. It works once, within 2 minutes: do not give it to anybody."
+        "It signs you in as the user. It works once, within 2 minutes. Paste it into the address \
+         bar of your browser, and do not pass it to a command: every user of this machine can read \
+         the arguments of a command."
     );
     assert!(
         lines[2].starts_with("It ended the session that began at 2"),

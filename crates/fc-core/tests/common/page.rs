@@ -152,7 +152,7 @@ impl Page {
         self.send_with(request, headers, "").await
     }
 
-    async fn send_with(&self, request: &str, headers: &[&str], body: &str) -> Answer {
+    pub async fn send_with(&self, request: &str, headers: &[&str], body: &str) -> Answer {
         let mut lines = vec![format!("{request} HTTP/1.1")];
         lines.extend(headers.iter().map(|header| (*header).to_owned()));
         lines.push("Connection: close\r\n\r\n".to_owned());

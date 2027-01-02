@@ -110,7 +110,9 @@ pub(super) async fn sign_in(
     let session = new_secret()?;
     let by = door.operator.sessions.open(&code, &session, now());
     let by = by.map_err(|why| Refused(StatusCode::UNAUTHORIZED, why.to_string()))?;
-    Ok(done(&json!({ "session": session, "person": by.person() })))
+    let person = by.person();
+    crate::diag(format_args!("the {} signed in at the page", person.name()));
+    Ok(done(&json!({ "session": session, "person": person })))
 }
 
 pub(super) async fn answer(

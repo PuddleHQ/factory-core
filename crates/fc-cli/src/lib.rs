@@ -601,15 +601,23 @@ fn page(link: pb::PageLinkReply) -> Vec<String> {
     let mut lines = vec![
         link.url,
         format!(
-            "It signs you in as the {}. It works once, within 2 minutes: do not give it to anybody.",
+            "It signs you in as the {}. It works once, within 2 minutes. Paste it into the address \
+             bar of your browser, and do not pass it to a command: every user of this machine can \
+             read the arguments of a command.",
             link.person
         ),
     ];
-    if !link.ended_session_of.is_empty() {
+    let (began, again) = (link.last_session_began, link.last_link_used_again);
+    if !again.is_empty() {
         lines.push(format!(
-            "It ended the session that began at {}. If that was not yours, another program used \
-             your last link, and could answer in your name since then.",
-            link.ended_session_of
+            "Your last link was used twice: at {began}, and again at {again}, which ended the \
+             session of the first use. If one of the two was not you, another program read the \
+             link, and could answer in your name in between."
+        ));
+    } else if !began.is_empty() {
+        lines.push(format!(
+            "It ended the session that began at {began}. If that was not yours, another program \
+             used your last link, and could answer in your name since then."
         ));
     }
     lines
